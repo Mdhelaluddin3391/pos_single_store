@@ -236,15 +236,30 @@ def create_or_update_pos_item(store, user, data):
     if not existing and not name:
         raise ValueError('Product name is required.')
 
-    selling_price = Decimal(str(data.get('selling_price') or '0')).quantize(Decimal('0.01'))
+    mrp_raw = data.get('mrp')
+    sp_raw = data.get('selling_price')
+    mrp = Decimal(str(mrp_raw)).quantize(Decimal('0.01')) if mrp_raw not in (None, '') else Decimal('0.00')
+    selling_price = Decimal(str(sp_raw)).quantize(Decimal('0.01')) if sp_raw not in (None, '') else Decimal('0.00')
+    if selling_price <= Decimal('0.00') and mrp > Decimal('0.00'):
+        selling_price = mrp
     if selling_price <= Decimal('0.00'):
-        raise ValueError('Selling price must be greater than ₹0.')
+        raise ValueError('MRP or Selling price must be greater than ₹0.')
 
     purchase_price = Decimal(str(data.get('purchase_price') or data.get('purchase_cost') or '0')).quantize(Decimal('0.01'))
-    mrp_raw = data.get('mrp')
-    mrp = Decimal(str(mrp_raw)).quantize(Decimal('0.01')) if mrp_raw not in (None, '') else selling_price
-    if mrp < selling_price:
+    if mrp <= Decimal('0.00') or mrp < selling_price:
         mrp = selling_price
+
+    raw_sku = str(data.get('sku') or '').strip()[:100]
+    is_returnable_raw = data.get('is_returnable')
+    has_returnable = is_returnable_raw is not None
+    is_returnable_val = str(is_returnable_raw).lower() in ('true', '1', 'yes') if isinstance(is_returnable_raw, str) else bool(is_returnable_raw)
+    rw_raw = data.get('return_window_days')
+    rw_val = None
+    if rw_raw not in (None, ''):
+        try:
+            rw_val = max(0, min(365, int(rw_raw)))
+        except (TypeError, ValueError):
+            rw_val = None
 
     qty_raw = data.get('quantity')
     quantity = Decimal(str(qty_raw)).quantize(Decimal('0.001')) if qty_raw not in (None, '') else Decimal('0.000')
@@ -297,7 +312,10 @@ def create_or_update_pos_item(store, user, data):
         item = PosItem.objects.select_for_update().get(pk=existing.pk)
         if name:
             item.name = name[:200]
-        item.selling_price = selling_price
+        if raw_sku:
+            item.sku = raw_sku
+        if sp_raw not in (None, '') and selling_price > Decimal('0.00'):
+            item.selling_price = selling_price
         if mrp > Decimal('0.00'):
             item.mrp = mrp
         if purchase_price > Decimal('0.00'):
@@ -308,6 +326,10 @@ def create_or_update_pos_item(store, user, data):
             item.gst_rate = gst_rate
         if hsn_code:
             item.hsn_code = hsn_code
+        if has_returnable:
+            item.is_returnable = is_returnable_val
+        if rw_val is not None:
+            item.return_window_days = rw_val
         if 'unit' in data and unit:
             item.unit = unit
         if 'is_loose_item' in data:
@@ -331,10 +353,12 @@ def create_or_update_pos_item(store, user, data):
             item.search_keywords = ', '.join(merged)
         created_flag = False
     else:
+        bc_val = clean_barcode or PosItem.generate_pos_barcode(store_id=store.id)
         item = PosItem(
             store=store,
             name=name[:200],
-            barcode=clean_barcode or PosItem.generate_pos_barcode(store_id=store.id),
+            barcode=bc_val,
+            sku=raw_sku or bc_val,
             selling_price=selling_price,
             mrp=mrp,
             purchase_cost=purchase_price,
@@ -344,6 +368,8 @@ def create_or_update_pos_item(store, user, data):
             is_loose_item=is_loose,
             gst_rate=gst_rate,
             hsn_code=hsn_code,
+            is_returnable=is_returnable_val if has_returnable else True,
+            return_window_days=rw_val if rw_val is not None else 7,
             category=category_obj,
             brand=brand_obj,
             vendor=vendor_obj,

@@ -6,6 +6,7 @@ export const useSettingsStore = create((set) => ({
   scannerMode: 'CAMERA', // 'CAMERA' | 'LASER'
   scanMethod: 'TRIGGER', // 'TRIGGER' (button click / tap to scan) by default | 'AUTO' (continuous)
   counterName: 'Counter 1', // Paired POS terminal name (matches Desktop Settings -> Counter Name)
+  counters: ['Counter 1'], // Dynamic list of store counters synced from backend
   isFlashlightEnabled: false,
   isBeepEnabled: true,
   isLoaded: false,
@@ -18,18 +19,28 @@ export const useSettingsStore = create((set) => ({
         'isFlashlightEnabled',
         'isBeepEnabled',
         'counterName',
+        'storeCounters',
       ]);
       const storedMode = pairs[0]?.[1];
       const storedScanMethod = pairs[1]?.[1];
       const storedFlashlight = pairs[2]?.[1];
       const storedBeep = pairs[3]?.[1];
       const storedCounter = pairs[4]?.[1];
+      const storedCountersRaw = pairs[5]?.[1];
       
       const updates = {};
       if (storedMode) updates.scannerMode = storedMode;
       if (storedScanMethod) updates.scanMethod = storedScanMethod;
       if (storedFlashlight !== null) updates.isFlashlightEnabled = storedFlashlight === 'true';
       if (storedBeep !== null) updates.isBeepEnabled = storedBeep === 'true';
+      if (storedCountersRaw) {
+        try {
+          const parsed = JSON.parse(storedCountersRaw);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            updates.counters = parsed.map((c) => String(c || '').trim()).filter(Boolean);
+          }
+        } catch {}
+      }
       if (storedCounter && storedCounter.trim()) {
         updates.counterName = storedCounter.trim();
         usePosDisplayStore.getState().setPairedCounterName(storedCounter.trim());
@@ -44,6 +55,26 @@ export const useSettingsStore = create((set) => ({
       console.error('Failed to load settings', e);
     } finally {
       set({ isLoaded: true });
+    }
+  },
+
+  setCounters: async (list) => {
+    if (!Array.isArray(list)) return;
+    const clean = [];
+    const seen = new Set();
+    for (const c of list) {
+      const nm = String(c || '').trim().slice(0, 40);
+      if (nm && !seen.has(nm.toLowerCase())) {
+        seen.add(nm.toLowerCase());
+        clean.push(nm);
+      }
+    }
+    if (clean.length === 0) clean.push('Counter 1');
+    set({ counters: clean });
+    try {
+      await AsyncStorage.setItem('storeCounters', JSON.stringify(clean));
+    } catch (e) {
+      console.error('Failed to save store counters', e);
     }
   },
 

@@ -6,11 +6,11 @@ import socket
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QInputDialog,
     QLabel,
-    QLineEdit,
     QVBoxLayout,
 )
 
@@ -93,11 +93,17 @@ class MobilePairingDialog(FreeDialog):
         sub.setStyleSheet("font-size: 12px; color: #94A3B8;")
         lay.addWidget(sub)
 
-        # Counter row
+        # Counter row (dynamic from Store Settings -> terminal_config['counters'])
+        self._store_counters: list[str] = list(cfg.get("store_counters") or []) or [cname]
+        if cname not in self._store_counters:
+            self._store_counters.insert(0, cname)
         crow = QHBoxLayout()
         crow.addWidget(QLabel("Target Counter:"))
-        self.counter_in = QLineEdit(cname)
-        self.counter_in.setPlaceholderText("e.g. Counter 1, Counter 2")
+        self.counter_in = QComboBox()
+        self.counter_in.setEditable(True)
+        for c in self._store_counters:
+            self.counter_in.addItem(c)
+        self.counter_in.setCurrentText(cname)
         crow.addWidget(self.counter_in, 1)
         self.gen_btn = make_btn("Generate Pairing QR", "PrimaryBtn", self._generate_otp)
         crow.addWidget(self.gen_btn)
@@ -178,15 +184,44 @@ class MobilePairingDialog(FreeDialog):
         self._hb_timer.timeout.connect(self._load_devices)
         self._hb_timer.start()
 
+        self._load_counters()
         self._load_devices()
         self._generate_otp()
+
+    def _load_counters(self):
+        sid = load_config().get("active_store_id")
+        if not sid:
+            return
+
+        def ok(d):
+            raw = (d or {}).get("counters") if isinstance(d, dict) else None
+            if isinstance(raw, list) and raw:
+                cur = self.counter_in.currentText().strip() or raw[0]
+                self._store_counters = [str(c).strip() for c in raw if str(c).strip()]
+                self.counter_in.blockSignals(True)
+                self.counter_in.clear()
+                for c in self._store_counters:
+                    self.counter_in.addItem(c)
+                if cur in self._store_counters:
+                    self.counter_in.setCurrentText(cur)
+                elif self._store_counters:
+                    self.counter_in.setCurrentText(self._store_counters[0])
+                self.counter_in.blockSignals(False)
+
+        run_async(
+            api.get,
+            on_success=ok,
+            on_error=lambda _: None,
+            path="/auth/store-app/counters/",
+            params={"store_id": sid},
+        )
 
     def _generate_otp(self):
         sid = load_config().get("active_store_id")
         if not sid:
             show_error(self, "No Store", "Select an active store first.")
             return
-        cname = self.counter_in.text().strip() or "Counter 1"
+        cname = self.counter_in.currentText().strip() or "Counter 1"
         self.gen_btn.setEnabled(False)
 
         def ok(d):
@@ -242,7 +277,7 @@ class MobilePairingDialog(FreeDialog):
             "font-size: 32px; font-weight: 900; letter-spacing: 4px; color: #4ADE80; border: none;"
         )
         m, s = divmod(self._remaining, 60)
-        cn = counter_name or self.counter_in.text().strip() or "Counter 1"
+        cn = counter_name or self.counter_in.currentText().strip() or "Counter 1"
         prefix = f"{self._current_store_name} · " if self._current_store_name else ""
         self.meta_lbl.setText(f"{prefix}{cn}  ·  Single-use  ·  Expires in {m:02d}:{s:02d}")
 
@@ -285,9 +320,11 @@ class MobilePairingDialog(FreeDialog):
             show_info(self, "Select Device", "Select a paired phone row first.")
             return
         dev = self._devices[r]
-        choices = ["Counter 1", "Counter 2", "Counter 3", "Counter 4"]
-        cur = str(dev.get("counter_name") or "Counter 1")
-        idx = choices.index(cur) if cur in choices else 0
+        choices = list(self._store_counters) or ["Counter 1"]
+        cur = str(dev.get("counter_name") or choices[0])
+        if cur not in choices:
+            choices.append(cur)
+        idx = choices.index(cur)
         target, ok = QInputDialog.getItem(
             self,
             "Move Phone to Counter",

@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState } from 'react';
 import {
   View,
   Text,
@@ -7,15 +7,15 @@ import {
   TouchableOpacity,
   Modal,
   ActivityIndicator,
-  RefreshControl,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useFocusEffect } from '@react-navigation/native';
-import { IndianRupee, Search, RefreshCw, X, Check } from 'lucide-react-native';
+import { IndianRupee, ScanBarcode, X, Check, RotateCcw } from 'lucide-react-native';
 
+import UniversalScanner from '../components/UniversalScanner';
 import { storeApi, getActiveStoreId } from '../api/client';
 import { useAuthStore } from '../store/useAuthStore';
 import { useToastStore } from '../store/useToastStore';
+import { playScanBeep, playScanError } from '../utils/soundService';
 
 const fmt = (v) => `₹${Number(v || 0).toFixed(2)}`;
 
@@ -23,10 +23,10 @@ export default function StorePricingPage() {
   const user = useAuthStore((s) => s.user);
   const showToast = useToastStore((s) => s.showToast);
 
-  const [items, setItems] = useState([]);
   const [query, setQuery] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
+  const [matches, setMatches] = useState([]);
+  const [hasSearched, setHasSearched] = useState(false);
+  const [searching, setSearching] = useState(false);
 
   // Edit modal
   const [editing, setEditing] = useState(null);
@@ -35,35 +35,63 @@ export default function StorePricingPage() {
   const [spIn, setSpIn] = useState('');
   const [saving, setSaving] = useState(false);
 
-  const loadItems = useCallback(async (isPull = false) => {
-    if (isPull) setRefreshing(true);
-    else setLoading(true);
-    try {
-      const storeId = getActiveStoreId() || user?.store || 1;
-      const res = await storeApi.get('/pos/items/', {
-        params: { store: storeId, page_size: 250 },
-      });
-      const rows = Array.isArray(res?.data) ? res.data : (res?.data?.results || []);
-      setItems(rows);
-    } catch {
-      showToast('Could not load store pricing.', 'error');
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, [user?.store, showToast]);
-
-  useFocusEffect(
-    useCallback(() => {
-      loadItems(false);
-    }, [loadItems])
-  );
-
   const openEditor = (item) => {
     setEditing(item);
     setMrpIn(String(item.mrp ?? item.selling_price ?? 0));
     setCostIn(String(item.purchase_cost ?? 0));
     setSpIn(String(item.selling_price ?? item.mrp ?? 0));
+  };
+
+  const handleScanOrSearch = async (rawCode) => {
+    const q = String(rawCode ?? query ?? '').trim();
+    if (!q) {
+      showToast('Scan a barcode or enter product name/SKU.', 'error');
+      return;
+    }
+    setSearching(true);
+    setHasSearched(true);
+    try {
+      const storeId = getActiveStoreId() || user?.store || 1;
+      const res = await storeApi.get('/pos/items/', {
+        params: { store_id: storeId, q, page_size: 25 },
+      });
+      const rows = Array.isArray(res?.data) ? res.data : (res?.data?.results || []);
+      setMatches(rows);
+
+      if (rows.length === 0) {
+        playScanError();
+        showToast(`No product found for "${q}".`, 'error');
+      } else if (rows.length === 1) {
+        playScanBeep();
+        openEditor(rows[0]);
+      } else {
+        // Exact GTIN/SKU match auto-opens immediately even if multiple partial matches exist
+        const qLow = q.toLowerCase();
+        const exact = rows.find(
+          (r) =>
+            String(r.barcode || '').toLowerCase() === qLow ||
+            String(r.sku || '').toLowerCase() === qLow
+        );
+        if (exact) {
+          playScanBeep();
+          openEditor(exact);
+        } else {
+          playScanBeep();
+        }
+      }
+    } catch {
+      playScanError();
+      showToast('Could not look up product pricing.', 'error');
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const handleClear = () => {
+    setQuery('');
+    setMatches([]);
+    setHasSearched(false);
+    setEditing(null);
   };
 
   const savePrice = async () => {
@@ -75,6 +103,10 @@ export default function StorePricingPage() {
       showToast('Enter valid non-negative price values.', 'error');
       return;
     }
+    if (mrp > 0 && sp > mrp) {
+      showToast(`Selling price cannot exceed MRP (${fmt(mrp)}).`, 'error');
+      return;
+    }
     setSaving(true);
     try {
       await storeApi.patch(`/pos/items/${editing.id}/`, {
@@ -82,8 +114,9 @@ export default function StorePricingPage() {
         purchase_cost: cost,
         selling_price: sp,
       });
+      playScanBeep();
       showToast(`Updated pricing for ${editing.name}`, 'success');
-      setItems((prev) =>
+      setMatches((prev) =>
         prev.map((it) =>
           it.id === editing.id
             ? { ...it, mrp, purchase_cost: cost, selling_price: sp }
@@ -91,23 +124,14 @@ export default function StorePricingPage() {
         )
       );
       setEditing(null);
+      setQuery('');
     } catch (e) {
-      showToast(e.response?.data?.error || 'Failed to update price.', 'error');
+      playScanError();
+      showToast(e.response?.data?.error || e.response?.data?.detail || 'Failed to update price.', 'error');
     } finally {
       setSaving(false);
     }
   };
-
-  const qLow = query.trim().toLowerCase();
-  const filtered = qLow
-    ? items.filter(
-        (it) =>
-          String(it.name || '').toLowerCase().includes(qLow) ||
-          String(it.barcode || '').toLowerCase().includes(qLow) ||
-          String(it.sku || '').toLowerCase().includes(qLow) ||
-          String(it.search_keywords || '').toLowerCase().includes(qLow)
-      )
-    : items;
 
   const previewCost = parseFloat(costIn) || 0;
   const previewSp = parseFloat(spIn) || 0;
@@ -122,45 +146,68 @@ export default function StorePricingPage() {
           <IndianRupee size={20} color="#4ADE80" />
           <View style={{ marginLeft: 10 }}>
             <Text style={{ fontSize: 17, fontWeight: '800', color: '#F8FAFC' }}>Store Pricing</Text>
-            <Text style={{ fontSize: 11.5, color: '#94A3B8' }}>MRP, Purchase Cost, Selling Price & Margins</Text>
+            <Text style={{ fontSize: 11.5, color: '#94A3B8' }}>Scan GTIN/SKU to edit MRP, Cost & Selling Price</Text>
           </View>
         </View>
-        <TouchableOpacity onPress={() => loadItems(true)} style={{ padding: 8, backgroundColor: '#151921', borderRadius: 10 }}>
-          <RefreshCw size={17} color="#94A3B8" />
+        {hasSearched && (
+          <TouchableOpacity onPress={handleClear} style={{ paddingHorizontal: 10, paddingVertical: 6, backgroundColor: '#151921', borderRadius: 10, borderWidth: 1, borderColor: '#232936', flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+            <RotateCcw size={13} color="#94A3B8" />
+            <Text style={{ color: '#CBD5E1', fontSize: 11, fontWeight: '700' }}>Clear</Text>
+          </TouchableOpacity>
+        )}
+      </View>
+
+      {/* Scan-First Bar */}
+      <View style={{ padding: 16, paddingBottom: 8 }}>
+        <UniversalScanner
+          value={query}
+          onChangeText={setQuery}
+          onSubmit={(code) => handleScanOrSearch(code)}
+          placeholder="Scan barcode or search name / SKU..."
+          icon={ScanBarcode}
+          title="Scan Item for Pricing"
+          showCamera={true}
+          autoFocus={false}
+        />
+        <TouchableOpacity
+          onPress={() => handleScanOrSearch(query)}
+          disabled={searching}
+          style={{ marginTop: 10, backgroundColor: '#16A34A', borderRadius: 10, paddingVertical: 12, alignItems: 'center' }}
+        >
+          {searching ? (
+            <ActivityIndicator color="#FFFFFF" />
+          ) : (
+            <Text style={{ color: '#FFFFFF', fontSize: 13.5, fontWeight: '800' }}>Look Up Item Price</Text>
+          )}
         </TouchableOpacity>
       </View>
 
-      {/* Search */}
-      <View style={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: 6 }}>
-        <View style={{ backgroundColor: '#151921', borderRadius: 10, borderWidth: 1, borderColor: '#232936', flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12 }}>
-          <Search size={16} color="#64748B" />
-          <TextInput
-            value={query}
-            onChangeText={setQuery}
-            placeholder="Search by product name, GTIN, SKU, or keyword…"
-            placeholderTextColor="#475569"
-            style={{ flex: 1, color: '#F8FAFC', fontSize: 13.5, paddingVertical: 10, marginLeft: 8 }}
-          />
-          {query ? (
-            <TouchableOpacity onPress={() => setQuery('')}>
-              <X size={15} color="#94A3B8" />
-            </TouchableOpacity>
-          ) : null}
+      {!hasSearched ? (
+        <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 32 }}>
+          <View style={{ width: 64, height: 64, borderRadius: 18, backgroundColor: '#151921', borderWidth: 1, borderColor: '#232936', alignItems: 'center', justifyContent: 'center', marginBottom: 14 }}>
+            <ScanBarcode size={30} color="#4ADE80" />
+          </View>
+          <Text style={{ color: '#F8FAFC', fontSize: 15.5, fontWeight: '800', textAlign: 'center', marginBottom: 6 }}>
+            Scan a Product to Update Pricing
+          </Text>
+          <Text style={{ color: '#64748B', fontSize: 12.5, textAlign: 'center', lineHeight: 18 }}>
+            Scan a barcode or search by product name / SKU above to inspect and edit MRP, Purchase Cost, Selling Price, and Margin.
+          </Text>
         </View>
-      </View>
-
-      {loading ? (
+      ) : searching ? (
         <ActivityIndicator size="large" color="#4ADE80" style={{ marginTop: 40 }} />
       ) : (
         <FlatList
-          data={filtered}
+          data={matches}
           keyExtractor={(item, idx) => String(item.id || idx)}
           contentContainerStyle={{ padding: 16, paddingBottom: 40 }}
-          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => loadItems(true)} tintColor="#4ADE80" />}
           ListEmptyComponent={
-            <Text style={{ color: '#64748B', textAlign: 'center', marginTop: 32, fontSize: 13 }}>
-              No products found.
-            </Text>
+            <View style={{ backgroundColor: '#151921', borderRadius: 12, padding: 20, borderWidth: 1, borderColor: '#232936', alignItems: 'center' }}>
+              <Text style={{ color: '#94A3B8', fontSize: 13, fontWeight: '700' }}>No matching products found.</Text>
+              <Text style={{ color: '#64748B', fontSize: 11.5, marginTop: 4, textAlign: 'center' }}>
+                Register new products in the Products screen first.
+              </Text>
+            </View>
           }
           renderItem={({ item }) => {
             const mrp = Number(item.mrp || 0);
@@ -201,7 +248,7 @@ export default function StorePricingPage() {
 
       {/* Edit Price Modal */}
       <Modal visible={Boolean(editing)} transparent animationType="fade" onRequestClose={() => setEditing(null)}>
-        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.75)', justifyContent: 'center', padding: 20 }}>
+        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.78)', justifyContent: 'center', padding: 20 }}>
           <View style={{ backgroundColor: '#151921', borderRadius: 16, padding: 20, borderWidth: 1, borderColor: '#232936' }}>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
               <Text style={{ color: '#F8FAFC', fontSize: 16, fontWeight: '800', flex: 1 }} numberOfLines={2}>

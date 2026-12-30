@@ -92,13 +92,16 @@ class POSRemoteScanView(APIView):
         from catalog.barcode_services import normalize_barcode, find_product_by_barcode, build_pos_product_payload
         barcode = normalize_barcode(raw_barcode)
 
-        # Heartbeat ping — returns locked assigned_counter with zero catalog DB load
+        # Heartbeat ping — returns locked assigned_counter & dynamic store counters with zero catalog DB load
         if barcode == 'PING':
+            from users.store_pairing_views import _store_counters
+            counters_list = _store_counters(store_obj) if store_obj else ['Counter 1']
             return Response({
                 "status": "ok",
                 "counter": c_slug,
                 "counter_name": str(raw_counter).strip()[:40],
                 "assigned_counter": str(raw_counter).strip()[:40],
+                "counters": counters_list,
             })
 
         # Ultra-lightweight Barcode-Only Mode: PC POS resolves product from its O(1) RAM index!

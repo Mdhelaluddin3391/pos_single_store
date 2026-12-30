@@ -25,7 +25,10 @@ import { resolveStoreAppAccess } from '../config/rbac';
 export default function DashboardPage({ navigation }) {
   const user = useAuthStore((state) => state.user);
   const pairedStore = useAuthStore((state) => state.pairedStore);
+  const deviceId = useAuthStore((state) => state.deviceId);
   const counterName = useSettingsStore((state) => state.counterName) || 'Counter 1';
+  const setCounters = useSettingsStore((state) => state.setCounters);
+  const isPaired = Boolean(deviceId);
   const access = resolveStoreAppAccess(user);
 
   const {
@@ -50,8 +53,16 @@ export default function DashboardPage({ navigation }) {
   const fetchMetrics = async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const poList = canInbound ? await api.procurement.getRecentPOs().catch(() => []) : [];
+      const { storeApi, getActiveStoreId } = require('../api/client');
+      const sid = getActiveStoreId() || user?.store || 1;
+      const [poList, ctrRes] = await Promise.all([
+        canInbound ? api.procurement.getRecentPOs().catch(() => []) : Promise.resolve([]),
+        storeApi.get('/auth/store-app/counters/', { params: { store_id: sid } }).catch(() => null),
+      ]);
       setOpenPos(Array.isArray(poList) ? poList.filter((p) => p.status !== 'COMPLETED').length : 0);
+      if (Array.isArray(ctrRes?.data?.counters) && ctrRes.data.counters.length > 0) {
+        setCounters(ctrRes.data.counters);
+      }
     } catch {
       if (!silent) {
         useToastStore.getState().showToast('Could not refresh dashboard. Check connection.', 'error');
@@ -156,8 +167,8 @@ export default function DashboardPage({ navigation }) {
               </Text>
             </View>
           </View>
-          <Text style={{ color: '#64748B', fontSize: 11.5, marginTop: 4 }} numberOfLines={1}>
-            {storeName} · Paired: {counterName}
+          <Text style={{ color: isPaired ? '#4ADE80' : '#FBBF24', fontSize: 11.5, fontWeight: '700', marginTop: 4 }} numberOfLines={1}>
+            {storeName} · {isPaired ? `Paired: ${counterName}` : 'Counter Not Paired'}
           </Text>
         </View>
         <View style={{ flexDirection: 'row', gap: 8 }}>
@@ -171,6 +182,46 @@ export default function DashboardPage({ navigation }) {
       </View>
 
       <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }}>
+        {/* Prominent Counter Pairing Banner */}
+        {canPosScan && (
+          <TouchableOpacity
+            onPress={() => navigation.navigate('PosScanner', { pairMode: true })}
+            activeOpacity={0.85}
+            style={{
+              backgroundColor: isPaired ? '#0F241A' : '#261C0A',
+              borderWidth: 1,
+              borderColor: isPaired ? '#1E4D31' : '#92400E',
+              borderRadius: 14,
+              padding: 14,
+              marginBottom: 14,
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+            }}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1, marginRight: 10 }}>
+              <View style={{ width: 38, height: 38, borderRadius: 10, backgroundColor: isPaired ? 'rgba(74,222,128,0.14)' : 'rgba(251,191,36,0.14)', alignItems: 'center', justifyContent: 'center', marginRight: 12 }}>
+                <QrCode size={20} color={isPaired ? '#4ADE80' : '#FBBF24'} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: isPaired ? '#BBF7D0' : '#FDE68A', fontSize: 13.5, fontWeight: '800' }}>
+                  {isPaired ? `Locked to ${counterName}` : 'Pair Phone with POS Counter'}
+                </Text>
+                <Text style={{ color: '#94A3B8', fontSize: 11.5, marginTop: 2 }}>
+                  {isPaired
+                    ? 'Tap to re-scan Pairing QR from another counter PC'
+                    : 'Scan the Pairing QR shown in Desktop Settings → Pair Store App'}
+                </Text>
+              </View>
+            </View>
+            <View style={{ backgroundColor: isPaired ? '#14532D' : '#B45309', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}>
+              <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '800' }}>
+                {isPaired ? 'Re-pair' : 'Scan QR'}
+              </Text>
+            </View>
+          </TouchableOpacity>
+        )}
+
         {facilityMismatchReason && (
           <View style={{ backgroundColor: '#281D0D', borderWidth: 1, borderColor: '#593E12', padding: 12, borderRadius: 12, marginBottom: 14, flexDirection: 'row', alignItems: 'center', gap: 10 }}>
             <AlertTriangle size={18} color="#FBBF24" />

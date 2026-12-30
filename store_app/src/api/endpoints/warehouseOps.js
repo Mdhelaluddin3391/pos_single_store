@@ -58,6 +58,30 @@ export function createInventoryApi({ storeApi, invalidateCache, getActiveStoreId
       const res = await storeApi.get(`/pos/items/?${params.join('&')}`);
       return Array.isArray(res.data) ? res.data : (res.data?.results || []);
     },
+    checkPosItemBarcode: async (barcode, storeId = null) => {
+      const activeStore = storeId || getActiveStoreId();
+      const res = await storeApi.get(`/pos/items/check_barcode/?barcode=${encodeURIComponent(barcode)}&store_id=${activeStore}`);
+      return res.data;
+    },
+    posItemCycleCount: async (posItemId, payload) => {
+      invalidateCache('pricing');
+      invalidateCache('inventory');
+      const activeStore = getActiveStoreId();
+      const res = await storeApi.post(`/pos/items/${posItemId}/cycle_count/`, { store_id: activeStore, ...payload });
+      return res.data;
+    },
+    posItemUpdateBatch: async (posItemId, payload) => {
+      invalidateCache('pricing');
+      invalidateCache('inventory');
+      const activeStore = getActiveStoreId();
+      const res = await storeApi.patch(`/pos/items/${posItemId}/update_batch/`, { store_id: activeStore, ...payload });
+      return res.data;
+    },
+    updateInventoryBatch: async (batchId, payload) => {
+      invalidateCache('inventory');
+      const res = await storeApi.patch(`/inventory/batches/${batchId}/`, payload);
+      return res.data;
+    },
   };
 }
 

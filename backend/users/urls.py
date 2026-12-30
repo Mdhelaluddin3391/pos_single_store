@@ -15,6 +15,7 @@ from .store_pairing_views import (
     ReassignPairedDeviceView,
     PairedDevicesListView,
     RevokePairedDeviceView,
+    StoreCountersView,
 )
 from rest_framework.routers import DefaultRouter
 
@@ -50,5 +51,6 @@ urlpatterns = [
     path('store-app/reassign-device/', ReassignPairedDeviceView.as_view(), name='store-app-reassign-device'),
     path('store-app/paired-devices/', PairedDevicesListView.as_view(), name='store-app-paired-devices'),
     path('store-app/revoke-device/', RevokePairedDeviceView.as_view(), name='store-app-revoke-device'),
+    path('store-app/counters/', StoreCountersView.as_view(), name='store-app-counters'),
     path('', include(router.urls)),
 ]

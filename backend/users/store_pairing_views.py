@@ -39,6 +39,24 @@ def _is_pair_manager(user) -> bool:
     return bool(getattr(user, 'is_superuser', False) or str(getattr(user, 'role', '')).upper() in PAIR_MANAGER_ROLES)
 
 
+def _store_counters(store) -> list[str]:
+    """Return dynamic store counter list from terminal_config['counters'] (default ['Counter 1'])."""
+    tcfg = store.terminal_config if isinstance(getattr(store, 'terminal_config', None), dict) else {}
+    raw = tcfg.get('counters')
+    out: list[str] = []
+    seen: set[str] = set()
+    if isinstance(raw, list):
+        for entry in raw:
+            clean = str(entry or '').strip()[:40]
+            key = clean.lower()
+            if clean and key not in seen:
+                seen.add(key)
+                out.append(clean)
+    if not out:
+        out = ['Counter 1']
+    return out[:20]
+
+
 def _store_features_payload(store) -> dict:
     tcfg = store.terminal_config if isinstance(getattr(store, 'terminal_config', None), dict) else {}
     return {
@@ -48,7 +66,57 @@ def _store_features_payload(store) -> dict:
         'features': tcfg.get('features') if isinstance(tcfg.get('features'), dict) else {},
         'loose_items_enabled': bool(tcfg.get('loose_items_enabled', False)),
         'weight_barcode_prefix': str(tcfg.get('weight_barcode_prefix') or '20'),
+        'counters': _store_counters(store),
     }
+
+
+class StoreCountersView(APIView):
+    """Get or update dynamic POS counters list stored in Store.terminal_config['counters']."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from warehouse.models import Store
+        store_id, err = resolve_authorized_store_id(request)
+        if err:
+            return err
+        store = Store.objects.filter(id=store_id).first()
+        if not store:
+            return Response({'error': 'Store not found.'}, status=status.HTTP_404_NOT_FOUND)
+        return Response({'store_id': store.id, 'counters': _store_counters(store)})
+
+    def post(self, request):
+        if not _is_pair_manager(request.user):
+            return Response(
+                {'error': 'Only Admin, Manager, or Supervisor can manage store counters.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        from warehouse.models import Store
+        store_id, err = resolve_authorized_store_id(request, raw_store_id=request.data.get('store_id'))
+        if err:
+            return err
+        store = Store.objects.filter(id=store_id).first()
+        if not store:
+            return Response({'error': 'Store not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+        raw_list = request.data.get('counters')
+        if not isinstance(raw_list, list):
+            return Response({'error': 'counters must be a list of counter names.'}, status=status.HTTP_400_BAD_REQUEST)
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for entry in raw_list:
+            name = str(entry or '').strip()[:40]
+            if name and name.lower() not in seen:
+                seen.add(name.lower())
+                cleaned.append(name)
+        if not cleaned:
+            return Response({'error': 'Keep at least one POS counter.'}, status=status.HTTP_400_BAD_REQUEST)
+        cleaned = cleaned[:20]
+
+        tcfg = dict(store.terminal_config) if isinstance(store.terminal_config, dict) else {}
+        tcfg['counters'] = cleaned
+        store.terminal_config = tcfg
+        store.save(update_fields=['terminal_config'])
+        return Response({'store_id': store.id, 'counters': cleaned})
 
 
 def _client_ip(request) -> str:

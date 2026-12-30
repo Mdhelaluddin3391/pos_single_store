@@ -543,8 +543,11 @@ class InventoryViewSet(viewsets.ModelViewSet):
             avail_stock = sum(i.available for i in inventories)
             total_on_hand = sum(i.on_hand for i in inventories)
 
+        from django.db.models import F
         from inventory.models import InventoryBatch
-        batches_qs = InventoryBatch.objects.filter(product=target_prod).order_by('-id')
+        batches_qs = InventoryBatch.objects.filter(product=target_prod).order_by(
+            F('expiry_date').asc(nulls_last=True), 'id'
+        )
         batches_list = []
         for b in batches_qs:
             b_invs = [inv for inv in inventories if inv.batch_id == b.id]

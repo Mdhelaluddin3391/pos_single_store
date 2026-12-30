@@ -278,6 +278,7 @@ class SettingsModule(QWidget):
         self._sub_data: dict = {}
         self._bill_checks: dict[str, QCheckBox] = {}
         self._store_raw: dict = {}
+        self._loading_store_profile = False
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -311,12 +312,28 @@ class SettingsModule(QWidget):
         pr_bar.addWidget(make_btn("Refresh Connected Printers", "", self._load_printers, icon_name="refresh"))
         hw_lay.addLayout(pr_bar)
 
-        # Card 1: Counter Name & Store App Mobile Pairing
-        g_ui = QGroupBox("1. This Counter && Mobile Scanner Pairing")
+        # Card 1: Counter Name, Store Counters Manager & Store App Mobile Pairing
+        g_ui = QGroupBox("1. Store Counters && Mobile Scanner Pairing")
         f_ui = QFormLayout(g_ui)
         f_ui.setSpacing(8)
         self.terminal_in = QLineEdit()
-        self.terminal_in.setPlaceholderText("Example: Counter 1, Counter 2, Express Till")
+        self.terminal_in.setPlaceholderText("Example: Counter 1, Express Till")
+        self.terminal_pick_cb = QComboBox()
+        self.terminal_pick_cb.setToolTip("Pick which counter this PC represents")
+        self.terminal_pick_cb.currentTextChanged.connect(
+            lambda txt: self.terminal_in.setText(txt.strip()) if txt.strip() and not self._loading_store_profile else None
+        )
+        self._store_counters: list[str] = ["Counter 1"]
+        self.counter_list_lbl = QLabel("Counter 1")
+        self.counter_list_lbl.setWordWrap(True)
+        self.counter_list_lbl.setStyleSheet("font-size: 11.5px; color: #E2E8F0; font-weight: 600;")
+        self.new_counter_in = QLineEdit()
+        self.new_counter_in.setPlaceholderText("Add counter (e.g. Counter 2)")
+        ctr_mgr_row = QHBoxLayout()
+        ctr_mgr_row.addWidget(self.new_counter_in, 1)
+        ctr_mgr_row.addWidget(make_btn("Add Counter", "", self._add_store_counter))
+        ctr_mgr_row.addWidget(make_btn("Remove Selected", "", self._remove_store_counter))
+
         self.pair_badge = QLabel("Use this exact counter name in ExiDash Store App to pair this phone with this PC.")
         self.pair_badge.setWordWrap(True)
         self.pair_badge.setStyleSheet(
@@ -324,12 +341,15 @@ class SettingsModule(QWidget):
             "border-radius: 7px; padding: 6px 10px; font-size: 11.5px; font-weight: 600;"
         )
         self.terminal_in.textChanged.connect(lambda _: self._update_pair_badge())
-        f_ui.addRow("Counter Name:", self.terminal_in)
+        f_ui.addRow("This PC Counter:", self.terminal_pick_cb)
+        f_ui.addRow("Custom Name:", self.terminal_in)
+        f_ui.addRow("All Store Counters:", self.counter_list_lbl)
+        f_ui.addRow("Manage Counters:", ctr_mgr_row)
         f_ui.addRow("Store App Pairing:", self.pair_badge)
         pair_btn_row = QHBoxLayout()
-        pair_btn_row.addWidget(make_btn("Pair Store App (6-Digit OTP)", "PrimaryBtn", lambda: MobilePairingDialog(self, default_counter=self.terminal_in.text().strip() or "Counter 1").exec()))
+        pair_btn_row.addWidget(make_btn("Pair Store App (QR && OTP)", "PrimaryBtn", lambda: MobilePairingDialog(self, default_counter=self.terminal_in.text().strip() or "Counter 1").exec()))
         pair_btn_row.addStretch()
-        f_ui.addRow("Mobile Login:", pair_btn_row)
+        f_ui.addRow("Mobile Pairing:", pair_btn_row)
 
         def _status_pill() -> QLabel:
             lbl = QLabel("Not checked")
@@ -939,6 +959,11 @@ class SettingsModule(QWidget):
             cb.setChecked(bool(bcfg.get(k, True)))
 
         tcfg = d.get("terminal_config") or {}
+        raw_ctrs = tcfg.get("counters")
+        ctrs = [str(c).strip() for c in raw_ctrs if str(c).strip()] if isinstance(raw_ctrs, list) else []
+        if not ctrs:
+            ctrs = [str(load_config().get("terminal_name") or "Counter 1").strip() or "Counter 1"]
+        self._apply_store_counters_ui(ctrs)
         ro_en = bool(tcfg.get("round_off_enabled", load_config().get("round_off_enabled", True)))
         ro_mode = str(tcfg.get("round_off_mode") or load_config().get("round_off_mode") or "NEAREST").upper()
         self.round_off_cb.setChecked(ro_en)
@@ -1313,6 +1338,70 @@ class SettingsModule(QWidget):
             path="/saas/my-subscription/stripe/create-checkout/",
             json_body=payload,
         )
+
+    def _apply_store_counters_ui(self, counters: list[str]):
+        clean: list[str] = []
+        seen: set[str] = set()
+        for c in counters or []:
+            nm = str(c).strip()[:40]
+            if nm and nm.lower() not in seen:
+                seen.add(nm.lower())
+                clean.append(nm)
+        if not clean:
+            clean = ["Counter 1"]
+        self._store_counters = clean
+        save_config({"store_counters": clean})
+        cur = self.terminal_in.text().strip() or str(load_config().get("terminal_name") or clean[0]).strip()
+        self.terminal_pick_cb.blockSignals(True)
+        self.terminal_pick_cb.clear()
+        for c in clean:
+            self.terminal_pick_cb.addItem(c)
+        if cur in clean:
+            self.terminal_pick_cb.setCurrentText(cur)
+        self.terminal_pick_cb.blockSignals(False)
+        self.counter_list_lbl.setText("  ·  ".join(clean))
+
+    def _save_store_counters(self, counters: list[str], msg: str):
+        sid = load_config().get("active_store_id")
+        if not sid:
+            self._apply_store_counters_ui(counters)
+            return
+
+        def ok(res):
+            saved = (res or {}).get("counters") if isinstance(res, dict) else counters
+            self._apply_store_counters_ui(list(saved or counters))
+            show_info(self, "Counters Updated", msg)
+
+        run_async(
+            api.post,
+            on_success=ok,
+            on_error=lambda m: show_error(self, "Counters Failed", m),
+            path="/auth/store-app/counters/",
+            json_body={"store_id": sid, "counters": counters},
+        )
+
+    def _add_store_counter(self):
+        name = self.new_counter_in.text().strip()[:40]
+        if not name:
+            name = f"Counter {len(self._store_counters) + 1}"
+        if any(c.lower() == name.lower() for c in self._store_counters):
+            show_info(self, "Exists", f"'{name}' is already in the store counters list.")
+            return
+        new_list = list(self._store_counters) + [name]
+        self.new_counter_in.clear()
+        self._save_store_counters(new_list, f"Added '{name}'. Store Apps will sync it automatically.")
+
+    def _remove_store_counter(self):
+        target = self.terminal_pick_cb.currentText().strip()
+        if not target:
+            return
+        if len(self._store_counters) <= 1:
+            show_error(self, "Minimum Required", "Keep at least one POS counter in the store.")
+            return
+        new_list = [c for c in self._store_counters if c != target]
+        if self.terminal_in.text().strip() == target:
+            self.terminal_in.setText(new_list[0])
+        self._save_store_counters(new_list, f"Removed '{target}' from store counters.")
 
     def _update_pair_badge(self):
         sid = load_config().get("active_store_id") or "—"

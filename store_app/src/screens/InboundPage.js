@@ -12,11 +12,12 @@ import { playScanBeep, playScanError } from '../utils/soundService';
 
 export default function InboundPage({ navigation, route }) {
   const user = useAuthStore((s) => s.user);
+  const pairedStore = useAuthStore((s) => s.pairedStore);
   const storesList = Array.isArray(user?.registered_stores_details) ? user.registered_stores_details : [];
   const activeStoreObj = storesList.find((w) => Number(w.id) === Number(user?.store)) || null;
   const isMegaStore = activeStoreObj?.store_type === 'MEGA_STORE';
   const isSuperStore = activeStoreObj?.store_type === 'SUPER_STORE' || activeStoreObj?.store_type === 'RETAIL_STORE';
-  const isBinTrackingEnabled = isMegaStore ? true : (activeStoreObj?.bin_tracking_enabled !== false);
+  const isBinTrackingEnabled = isMegaStore ? true : Boolean(pairedStore?.bin_tracking_enabled ?? activeStoreObj?.bin_tracking_enabled ?? false);
   const hasMegaHub = Boolean(user?.system_has_mega_store ?? storesList.some((w) => w.store_type === 'MEGA_STORE'));
   const canHandleVendorPO = Boolean(isMegaStore || !hasMegaHub);
 
@@ -771,11 +772,11 @@ export default function InboundPage({ navigation, route }) {
           )}
           <View>
             <Text style={{ color: 'white', fontSize: 19, fontWeight: 'bold' }}>
-              {productData ? 'Inbound Item' : isMegaStore ? 'Mega Hub Dock & Put-Away' : !hasMegaHub ? 'PO Dock & Store Put-Away' : 'Store Box Inward & Put-Away'}
+              {productData ? 'Inbound Item' : isMegaStore ? 'Mega Hub Dock & Put-Away' : !hasMegaHub ? 'Inbound / GRN Receiving' : 'Store Box Inward & Put-Away'}
             </Text>
             {activeStoreObj && (
-              <Text style={{ color: isMegaStore ? '#FBBF24' : isSuperStore ? '#38BDF8' : '#00E676', fontSize: 11, fontWeight: '700' }}>
-                {isMegaStore ? 'MEGA HUB' : isSuperStore ? 'SUPER STORE · POS' : 'DARK STORE · ONLINE'} · {activeStoreObj.name}
+              <Text style={{ color: isMegaStore ? '#FBBF24' : '#4ADE80', fontSize: 11, fontWeight: '700' }}>
+                {isMegaStore ? 'MEGA HUB' : !hasMegaHub ? 'STORE GRN' : isSuperStore ? 'SUPER STORE' : 'ONLINE STORE'} · {pairedStore?.name || activeStoreObj.name}
               </Text>
             )}
           </View>
@@ -801,7 +802,8 @@ export default function InboundPage({ navigation, route }) {
         )}
       </View>
 
-      {/* Store-Aware 3-Mode WMS Switcher */}
+      {/* Store-Aware WMS Switcher (Single-store without bins hides extra put-away step unless queue has items) */}
+      {(isMegaStore || hasMegaHub || isBinTrackingEnabled || putawayQueue.length > 0) && (
       <View style={{ flexDirection: 'row', backgroundColor: '#1E1E1E', padding: 4, marginHorizontal: 15, marginTop: 10, borderRadius: 14, borderWidth: 1, borderColor: '#333' }}>
         {(isMegaStore
           ? [
@@ -811,7 +813,7 @@ export default function InboundPage({ navigation, route }) {
             ]
           : !hasMegaHub
             ? [
-                { id: 'GATE_INWARD', label: 'PO Dock', icon: Truck },
+                { id: 'GATE_INWARD', label: 'GRN Receiving', icon: Truck },
                 { id: 'SHELF_PUTAWAY', label: 'Put-Away', icon: Box, count: putawayQueue.length },
               ]
             : [
@@ -854,6 +856,7 @@ export default function InboundPage({ navigation, route }) {
           );
         })}
       </View>
+      )}
 
       {/* Box Inward Verification Mode (Mini Store Replenishment + Mega Store Reverse Return Check) */}
       {wmsMode === 'BOX_INWARD' ? (

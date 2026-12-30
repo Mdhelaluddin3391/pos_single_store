@@ -44,19 +44,24 @@ const BARCODE_SETTINGS = {
   barcodeTypes: ['ean13', 'ean8', 'upc_a', 'upc_e', 'qr', 'code128', 'code39', 'code93', 'codabar', 'itf14'],
 };
 
-export default function PosScannerPage({ navigation }) {
+export default function PosScannerPage({ navigation, route }) {
   const isFocused = useIsFocused();
+  const isPairMode = Boolean(route?.params?.pairMode);
   const globalScannerMode = useSettingsStore(state => state.scannerMode);
   const setGlobalScannerMode = useSettingsStore(state => state.setScannerMode);
   const globalScanMethod = useSettingsStore(state => state.scanMethod);
   const setGlobalScanMethod = useSettingsStore(state => state.setScanMethod);
   const counterName = useSettingsStore(state => state.counterName) || 'Counter 1';
   const setCounterName = useSettingsStore(state => state.setCounterName);
+  const dynamicCounters = useSettingsStore(state => state.counters);
+  const setCounters = useSettingsStore(state => state.setCounters);
+  const deviceId = useAuthStore(state => state.deviceId);
+  const isPaired = Boolean(deviceId);
   const authUser = useAuthStore(state => state.user);
   const canSwitchCounter = resolveStoreAppAccess(authUser).canSwitchCounter;
   const counterNameRef = useRef(counterName);
   counterNameRef.current = counterName;
-  const COUNTER_CHOICES = ['Counter 1', 'Counter 2', 'Counter 3', 'Counter 4'];
+  const COUNTER_CHOICES = Array.isArray(dynamicCounters) && dynamicCounters.length > 0 ? dynamicCounters : [counterName];
   const isGlobalServerOffline = useServerStatusStore(state => state.isServerOffline);
   const isQrModalVisible = usePosDisplayStore(state => state.isModalVisible);
 
@@ -190,10 +195,12 @@ export default function PosScannerPage({ navigation }) {
 
   // Sync with global setting changes
   useEffect(() => {
-    if (globalScannerMode) {
+    if (isPairMode) {
+      setCurrentMode('CAMERA');
+    } else if (globalScannerMode) {
       setCurrentMode(globalScannerMode);
     }
-  }, [globalScannerMode]);
+  }, [globalScannerMode, isPairMode]);
 
   useEffect(() => {
     if (globalScanMethod) {
@@ -228,6 +235,9 @@ export default function PosScannerPage({ navigation }) {
           if (assigned && assigned !== counterNameRef.current) {
             setCounterName(assigned);
             useToastStore.getState().showToast(`Moved to ${assigned} by Admin`, 'info');
+          }
+          if (Array.isArray(res.data?.counters) && res.data.counters.length > 0) {
+            setCounters(res.data.counters);
           }
         })
         .catch(() => {
@@ -338,6 +348,9 @@ export default function PosScannerPage({ navigation }) {
               const d = res?.data || {};
               const lockedCtr = d.counter_name || pairData.counter || 'Counter 1';
               await setCounterName(lockedCtr);
+              if (Array.isArray(d.store?.counters) && d.store.counters.length > 0) {
+                await setCounters(d.store.counters);
+              }
               await useAuthStore.getState().setPairedMeta(d.store || null, d.device_id || '');
               playScanBeep();
               setScanStatus('success');
@@ -546,9 +559,18 @@ export default function PosScannerPage({ navigation }) {
           </TouchableOpacity>
         </View>
 
-        {/* Paired POS Counter Selector (locked for Cashier; switchable for Manager/Admin) */}
-        <View style={{ flexDirection: 'row', justifyContent: 'center', gap: 8, paddingHorizontal: 14, paddingBottom: 10 }}>
-          {canSwitchCounter ? COUNTER_CHOICES.map((cname) => {
+        {/* Paired POS Counter Selector (dynamic from Store Settings) */}
+        <View style={{ flexDirection: 'row', justifyContent: 'center', flexWrap: 'wrap', gap: 8, paddingHorizontal: 14, paddingBottom: 10 }}>
+          {!isPaired ? (
+            <TouchableOpacity
+              onPress={() => handleSwitchMode('CAMERA')}
+              style={{ paddingHorizontal: 12, paddingVertical: 5, borderRadius: 12, backgroundColor: '#451A03', borderWidth: 1, borderColor: '#F59E0B' }}
+            >
+              <Text style={{ fontSize: 11, fontWeight: '700', color: '#FDE68A' }}>
+                Not Paired — Switch to Camera to Scan Pairing QR
+              </Text>
+            </TouchableOpacity>
+          ) : canSwitchCounter && COUNTER_CHOICES.length > 1 ? COUNTER_CHOICES.map((cname) => {
             const active = counterName === cname;
             return (
               <TouchableOpacity
@@ -813,8 +835,14 @@ export default function PosScannerPage({ navigation }) {
               </TouchableOpacity>
             </View>
           </View>
-          <View pointerEvents="box-none" style={{ flexDirection: 'row', justifyContent: 'center', gap: 6, marginTop: 8, paddingHorizontal: 12 }}>
-            {canSwitchCounter ? COUNTER_CHOICES.map((cname) => {
+          <View pointerEvents="box-none" style={{ flexDirection: 'row', justifyContent: 'center', flexWrap: 'wrap', gap: 6, marginTop: 8, paddingHorizontal: 12 }}>
+            {!isPaired ? (
+              <View style={{ paddingHorizontal: 12, paddingVertical: 5, borderRadius: 12, backgroundColor: 'rgba(120, 53, 15, 0.92)', borderWidth: 1, borderColor: '#F59E0B' }}>
+                <Text style={{ fontSize: 11, fontWeight: '800', color: '#FDE68A' }}>
+                  {isPairMode ? 'Aim at Desktop Pairing QR to Lock Counter' : 'Not Paired — Scan Pairing QR from PC'}
+                </Text>
+              </View>
+            ) : canSwitchCounter && COUNTER_CHOICES.length > 1 ? COUNTER_CHOICES.map((cname) => {
               const active = counterName === cname;
               return (
                 <TouchableOpacity

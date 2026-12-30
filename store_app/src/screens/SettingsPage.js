@@ -18,10 +18,13 @@ export default function SettingsPage({ navigation }) {
     isFlashlightEnabled, 
     toggleFlashlight, 
     isBeepEnabled, 
-    toggleBeep 
+    toggleBeep,
+    counterName,
   } = useSettingsStore();
   const logout = useAuthStore((state) => state.logout);
   const user = useAuthStore((state) => state.user);
+  const deviceId = useAuthStore((state) => state.deviceId);
+  const isPaired = Boolean(deviceId);
   const activeStoreObj = Array.isArray(user?.registered_stores_details)
     ? user.registered_stores_details.find((w) => Number(w.id) === Number(user?.store))
     : null;
@@ -130,6 +133,27 @@ export default function SettingsPage({ navigation }) {
       </View>
 
       <ScrollView className="flex-1 p-4" showsVerticalScrollIndicator={false}>
+        {/* POS Counter Pairing */}
+        <Text className="text-lg font-bold mb-2 text-gray-300">POS Counter Pairing</Text>
+        <View className={`p-4 rounded-xl border mb-6 ${isPaired ? 'border-emerald-500/40 bg-emerald-950/30' : 'border-amber-500/40 bg-amber-950/20'}`}>
+          <Text className="text-white font-bold text-base mb-1">
+            {isPaired ? `Locked to ${counterName}` : 'Not Paired to Any POS Counter'}
+          </Text>
+          <Text className="text-gray-400 text-xs mb-3">
+            {isPaired
+              ? 'Scans from this phone go strictly to your assigned counter PC. Re-scan Pairing QR to move.'
+              : 'Open Desktop Settings → Printers & Counter → Pair Store App and scan the Pairing QR.'}
+          </Text>
+          <TouchableOpacity
+            onPress={() => navigation.navigate('PosScanner', { pairMode: true })}
+            className="bg-emerald-600 py-3 rounded-xl items-center"
+          >
+            <Text className="text-white font-bold text-sm">
+              {isPaired ? 'Re-scan Pairing QR' : 'Scan Pairing QR Now'}
+            </Text>
+          </TouchableOpacity>
+        </View>
+
         {/* Scanner Configuration */}
         <Text className="text-lg font-bold mb-4 text-gray-300">Scanner Configuration</Text>
         

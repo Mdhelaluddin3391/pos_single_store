@@ -209,6 +209,220 @@ class PosItemViewSet(viewsets.ModelViewSet):
             'product': serialize_pos_item_for_billing(updated),
         })
 
+    @action(detail=False, methods=['get'], url_path='check_barcode')
+    def check_barcode(self, request):
+        """Scan GTIN/SKU for FIFO batch list & cycle count audit on lean PosItem."""
+        barcode = (request.query_params.get('barcode') or request.query_params.get('sku') or '').strip()
+        if not barcode:
+            return Response({'error': 'Barcode or SKU is required.'}, status=status.HTTP_400_BAD_REQUEST)
+        sid, err = resolve_authorized_store_id(request)
+        if err:
+            return err
+        store = Store.objects.filter(id=sid).first()
+        item = find_pos_item_by_barcode(store, barcode)
+        if not item:
+            return Response({'error': f'POS item "{barcode}" not found.', 'found': False}, status=status.HTTP_404_NOT_FOUND)
+        from django.db.models import F
+        batches_qs = item.batches.select_related('vendor').order_by(
+            F('expiry_date').asc(nulls_last=True), 'created_at', 'id'
+        )
+        batches_list = [
+            {
+                'id': b.id,
+                'batch_id': b.id,
+                'batch_number': b.batch_number,
+                'mrp': str(b.mrp or item.mrp or item.selling_price),
+                'purchase_price': str(b.purchase_cost or '0.00'),
+                'selling_price': str(b.selling_price) if b.selling_price else str(item.selling_price),
+                'expiry_date': str(b.expiry_date) if b.expiry_date else None,
+                'stock': float(b.quantity),
+                'vendor_name': b.vendor.name if b.vendor_id and b.vendor else '',
+                'cost_pending': bool(b.cost_pending),
+            }
+            for b in batches_qs
+            if b.quantity > 0
+        ]
+        return Response({
+            'found': True,
+            'is_pos_item': True,
+            'id': item.id,
+            'pos_item_id': item.id,
+            'on_hand': float(item.stock_quantity),
+            'available': float(item.stock_quantity),
+            'reserved': 0,
+            'quarantined': 0,
+            'stock_unit': item.unit or 'pcs',
+            'bin_barcode': 'STORE-STOCK',
+            'bins': [],
+            'batches': batches_list,
+            'product': {
+                'id': item.id,
+                'name': item.name,
+                'sku': item.sku or item.barcode,
+                'barcode': item.barcode,
+                'mrp': str(item.mrp or item.selling_price),
+                'selling_price': str(item.selling_price),
+                'purchase_cost': str(item.purchase_cost or '0.00'),
+                'unit': item.unit or 'pcs',
+                'is_loose_item': bool(item.is_loose_item),
+                'expiry_date': str(item.expiry_date) if item.expiry_date else None,
+            },
+        })
+
+    @action(detail=True, methods=['post'], url_path='cycle_count', permission_classes=[IsPosCatalogAccess])
+    def cycle_count(self, request, pk=None):
+        """Physical Cycle Count / Damage write-off + optional FIFO batch expiry update for PosItem."""
+        from django.db import transaction
+        from django.db.models import F, Sum
+        from core.utils.dates import parse_indian_date
+        import uuid as _uuid
+
+        action_type = str(request.data.get('action') or 'CYCLE_COUNT_EXACT').upper()
+        try:
+            qty = Decimal(str(request.data.get('quantity', 0))).quantize(Decimal('0.001'))
+        except Exception:
+            return Response({'error': 'Invalid quantity.'}, status=status.HTTP_400_BAD_REQUEST)
+        if qty < Decimal('0.000'):
+            return Response({'error': 'Quantity cannot be negative.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        batch_id = request.data.get('batch_id')
+        raw_expiry = request.data.get('expiry_date')
+        expiry_provided = 'expiry_date' in request.data
+        parsed_expiry = None
+        if expiry_provided and raw_expiry not in (None, ''):
+            parsed_expiry = parse_indian_date(str(raw_expiry).strip())
+            if not parsed_expiry:
+                return Response({'error': 'Invalid expiry date format. Use YYYY-MM-DD.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        with transaction.atomic():
+            item = PosItem.objects.select_for_update().get(pk=self.get_object().pk)
+            store_err = _validate_pos_store(item.store)
+            if store_err:
+                return store_err
+
+            if batch_id and str(batch_id).isdigit():
+                batch = item.batches.select_for_update().filter(id=int(batch_id)).first()
+                if not batch:
+                    return Response({'error': 'Batch not found.'}, status=status.HTTP_404_NOT_FOUND)
+                if action_type == 'DAMAGE':
+                    if qty > batch.quantity:
+                        return Response({'error': f'Cannot mark more than {batch.quantity} damaged.'}, status=status.HTTP_400_BAD_REQUEST)
+                    batch.quantity = (batch.quantity - qty).quantize(Decimal('0.001'))
+                else:
+                    batch.quantity = qty
+                if expiry_provided:
+                    batch.expiry_date = parsed_expiry
+                batch.save()
+                # Recompute total stock from all positive batches
+                total_batch_stock = item.batches.aggregate(s=Sum('quantity'))['s'] or Decimal('0.000')
+                item.stock_quantity = max(Decimal('0.000'), total_batch_stock)
+            else:
+                if action_type == 'DAMAGE':
+                    if qty > item.stock_quantity:
+                        return Response({'error': f'Cannot mark more than {item.stock_quantity} damaged.'}, status=status.HTTP_400_BAD_REQUEST)
+                    new_total = (item.stock_quantity - qty).quantize(Decimal('0.001'))
+                else:
+                    new_total = qty
+                delta = new_total - item.stock_quantity
+                # Adjust batches FIFO when reducing, or add opening/adjustment batch when increasing
+                if delta < Decimal('0.000'):
+                    rem = -delta
+                    for b in item.batches.select_for_update().filter(quantity__gt=0).order_by(
+                        F('expiry_date').asc(nulls_last=True), 'created_at', 'id'
+                    ):
+                        if rem <= Decimal('0.000'):
+                            break
+                        take = min(b.quantity, rem)
+                        b.quantity -= take
+                        b.save(update_fields=['quantity'])
+                        rem -= take
+                elif delta > Decimal('0.000'):
+                    item.batches.create(
+                        batch_number=f"CNT-{timezone.now().strftime('%Y%m%d')}-{_uuid.uuid4().hex[:4].upper()}",
+                        purchase_cost=item.purchase_cost or Decimal('0.00'),
+                        mrp=item.mrp or item.selling_price,
+                        expiry_date=parsed_expiry if expiry_provided else item.expiry_date,
+                        quantity=delta,
+                    )
+                item.stock_quantity = new_total
+                if expiry_provided:
+                    item.expiry_date = parsed_expiry
+
+            # Sync item.expiry_date to earliest remaining FIFO batch expiry
+            earliest = (
+                item.batches.filter(quantity__gt=0, expiry_date__isnull=False)
+                .order_by('expiry_date', 'created_at')
+                .values_list('expiry_date', flat=True)
+                .first()
+            )
+            if earliest is not None:
+                item.expiry_date = earliest
+            elif not expiry_provided and item.stock_quantity <= Decimal('0.000'):
+                item.expiry_date = None
+            item.save()
+
+        return Response({
+            'success': True,
+            'message': f'Updated {item.name} stock to {float(item.stock_quantity):g} {item.unit}.',
+            'on_hand': float(item.stock_quantity),
+            'expiry_date': str(item.expiry_date) if item.expiry_date else None,
+            'pos_item': PosItemSerializer(item).data,
+        })
+
+    @action(detail=True, methods=['patch'], url_path='update_batch', permission_classes=[IsPosCatalogAccess])
+    def update_batch(self, request, pk=None):
+        """Directly update a PosItemBatch expiry_date, mrp, purchase_cost, or quantity (FIFO sync)."""
+        from django.db import transaction
+        from django.db.models import Sum
+        from core.utils.dates import parse_indian_date
+
+        batch_id = request.data.get('batch_id')
+        if not batch_id or not str(batch_id).isdigit():
+            return Response({'error': 'Valid batch_id is required.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        with transaction.atomic():
+            item = PosItem.objects.select_for_update().get(pk=self.get_object().pk)
+            batch = item.batches.select_for_update().filter(id=int(batch_id)).first()
+            if not batch:
+                return Response({'error': 'Batch not found.'}, status=status.HTTP_404_NOT_FOUND)
+            if 'expiry_date' in request.data:
+                raw_exp = str(request.data.get('expiry_date') or '').strip()
+                if raw_exp:
+                    parsed = parse_indian_date(raw_exp)
+                    if not parsed:
+                        return Response({'error': 'Invalid expiry date format. Use YYYY-MM-DD.'}, status=status.HTTP_400_BAD_REQUEST)
+                    batch.expiry_date = parsed
+                else:
+                    batch.expiry_date = None
+            if 'quantity' in request.data and request.data.get('quantity') not in (None, ''):
+                q = Decimal(str(request.data.get('quantity'))).quantize(Decimal('0.001'))
+                if q < 0:
+                    return Response({'error': 'Quantity cannot be negative.'}, status=status.HTTP_400_BAD_REQUEST)
+                batch.quantity = q
+            if 'mrp' in request.data and request.data.get('mrp') not in (None, ''):
+                batch.mrp = Decimal(str(request.data.get('mrp'))).quantize(Decimal('0.01'))
+            if 'purchase_cost' in request.data and request.data.get('purchase_cost') not in (None, ''):
+                batch.purchase_cost = Decimal(str(request.data.get('purchase_cost'))).quantize(Decimal('0.01'))
+            batch.save()
+
+            item.stock_quantity = max(Decimal('0.000'), item.batches.aggregate(s=Sum('quantity'))['s'] or Decimal('0.000'))
+            earliest = (
+                item.batches.filter(quantity__gt=0, expiry_date__isnull=False)
+                .order_by('expiry_date', 'created_at')
+                .values_list('expiry_date', flat=True)
+                .first()
+            )
+            if earliest is not None:
+                item.expiry_date = earliest
+            item.save()
+
+        return Response({
+            'success': True,
+            'message': f'Batch {batch.batch_number} updated.',
+            'on_hand': float(item.stock_quantity),
+            'expiry_date': str(item.expiry_date) if item.expiry_date else None,
+        })
+
 
 class PosUnifiedCatalogView(APIView):
     """
