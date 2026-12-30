@@ -97,9 +97,10 @@ export default function OtpBoxInput({
   };
 
   const isDark = theme === 'dark';
+  const isSix = length >= 6;
 
   return (
-    <View style={styles.container}>
+    <View style={[styles.container, isSix && { paddingHorizontal: 0, gap: 6, marginBottom: 16 }]}>
       {Array.from({ length }).map((_, index) => {
         const digit = value && value[index] ? value[index] : '';
         const isFilled = Boolean(digit);
@@ -112,6 +113,7 @@ export default function OtpBoxInput({
             }}
             style={[
               styles.box,
+              isSix && styles.boxSix,
               isDark ? styles.boxDark : styles.boxLight,
               isFilled && { borderColor: activeColor, borderWidth: 1.5 },
             ]}
@@ -149,6 +151,14 @@ const styles = StyleSheet.create({
     fontSize: 26,
     fontWeight: '800',
     textAlign: 'center',
+  },
+  boxSix: {
+    flex: 1,
+    width: undefined,
+    maxWidth: 48,
+    height: 52,
+    borderRadius: 12,
+    fontSize: 21,
   },
   boxDark: {
     backgroundColor: '#0F1218',

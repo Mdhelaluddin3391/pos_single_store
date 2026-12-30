@@ -267,9 +267,11 @@ export default function LoginPage() {
           <OtpBoxInput
             length={6}
             value={otp}
-            onChangeText={(val) => {
+            autoFocus={false}
+            onChange={(val) => setOtp(val)}
+            onComplete={(val) => {
               setOtp(val);
-              if (val.length === 6 && email.includes('@')) {
+              if (email.trim().includes('@')) {
                 handlePairLogin(val);
               }
             }}
