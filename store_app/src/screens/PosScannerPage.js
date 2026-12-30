@@ -30,7 +30,6 @@ import {
 import { storeApi, getActiveStoreId } from '../api/client';
 import { useAuthStore } from '../store/useAuthStore';
 import { useSettingsStore } from '../store/useSettingsStore';
-import { useAuthStore } from '../store/useAuthStore';
 import { resolveStoreAppAccess } from '../config/rbac';
 import { useServerStatusStore } from '../store/useServerStatusStore';
 import { usePosDisplayStore } from '../store/usePosDisplayStore';
