@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 
 from ..api_client import api
 from ..config import fmt_inr, load_config
+from ..feature_flags import persist_store_features_locally, resolve_features, subscribe_settings_change, unsubscribe_settings_change
 from ..widgets.common import (
     FreeDialog,
     make_btn,
@@ -249,6 +250,7 @@ class InventoryModule(QWidget):
 
         # Tab 5: Expiry Alerts & Batches
         t5 = QWidget()
+        self._expiry_tab = t5
         l5 = QVBoxLayout(t5)
         l5.setContentsMargins(14, 14, 14, 14)
         l5.setSpacing(10)
@@ -282,8 +284,30 @@ class InventoryModule(QWidget):
         l6.addLayout(cc_bar)
         l6.addWidget(self.cc_tbl, 1)
         self.tabs.addTab(t6, "Cycle Count / Audit")
+        self._apply_feature_flags()
+        subscribe_settings_change(self._apply_feature_flags)
+        self.destroyed.connect(lambda: unsubscribe_settings_change(self._apply_feature_flags))
+
+    def _apply_feature_flags(self, store_data: dict | None = None):
+        feats = resolve_features(store_data)
+        bin_on = bool(feats.get("bin_tracking", False))
+        exp_on = bool(feats.get("batch_expiry", True))
+        p_idx = self.tabs.indexOf(self._putaway_tab)
+        if p_idx >= 0:
+            self.tabs.setTabVisible(p_idx, bin_on)
+        e_idx = self.tabs.indexOf(self._expiry_tab)
+        if e_idx >= 0:
+            self.tabs.setTabVisible(e_idx, exp_on)
+        if not self.tabs.isTabVisible(self.tabs.currentIndex()):
+            self.tabs.setCurrentIndex(0)
+        self.bin_mode_lbl.setText(
+            "Bin Tracking ON — Put-Away & Cycle Count track exact rack/bin locations."
+            if bin_on else
+            "Bin Tracking OFF — Direct floor stock mode enabled (change in Settings → Store Profile)."
+        )
 
     def on_show(self):
+        self._apply_feature_flags()
         sid = load_config().get("active_store_id")
         if sid:
             run_async(api.get, on_success=self._apply_bin_mode, on_error=lambda _: None, path=f"/admin/stores/{sid}/")
@@ -301,15 +325,8 @@ class InventoryModule(QWidget):
     def _apply_bin_mode(self, store_data):
         if not isinstance(store_data, dict):
             return
-        bin_on = bool(store_data.get("bin_tracking_enabled", False))
-        idx = self.tabs.indexOf(self._putaway_tab)
-        if idx >= 0:
-            self.tabs.setTabVisible(idx, bin_on)
-        self.bin_mode_lbl.setText(
-            "Bin Tracking ON — Put-Away & Cycle Count track exact rack/bin locations."
-            if bin_on else
-            "Bin Tracking OFF — Direct floor stock mode enabled (change in Settings → Store Profile)."
-        )
+        persist_store_features_locally(store_data)
+        self._apply_feature_flags(store_data)
 
     def _on_cycle_counts(self, data):
         rows = unwrap_list(data)

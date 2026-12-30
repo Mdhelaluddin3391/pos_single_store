@@ -64,7 +64,10 @@ export default function PosQrDisplayPage() {
   };
 
   const hasQr = Boolean(displayState?.qr_base64);
-  const isLiveBill = displayState?.status === 'ACTIVE' && Number(displayState?.total_amount || 0) > 0;
+  const totalBillAmt = Number(displayState?.total_amount || 0);
+  const qrPayAmt = Number(displayState?.qr_amount || totalBillAmt || 0);
+  const isSplitUpi = totalBillAmt > 0 && qrPayAmt > 0 && Math.abs(qrPayAmt - totalBillAmt) > 0.01;
+  const isLiveBill = displayState?.status === 'ACTIVE' && (qrPayAmt > 0 || totalBillAmt > 0);
 
   return (
     <SafeAreaView style={styles.container}>
@@ -115,7 +118,11 @@ export default function PosQrDisplayPage() {
             ]}>
               <View style={[styles.pulseDot, { backgroundColor: isLiveBill ? '#10B981' : '#F59E0B' }]} />
               <Text style={[styles.liveBannerText, { color: isLiveBill ? '#D1FAE5' : '#FEF3C7' }]}>
-                {isLiveBill ? `BILL PAYMENT READY (₹${Number(displayState.total_amount).toFixed(2)})` : 'STORE COUNTER QR (STANDBY)'}
+                {isLiveBill
+                  ? (isSplitUpi
+                      ? `SPLIT UPI PAYABLE (₹${qrPayAmt.toFixed(2)} of ₹${totalBillAmt.toFixed(2)})`
+                      : `BILL PAYMENT READY (₹${qrPayAmt.toFixed(2)})`)
+                  : 'STORE COUNTER QR (STANDBY)'}
               </Text>
             </View>
 
@@ -209,11 +216,18 @@ export default function PosQrDisplayPage() {
 
               {/* Amount Display */}
               {isLiveBill ? (
-                <View style={styles.amountContainer}>
-                  <Text style={styles.currencySymbol}>₹</Text>
-                  <Text style={styles.amountNumber}>
-                    {Number(displayState.total_amount || 0).toFixed(2)}
-                  </Text>
+                <View style={{ alignItems: 'center' }}>
+                  {isSplitUpi ? (
+                    <Text style={{ fontSize: 11, fontWeight: '800', color: '#10B981', marginBottom: 2 }}>
+                      UPI SPLIT AMOUNT
+                    </Text>
+                  ) : null}
+                  <View style={styles.amountContainer}>
+                    <Text style={styles.currencySymbol}>₹</Text>
+                    <Text style={styles.amountNumber}>
+                      {qrPayAmt.toFixed(2)}
+                    </Text>
+                  </View>
                 </View>
               ) : (
                 <View style={{ marginVertical: 6, alignItems: 'center' }}>

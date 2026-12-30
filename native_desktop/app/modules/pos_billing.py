@@ -20,6 +20,14 @@ import time
 import uuid
 from datetime import datetime
 from urllib.parse import quote
+from ..feature_flags import (
+    get_qr_display_config,
+    persist_store_features_locally,
+    resolve_features,
+    subscribe_settings_change,
+    unsubscribe_settings_change,
+)
+from ..widgets.customer_display import get_customer_display_window, open_customer_display_window
 from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
 from PySide6.QtGui import QColor, QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
@@ -1084,6 +1092,10 @@ class PosBillingModule(QWidget):
         self._reward_timer = QTimer(self)
         self._reward_timer.setSingleShot(True)
         self._reward_timer.timeout.connect(self._check_loyalty_and_gifts)
+        self._display_sync_timer = QTimer(self)
+        self._display_sync_timer.setSingleShot(True)
+        self._display_sync_timer.timeout.connect(self._broadcast_display_sync)
+        self._last_disp_sig = None
         self.cust_phone.textChanged.connect(lambda _: self._reward_timer.start(450))
         self.scan_input.textChanged.connect(self._track_keystroke_speed)
         for inp in (self.cust_name, self.cust_phone, self.ref_in):
@@ -1093,8 +1105,137 @@ class PosBillingModule(QWidget):
         self.round_off_cb.toggled.connect(lambda _: self._persist_active_draft())
         self._refresh_scanner_devices()
         self._update_scanner_pills()
+        self._apply_feature_flags()
+        subscribe_settings_change(self._apply_feature_flags)
+        self.destroyed.connect(lambda: unsubscribe_settings_change(self._apply_feature_flags))
         self._ui_ready = True
         self._recover_pending_draft()
+
+    def _apply_feature_flags(self, store_data: dict | None = None):
+        feats = resolve_features(store_data or self.active_store)
+        pl_on = bool(feats.get("pay_later_credit", True))
+        cq_on = bool(feats.get("pos_cheque", False))
+        loy_on = bool(feats.get("loyalty_offers", True))
+        self._features = feats
+
+        if "PAY_LATER" in self._pay_btns:
+            self._pay_btns["PAY_LATER"].setVisible(pl_on)
+        if "CHEQUE" in self._pay_btns:
+            self._pay_btns["CHEQUE"].setVisible(cq_on)
+        if hasattr(self, "sp_paylater"):
+            self.sp_paylater.setVisible(pl_on)
+            if not pl_on and self.sp_paylater.value() > 0:
+                self.sp_paylater.setValue(0)
+        if hasattr(self, "sp_cheque"):
+            self.sp_cheque.setVisible(cq_on)
+            if not cq_on and self.sp_cheque.value() > 0:
+                self.sp_cheque.setValue(0)
+        if not loy_on:
+            self._loyalty_milestone_id = None
+            self._loyalty_discount_amt = 0.0
+            self.reward_lbl.hide()
+            self.apply_loyalty_cb.setChecked(False)
+            self.apply_loyalty_cb.hide()
+        # Bounce cleanly to CASH if currently selected payment mode got turned off
+        if (self.pay_method_val == "PAY_LATER" and not pl_on) or (self.pay_method_val == "CHEQUE" and not cq_on):
+            self._set_pay_method("CASH")
+
+        # Update contextual ref placeholder when vertical needs serial/warranty or Rx notes
+        if hasattr(self, "ref_in") and self.pay_method_val in ("UPI", "CARD"):
+            if feats.get("serial_warranty"):
+                self.ref_in.setPlaceholderText("UPI/Card ref or Serial/IMEI & warranty note")
+            elif feats.get("pharmacy_rx"):
+                self.ref_in.setPlaceholderText("UPI/Card ref or Doctor / Rx note (optional)")
+            else:
+                self.ref_in.setPlaceholderText("UPI / Card reference (optional)")
+
+    def _schedule_display_sync(self, delay_ms: int = 220):
+        if hasattr(self, "_display_sync_timer"):
+            self._display_sync_timer.start(delay_ms)
+
+    def _broadcast_display_sync(self, force_idle: bool = False):
+        cfg = load_config()
+        qr_cfg = get_qr_display_config(self.active_store, cfg=cfg)
+        store_name = str(
+            (self.active_store or {}).get("pos_display_name")
+            or (self.active_store or {}).get("name")
+            or cfg.get("receipt_header")
+            or "My Retail Store"
+        ).strip()
+        upi_id = str((self.active_store or {}).get("upi_id") or cfg.get("upi_id") or "").strip()
+        counter_name = str(cfg.get("terminal_name") or "Counter 1").strip()
+
+        active = (not force_idle) and bool(self.cart)
+        grand = round(self._total(), 2) if active else 0.0
+        method = str(self.pay_method_val or "CASH").upper()
+        if method == "MIXED" and active:
+            qr_amt = round(float(self.sp_upi.value()), 2)
+        elif method == "UPI" and active:
+            qr_amt = grand
+        else:
+            qr_amt = 0.0
+
+        mrp_tot = round(self._mrp_total(), 2) if active else 0.0
+        savings = max(0.0, round(mrp_tot - grand, 2)) if active else 0.0
+        disp_items = [
+            {
+                "id": c.get("id"),
+                "name": str(c.get("name") or "Item"),
+                "quantity": float(c.get("quantity") or 1),
+                "price": float(c.get("price") or 0),
+                "mrp": float(c.get("mrp") or c.get("price") or 0),
+            }
+            for c in self.cart[-30:]
+        ] if active else []
+
+        # 1) Update local 2nd-screen Customer Display Window immediately if open
+        win = get_customer_display_window(create=False)
+        if win is not None:
+            win.update_state(
+                status="ACTIVE" if active else "STANDBY",
+                store_name=store_name,
+                upi_id=upi_id,
+                counter_name=counter_name,
+                items=disp_items,
+                total_amount=grand,
+                qr_amount=qr_amt,
+                savings=savings,
+                payment_method=method if active else "",
+            )
+
+        # 2) Push live state to backend / Store App (deduped so zero spam)
+        if not qr_cfg.get("qr_push_store_app", True):
+            return
+        sid = cfg.get("active_store_id")
+        if not sid:
+            return
+        sig = (active, grand, qr_amt, method, counter_name, len(disp_items), round(self._subtotal(), 2), upi_id)
+        if sig == self._last_disp_sig and not force_idle:
+            return
+        self._last_disp_sig = sig
+
+        payload = {
+            "store_id": sid,
+            "counter_name": counter_name,
+            "status": "ACTIVE" if active else "IDLE",
+            "total_amount": grand,
+            "qr_amount": qr_amt,
+            "upi_amount": qr_amt,
+            "cart_subtotal": round(self._subtotal(), 2) if active else 0.0,
+            "applied_discount": round(self._item_disc_total() + float(self.bill_disc.value()) + self._active_loyalty_disc(), 2) if active else 0.0,
+            "total_mrp": mrp_tot,
+            "items_count": len(disp_items),
+            "items": disp_items,
+            "payment_method": method if active else "",
+            "note": "Split UPI Payment" if method == "MIXED" and qr_amt > 0 else "POS Bill",
+        }
+        run_async(
+            api.post,
+            on_success=lambda _: None,
+            on_error=lambda _: None,
+            path="/orders/pos_display_sync/",
+            json_body=payload,
+        )
 
     def _add_summary_row(self, parent_layout: QVBoxLayout, label: str, accent: str = "") -> QLabel:
         row = QHBoxLayout()
@@ -1215,6 +1356,10 @@ class PosBillingModule(QWidget):
         self.ref_frame.setVisible(method in ("UPI", "CARD", "CHEQUE"))
         if method == "CHEQUE":
             self.ref_in.setPlaceholderText("Cheque # / Bank name (e.g. 004512 · SBI)")
+        elif getattr(self, "_features", {}).get("serial_warranty"):
+            self.ref_in.setPlaceholderText("UPI/Card ref or Serial/IMEI & warranty note")
+        elif getattr(self, "_features", {}).get("pharmacy_rx"):
+            self.ref_in.setPlaceholderText("UPI/Card ref or Doctor / Rx note (optional)")
         else:
             self.ref_in.setPlaceholderText("UPI / Card reference (optional)")
         self.show_qr_btn.setVisible(method == "UPI")
@@ -1225,8 +1370,11 @@ class PosBillingModule(QWidget):
             if is_cash else
             "Round-off applies strictly to Cash payments only."
         )
+        if hasattr(self, "_features") and not self._features.get("serial_warranty") and not self._features.get("pharmacy_rx"):
+            pass
         self._update_phone_validation()
         self._recalc()
+        self._schedule_display_sync(120)
         self._persist_active_draft()
 
     def _on_pos_round_off_toggled(self, checked: bool):
@@ -1269,8 +1417,11 @@ class PosBillingModule(QWidget):
             if needs_ref:
                 self.ref_in.setPlaceholderText("Cheque # / Bank name (e.g. 004512 · SBI)")
                 self.show_qr_btn.hide()
+        if hasattr(self, "_features") and not self._features.get("serial_warranty") and not self._features.get("pharmacy_rx"):
+            pass
         self._update_phone_validation()
         self._recalc()
+        self._schedule_display_sync(120)
         self._persist_active_draft()
 
     def _preview_upi_qr(self):
@@ -1278,6 +1429,7 @@ class PosBillingModule(QWidget):
         if amt <= 0:
             show_info(self, "UPI QR", "Add at least one item or enter a UPI amount first.")
             return
+        self._broadcast_display_sync(force_idle=False)
         dlg = UpiQrDialog(self, amt, store=self.active_store, note="POS Bill", require_confirm=False)
         dlg.exec()
 
@@ -1384,7 +1536,15 @@ class PosBillingModule(QWidget):
         self.held_btn.setText(f"Held ({len(_load_held())})")
         self._refresh_sync_badge()
         self._apply_pos_theme()
+        self._apply_feature_flags()
         self._set_pay_method(self.pay_method_val)
+        if get_qr_display_config(self.active_store).get("qr_show_customer_window", False):
+            cfg = load_config()
+            open_customer_display_window(
+                store_name=(self.active_store or {}).get("pos_display_name") or cfg.get("receipt_header") or "My Retail Store",
+                upi_id=(self.active_store or {}).get("upi_id") or cfg.get("upi_id") or "",
+                counter_name=cfg.get("terminal_name") or "Counter 1",
+            )
         self.scan_input.setFocus()
         sid = load_config().get("active_store_id")
         if sid:
@@ -1598,7 +1758,8 @@ class PosBillingModule(QWidget):
 
         # 1. GS1 Variable-Weight EAN-13 Auto-Decode (e.g. 20 00125 00750 8 -> 0.750 kg)
         cfg = load_config()
-        if bool(cfg.get("loose_items_enabled", False)):
+        feats = getattr(self, "_features", None) or resolve_features(self.active_store, cfg=cfg)
+        if bool(feats.get("loose_items", False)) and bool(feats.get("weighing_scale_prefix", False)):
             pref = str(cfg.get("weight_barcode_prefix") or "20")
             parsed = parse_weight_ean13(code, prefix=pref)
             if parsed is not None:
@@ -2000,18 +2161,15 @@ class PosBillingModule(QWidget):
             if "round_off_enabled" in tcfg or "round_off_mode" in tcfg:
                 updates["round_off_enabled"] = bool(tcfg.get("round_off_enabled", True))
                 updates["round_off_mode"] = str(tcfg.get("round_off_mode") or "NEAREST").upper()
-            if "loose_items_enabled" in tcfg or "loose_billing_mode" in tcfg:
-                mode = str(tcfg.get("loose_billing_mode") or ("COUNTER_WEIGHT" if tcfg.get("loose_items_enabled") else "OFF")).upper()
-                updates["loose_items_enabled"] = mode != "OFF"
-                updates["loose_billing_mode"] = mode
-                updates["weight_barcode_prefix"] = str(tcfg.get("weight_barcode_prefix") or "20")
             if updates:
                 save_config(updates)
                 if "round_off_enabled" in updates and not self._ro_user_override:
                     self.round_off_cb.blockSignals(True)
                     self.round_off_cb.setChecked(updates["round_off_enabled"])
                     self.round_off_cb.blockSignals(False)
-                self._recalc()
+            persist_store_features_locally(d)
+            self._apply_feature_flags(d)
+            self._recalc()
 
     def _round_off_config(self) -> tuple[bool, str]:
         tcfg = (self.active_store or {}).get("terminal_config") if isinstance(self.active_store, dict) else {}
@@ -2135,8 +2293,16 @@ class PosBillingModule(QWidget):
             else:
                 self.split_status_lbl.setText(f"Over by: {fmt_inr(abs(diff))}")
                 self.split_status_lbl.setStyleSheet(f"font-size: 11px; font-weight: 800; color: {'#F87171' if dark else '#DC2626'};")
+        self._schedule_display_sync(250)
 
     def _check_loyalty_and_gifts(self):
+        if not getattr(self, "_features", resolve_features(self.active_store)).get("loyalty_offers", True):
+            self._loyalty_milestone_id = None
+            self._loyalty_discount_amt = 0.0
+            self.reward_lbl.hide()
+            self.apply_loyalty_cb.setChecked(False)
+            self.apply_loyalty_cb.hide()
+            return
         if not self.cart:
             self._loyalty_milestone_id = None
             self._loyalty_discount_amt = 0.0
@@ -2319,6 +2485,7 @@ class PosBillingModule(QWidget):
             _clear_active_draft()
         self._update_phone_validation()
         self._render_cart()
+        self._broadcast_display_sync(force_idle=True)
 
     def closeEvent(self, event):
         self.auto_hold_if_needed("Auto-saved on POS close")
@@ -2423,13 +2590,16 @@ class PosBillingModule(QWidget):
             ),
         }
         upi_ref = self.ref_in.text().strip()
+        qr_cfg = get_qr_display_config(self.active_store)
         if method == "UPI":
-            qr_dlg = UpiQrDialog(self, grand, store=self.active_store, note="POS Bill", require_confirm=True)
-            if not qr_dlg.exec():
-                return
-            if qr_dlg.reference_text:
-                upi_ref = qr_dlg.reference_text
-                self.ref_in.setText(upi_ref)
+            self._broadcast_display_sync(force_idle=False)
+            if qr_cfg.get("qr_show_pos_popup", True):
+                qr_dlg = UpiQrDialog(self, grand, store=self.active_store, note="POS Bill", require_confirm=True)
+                if not qr_dlg.exec():
+                    return
+                if qr_dlg.reference_text:
+                    upi_ref = qr_dlg.reference_text
+                    self.ref_in.setText(upi_ref)
             if upi_ref:
                 payload["payments"] = [{"method": "UPI", "amount": grand, "transaction_id": upi_ref}]
         elif method == "CARD" and upi_ref:
@@ -2463,13 +2633,15 @@ class PosBillingModule(QWidget):
                     if p["method"] == "CHEQUE":
                         p["transaction_id"] = upi_ref
             if u_amt > 0:
-                qr_dlg = UpiQrDialog(self, u_amt, store=self.active_store, note="Split UPI Payment", require_confirm=True)
-                if not qr_dlg.exec():
-                    return
-                if qr_dlg.reference_text:
-                    for p in pays:
-                        if p["method"] == "UPI":
-                            p["transaction_id"] = qr_dlg.reference_text
+                self._broadcast_display_sync(force_idle=False)
+                if qr_cfg.get("qr_show_pos_popup", True) and qr_cfg.get("qr_auto_on_split", True):
+                    qr_dlg = UpiQrDialog(self, u_amt, store=self.active_store, note="Split UPI Payment", require_confirm=True)
+                    if not qr_dlg.exec():
+                        return
+                    if qr_dlg.reference_text:
+                        for p in pays:
+                            if p["method"] == "UPI":
+                                p["transaction_id"] = qr_dlg.reference_text
             cash_used = c_amt > 0
             payload["payments"] = pays
 

@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 
 from ..api_client import api
 from ..config import fmt_inr, load_config
+from ..feature_flags import resolve_features, subscribe_settings_change, unsubscribe_settings_change
 from ..theme import get_tokens
 from ..widgets.common import (
     FreeDialog,
@@ -438,6 +439,7 @@ class CustomersModule(QWidget):
         splitter.setStretchFactor(0, 2)
         splitter.setStretchFactor(1, 3)
         self._style_chips()
+        self._credit_tab = credit_tab
         self.main_tabs.addTab(credit_tab, "Credit && Limits")
 
         # ── Tab 2: Walk-in & POS Customers Directory ─────────────────────────
@@ -499,6 +501,18 @@ class CustomersModule(QWidget):
         wpb.addWidget(self.wi_next)
         wi_lay.addLayout(wpb)
         self.main_tabs.addTab(wi_tab, "Walk-in && POS Customers")
+        self._apply_feature_flags()
+        subscribe_settings_change(self._apply_feature_flags)
+        self.destroyed.connect(lambda: unsubscribe_settings_change(self._apply_feature_flags))
+
+    def _apply_feature_flags(self):
+        feats = resolve_features()
+        pl_on = bool(feats.get("pay_later_credit", True))
+        idx = self.main_tabs.indexOf(self._credit_tab)
+        if idx >= 0:
+            self.main_tabs.setTabVisible(idx, pl_on)
+        if not self.main_tabs.isTabVisible(self.main_tabs.currentIndex()):
+            self.main_tabs.setCurrentIndex(1)
 
     def _style_chips(self):
         dark = (load_config().get("theme") or "dark").lower() == "dark"
@@ -520,6 +534,7 @@ class CustomersModule(QWidget):
         self._render_list()
 
     def on_show(self):
+        self._apply_feature_flags()
         run_async(api.get, on_success=self._on_loaded, on_error=lambda m: show_error(self, "Customers Error", m), path="/orders/pos_customers/", params={"page_size": 300})
         run_async(api.get, on_success=self._on_stats, on_error=lambda _: None, path="/orders/pos_customers/stats/")
         self._load_walkins()

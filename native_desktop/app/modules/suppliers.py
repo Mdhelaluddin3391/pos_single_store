@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 
 from ..api_client import api
 from ..config import fmt_inr, load_config
+from ..feature_flags import resolve_features, subscribe_settings_change, unsubscribe_settings_change
 from ..widgets.common import (
     FreeDialog,
     make_btn,
@@ -359,7 +360,7 @@ class SuppliersModule(QWidget):
         self.tabs.addTab(t2, "Purchase Orders && QR")
 
         # Tab 3: Auto-Reorder Suggestions (Low Stock by Vendor)
-        t_auto = QWidget(); la = QVBoxLayout(t_auto); la.setContentsMargins(14, 14, 14, 14); la.setSpacing(8)
+        t_auto = QWidget(); self._auto_reorder_tab = t_auto; la = QVBoxLayout(t_auto); la.setContentsMargins(14, 14, 14, 14); la.setSpacing(8)
         ab = QHBoxLayout()
         ab.addWidget(QLabel("Low-stock and out-of-stock SKUs grouped by supplier for 1-click PO generation."))
         ab.addStretch()
@@ -392,8 +393,20 @@ class SuppliersModule(QWidget):
         lr.addLayout(rb)
         lr.addWidget(self.sret_tbl, 1)
         self.tabs.addTab(t_ret, "Returns && Debit Notes")
+        self._apply_feature_flags()
+        subscribe_settings_change(self._apply_feature_flags)
+        self.destroyed.connect(lambda: unsubscribe_settings_change(self._apply_feature_flags))
+
+    def _apply_feature_flags(self):
+        feats = resolve_features()
+        idx = self.tabs.indexOf(self._auto_reorder_tab)
+        if idx >= 0:
+            self.tabs.setTabVisible(idx, bool(feats.get("auto_reorder", True)))
+        if not self.tabs.isTabVisible(self.tabs.currentIndex()):
+            self.tabs.setCurrentIndex(0)
 
     def on_show(self):
+        self._apply_feature_flags()
         sid = load_config().get("active_store_id")
         run_async(api.get, on_success=self._on_vendors, on_error=lambda m: show_error(self, "Suppliers Error", m), path="/admin/vendors/", params={"page_size": 200})
         run_async(api.get, on_success=self._on_pos, on_error=lambda _: None, path="/inventory/procurement/po/")

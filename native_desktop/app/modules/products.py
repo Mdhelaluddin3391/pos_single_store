@@ -28,6 +28,13 @@ from PySide6.QtWidgets import (
 
 from ..api_client import api
 from ..config import fmt_inr, load_config, save_config
+from ..feature_flags import (
+    get_profile_label,
+    persist_store_features_locally,
+    resolve_features,
+    subscribe_settings_change,
+    unsubscribe_settings_change,
+)
 from ..hardware import print_barcode_labels
 from ..utils.weight_barcode import (
     build_weight_ean13,
@@ -256,7 +263,17 @@ class ProductFormDialog(FreeDialog):
         flags.addStretch()
         lay.addLayout(flags)
 
-        hint = QLabel("Tip: Set Selling Price & Purchase Cost in 'Store Pricing'. Add Stock, Batch & Expiry in 'Inventory & GRN'.")
+        feats = resolve_features()
+        profile = str(load_config().get("business_profile") or "GENERAL_GROCERY").upper()
+        tips = []
+        if feats.get("size_color_variants"):
+            tips.append("Size / Color / Style: include tags like 'M, Navy, Slim Fit' in Search Keywords so POS & Hang-Tags find them fast.")
+        if feats.get("pharmacy_rx"):
+            tips.append("Pharmacy Mode: add Batch & Expiry in 'Inventory & GRN' and mark Schedule H / Rx terms in Search Keywords.")
+        if feats.get("serial_warranty"):
+            tips.append("Electronics Mode: record Model / Brand here and capture Serial / IMEI & warranty note at POS checkout.")
+        tips.append("Set Selling Price & Purchase Cost in 'Store Pricing'. Add Stock, Batch & Expiry in 'Inventory & GRN'.")
+        hint = QLabel("  ·  ".join(tips) if len(tips) == 2 else tips[0] + "\n" + tips[-1])
         hint.setStyleSheet("font-size: 11px; color: #64748B;")
         hint.setWordWrap(True)
         lay.addWidget(hint)
@@ -666,13 +683,22 @@ class ProductsModule(QWidget):
         self.loose_tbl.doubleClicked.connect(lambda _: self._print_loose_sticker())
         l4.addWidget(self.loose_tbl, 1)
         self.tabs.addTab(t4, "Loose && Bulk Items")
-        self.tabs.setTabVisible(self.tabs.indexOf(self._loose_tab), self._loose_enabled)
+        self._apply_feature_flags()
+        subscribe_settings_change(self._apply_feature_flags)
+        self.destroyed.connect(lambda: unsubscribe_settings_change(self._apply_feature_flags))
+
+    def _apply_feature_flags(self, store_data: dict | None = None):
+        feats = resolve_features(store_data)
+        loose_on = bool(feats.get("loose_items", False))
+        self._loose_enabled = loose_on
+        self.table.setColumnHidden(11, not loose_on)
+        self.tabs.setTabVisible(self.tabs.indexOf(self._loose_tab), loose_on)
+        if not self.tabs.isTabVisible(self.tabs.currentIndex()):
+            self.tabs.setCurrentIndex(0)
 
     def on_show(self):
         sid = load_config().get("active_store_id")
-        self._loose_enabled = bool(load_config().get("loose_items_enabled", False))
-        self.table.setColumnHidden(11, not self._loose_enabled)
-        self.tabs.setTabVisible(self.tabs.indexOf(self._loose_tab), self._loose_enabled)
+        self._apply_feature_flags()
         params = {"page_size": 300}
         if sid:
             params["store"] = sid
@@ -683,16 +709,9 @@ class ProductsModule(QWidget):
 
     def _on_store_cfg(self, data):
         if isinstance(data, dict):
-            tcfg = data.get("terminal_config") or {}
-            if "loose_items_enabled" in tcfg or "loose_billing_mode" in tcfg:
-                mode = str(tcfg.get("loose_billing_mode") or ("COUNTER_WEIGHT" if tcfg.get("loose_items_enabled") else "OFF")).upper()
-                en = mode != "OFF"
-                pref = str(tcfg.get("weight_barcode_prefix") or "20")
-                self._loose_enabled = en
-                save_config({"loose_items_enabled": en, "loose_billing_mode": mode, "weight_barcode_prefix": pref})
-                self.table.setColumnHidden(11, not en)
-                self.tabs.setTabVisible(self.tabs.indexOf(self._loose_tab), en)
-                self._render_loose()
+            persist_store_features_locally(data)
+            self._apply_feature_flags(data)
+            self._render_loose()
 
     def _on_loaded(self, data):
         self.items = unwrap_list(data)

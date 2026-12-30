@@ -169,8 +169,22 @@ def generate_png_qr_base64(text):
         return ""
 
 
-def get_default_store_qr_payload(store_id=1):
-    cache_key = f'pos_default_qr_payload_{store_id}'
+def _counter_slug(counter_name):
+    raw = str(counter_name or '').strip().lower()
+    cleaned = ''.join(ch if ch.isalnum() else '_' for ch in raw).strip('_')
+    return '_'.join(part for part in cleaned.split('_') if part)[:40]
+
+
+def _display_cache_key(store_id, counter_name=''):
+    slug = _counter_slug(counter_name)
+    if slug:
+        return f'pos_display_state_{store_id}_{slug}'
+    return f'pos_display_state_{store_id}'
+
+
+def get_default_store_qr_payload(store_id=1, counter_name=''):
+    slug = _counter_slug(counter_name)
+    cache_key = f'pos_default_qr_payload_{store_id}_{slug}' if slug else f'pos_default_qr_payload_{store_id}'
     cached = cache.get(cache_key)
     if cached is not None:
         return cached
@@ -189,8 +203,11 @@ def get_default_store_qr_payload(store_id=1):
     payload = {
         'status': 'STANDBY',
         'store_id': int(store_id or 1),
+        'counter_name': str(counter_name or '').strip(),
+        'counter_slug': slug,
         'store_name': payee_name,
         'total_amount': 0.0,
+        'qr_amount': 0.0,
         'cart_subtotal': 0.0,
         'applied_discount': 0.0,
         'total_mrp': 0.0,
@@ -211,8 +228,7 @@ def get_default_store_qr_payload(store_id=1):
 class POSDisplaySyncView(APIView):
     """
     Real-time synchronization endpoint for POS Customer-Facing QR Display.
-    Allows POS terminal (admin_web) to broadcast active UPI QR details,
-    and store counter app (store_app_mobile) to display it to walk-in customers dynamically.
+    Supports counter_name scoping so multiple POS counters in one store never overwrite each other.
     """
     permission_classes = [IsCashierOrAbove]
 
@@ -234,13 +250,17 @@ class POSDisplaySyncView(APIView):
         if mega_err:
             return mega_err
 
-        cache_key = f'pos_display_state_{store_id}'
+        counter_name = str(request.query_params.get('counter_name') or '').strip()
+        cache_key = _display_cache_key(store_id, counter_name)
         state = cache.get(cache_key)
         now = time.time()
-        
-        # If no active state in cache or older than 30 minutes, return default store standby QR
-        if not state or not isinstance(state, dict) or state.get('status') != 'ACTIVE' or (now - state.get('updated_at', 0) > 1800):
-            return Response(get_default_store_qr_payload(store_id))
+
+        # If no active counter-specific state, fall back to store-level key only when counter_name is blank
+        if (not state or not isinstance(state, dict) or state.get('status') != 'ACTIVE' or (now - state.get('updated_at', 0) > 1800)):
+            if not counter_name:
+                state = cache.get(f'pos_display_state_{store_id}')
+            if not state or not isinstance(state, dict) or state.get('status') != 'ACTIVE' or (now - state.get('updated_at', 0) > 1800):
+                return Response(get_default_store_qr_payload(store_id, counter_name))
 
         return Response(state)
 
@@ -254,7 +274,9 @@ class POSDisplaySyncView(APIView):
             return mega_err
 
         req_status = str(request.data.get('status', 'IDLE')).upper()
-        cache_key = f'pos_display_state_{store_id}'
+        counter_name = str(request.data.get('counter_name') or '').strip()
+        counter_slug = _counter_slug(counter_name)
+        cache_key = _display_cache_key(store_id, counter_name)
         now = time.time()
 
         if req_status == 'ACTIVE':
@@ -262,6 +284,14 @@ class POSDisplaySyncView(APIView):
                 total_amount = float(request.data.get('total_amount', 0))
             except (ValueError, TypeError):
                 total_amount = 0.0
+
+            raw_qr_amt = request.data.get('qr_amount', None)
+            if raw_qr_amt is None:
+                raw_qr_amt = request.data.get('upi_amount', None)
+            try:
+                qr_amount = float(raw_qr_amt) if raw_qr_amt is not None else total_amount
+            except (ValueError, TypeError):
+                qr_amount = total_amount
 
             from warehouse.models import Store
             store_obj = Store.objects.filter(id=store_id).first()
@@ -277,11 +307,13 @@ class POSDisplaySyncView(APIView):
 
             import urllib.parse
             encoded_name = urllib.parse.quote(payee_name)
-            note = urllib.parse.quote(f"Bill-{int(now) % 1000000}")
-            if total_amount > 0:
-                upi_url = f"upi://pay?pa={payee_vpa}&pn={encoded_name}&am={total_amount:.2f}&cu=INR&tn={note}"
-            else:
+            note = urllib.parse.quote(str(request.data.get('note') or f"Bill-{int(now) % 1000000}")[:40])
+            if qr_amount > 0 and payee_vpa:
+                upi_url = f"upi://pay?pa={payee_vpa}&pn={encoded_name}&am={qr_amount:.2f}&cu=INR&tn={note}"
+            elif payee_vpa:
                 upi_url = f"upi://pay?pa={payee_vpa}&pn={encoded_name}&cu=INR"
+            else:
+                upi_url = ""
 
             try:
                 items_count = int(request.data.get('items_count', 0))
@@ -304,15 +336,18 @@ class POSDisplaySyncView(APIView):
                 total_mrp = total_amount
 
             items = request.data.get('items', [])
-            payment_method = str(request.data.get('payment_method', '') or '')
+            payment_method = str(request.data.get('payment_method', '') or '').upper()
 
-            qr_base64 = generate_png_qr_base64(upi_url)
+            qr_base64 = generate_png_qr_base64(upi_url) if upi_url else ""
 
             payload = {
                 'status': 'ACTIVE',
                 'store_id': int(store_id),
+                'counter_name': counter_name,
+                'counter_slug': counter_slug,
                 'store_name': payee_name,
                 'total_amount': total_amount,
+                'qr_amount': qr_amount,
                 'cart_subtotal': cart_subtotal,
                 'applied_discount': applied_discount,
                 'total_mrp': total_mrp,
@@ -328,9 +363,12 @@ class POSDisplaySyncView(APIView):
             }
         else:
             # When cashier resets or completes bill, revert to default store standby QR
-            payload = get_default_store_qr_payload(store_id)
+            payload = get_default_store_qr_payload(store_id, counter_name)
 
         cache.set(cache_key, payload, timeout=1800)
+        # Keep store-level fallback updated only when no explicit counter is named
+        if not counter_slug:
+            cache.set(f'pos_display_state_{store_id}', payload, timeout=1800)
 
         # Broadcast via Channel Layer to WebSocket subscribers
         channel_layer = get_channel_layer()

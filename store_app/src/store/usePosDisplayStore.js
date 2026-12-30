@@ -11,47 +11,72 @@ let appStateSub = null;
 let isSyncActive = false;
 let isAppActive = AppState.currentState === 'active';
 
+function slugCounter(name) {
+  return String(name || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 40);
+}
+
 function isDisplayPayloadSame(prev, next) {
   if (!prev || !next) return false;
   return (
     prev.status === next.status &&
     Number(prev.total_amount || 0) === Number(next.total_amount || 0) &&
+    Number(prev.qr_amount || 0) === Number(next.qr_amount || 0) &&
+    String(prev.counter_slug || '') === String(next.counter_slug || '') &&
     prev.payment_method === next.payment_method &&
     prev.upi_url === next.upi_url &&
     (prev.items_count || 0) === (next.items_count || 0)
   );
 }
 
+const UPI_ACTIVE_METHODS = new Set(['UPI', 'UPI/CARD', 'MIXED', 'SPLIT']);
+
 export const usePosDisplayStore = create((set, get) => ({
   displayData: null,
   isModalVisible: false,
   dismissedBillKey: null,
   wsConnected: false,
+  pairedCounterName: '',
+
+  setPairedCounterName: (name) => set({ pairedCounterName: String(name || '').trim() }),
 
   openModal: () => set({ isModalVisible: true }),
 
   closeModal: () => {
     const { displayData } = get();
+    const amt = Number(displayData?.qr_amount || displayData?.total_amount || 0);
     const billKey = displayData
-      ? `${displayData.total_amount}_${displayData.items_count || (displayData.items ? displayData.items.length : 0)}`
+      ? `${amt}_${displayData.items_count || (displayData.items ? displayData.items.length : 0)}`
       : 'dismissed';
     set({ isModalVisible: false, dismissedBillKey: billKey });
   },
 
   updateDisplayState: (newData) => {
     if (!newData) return;
-    const { dismissedBillKey, displayData } = get();
+    const { dismissedBillKey, displayData, pairedCounterName } = get();
+    const pairedSlug = slugCounter(pairedCounterName);
+    const incomingSlug = slugCounter(newData.counter_slug || newData.counter_name);
+    if (pairedSlug && incomingSlug && pairedSlug !== incomingSlug) {
+      return;
+    }
     if (isDisplayPayloadSame(displayData, newData)) {
       return;
     }
 
+    const pm = String(newData.payment_method || '').toUpperCase();
+    const qrAmt = Number(newData.qr_amount || newData.total_amount || 0);
     const isOnlineUpiActive =
       newData.status === 'ACTIVE' &&
-      Number(newData.total_amount || 0) > 0 &&
-      newData.payment_method === 'UPI/CARD';
+      qrAmt > 0 &&
+      UPI_ACTIVE_METHODS.has(pm) &&
+      Boolean(newData.upi_url || newData.qr_base64);
 
     if (isOnlineUpiActive) {
-      const currentBillKey = `${newData.total_amount}_${newData.items_count || (newData.items ? newData.items.length : 0)}`;
+      const currentBillKey = `${qrAmt}_${newData.items_count || (newData.items ? newData.items.length : 0)}`;
       const shouldAutoOpen = dismissedBillKey !== currentBillKey;
       set({
         displayData: newData,
@@ -73,7 +98,9 @@ export const usePosDisplayStore = create((set, get) => ({
       const token = useAuthStore.getState().token;
       if (!user || !token) return;
       const storeId = getActiveStoreId() || user?.store || 1;
-      const res = await storeApi.get(`/orders/pos_display_sync/?store_id=${storeId}`);
+      const counter = get().pairedCounterName;
+      const cq = counter ? `&counter_name=${encodeURIComponent(counter)}` : '';
+      const res = await storeApi.get(`/orders/pos_display_sync/?store_id=${storeId}${cq}`);
       if (res.data) {
         get().updateDisplayState(res.data);
       }

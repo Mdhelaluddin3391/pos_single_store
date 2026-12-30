@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 
 from ..api_client import api
 from ..config import fmt_inr, load_config
+from ..feature_flags import persist_store_features_locally, resolve_features, subscribe_settings_change, unsubscribe_settings_change
 from ..utils.weight_barcode import get_presets_for_unit, plu_for_item
 from ..hardware import list_printers, print_apparel_hangtag, print_barcode_labels, print_test_label
 from ..widgets.common import (
@@ -528,9 +529,20 @@ class BarcodesModule(QWidget):
         self._bins_tab = self._build_bins_tab()
         self.tabs.addTab(self._bins_tab, "Bin && Rack Labels")
 
-        # Hide optional tabs until confirmed ON from store settings
-        self.tabs.setTabVisible(self.tabs.indexOf(self._loose_tab), bool(load_config().get("loose_items_enabled", False)))
-        self.tabs.setTabVisible(self.tabs.indexOf(self._bins_tab), False)
+        # Hide optional tabs based on active Store-Type Feature Matrix
+        self._apply_feature_flags()
+        subscribe_settings_change(self._apply_feature_flags)
+        self.destroyed.connect(lambda: unsubscribe_settings_change(self._apply_feature_flags))
+
+    def _apply_feature_flags(self, store_data: dict | None = None):
+        feats = resolve_features(store_data)
+        self._bin_enabled = bool(feats.get("bin_tracking", False))
+        self.tabs.setTabVisible(self.tabs.indexOf(self._apparel_tab), bool(feats.get("apparel_hang_tags", False)))
+        self.tabs.setTabVisible(self.tabs.indexOf(self._loose_tab), bool(feats.get("loose_items", False)))
+        self.tabs.setTabVisible(self.tabs.indexOf(self._bins_tab), self._bin_enabled)
+        # If the currently selected tab got hidden, bounce cleanly to Product Labels tab 0
+        if not self.tabs.isTabVisible(self.tabs.currentIndex()):
+            self.tabs.setCurrentIndex(0)
 
     # ── TAB 1: Product Barcode Labels (Templates + Bulk Multi-Select) ────────
     def _build_products_tab(self) -> QWidget:
@@ -1231,15 +1243,8 @@ class BarcodesModule(QWidget):
     def _on_store_loaded(self, data):
         if not isinstance(data, dict):
             return
-        self._bin_enabled = bool(data.get("bin_tracking_enabled", False))
-        self.tabs.setTabVisible(self.tabs.indexOf(self._bins_tab), self._bin_enabled)
-        tcfg = data.get("terminal_config") or {}
-        if "loose_items_enabled" in tcfg or "loose_billing_mode" in tcfg:
-            mode = str(tcfg.get("loose_billing_mode") or ("COUNTER_WEIGHT" if tcfg.get("loose_items_enabled") else "OFF")).upper()
-            loose_on = mode != "OFF"
-        else:
-            loose_on = bool(load_config().get("loose_items_enabled", False))
-        self.tabs.setTabVisible(self.tabs.indexOf(self._loose_tab), loose_on)
+        persist_store_features_locally(data)
+        self._apply_feature_flags(data)
         if self._bin_enabled:
             self._load_bins()
 

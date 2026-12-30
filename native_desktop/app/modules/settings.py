@@ -35,19 +35,22 @@ from PySide6.QtWidgets import (
 
 from ..api_client import api
 from ..config import fmt_inr, get_offline_db_path, load_config, save_config
+from ..feature_flags import (
+    BUSINESS_PROFILES,
+    FEATURE_DEFS,
+    get_profile_label,
+    get_profile_preset,
+    get_qr_display_config,
+    notify_settings_changed,
+    persist_store_features_locally,
+    resolve_features,
+)
 from ..hardware import get_offline_stats, get_printer_connection_status, list_printers, open_cash_drawer, print_test_label, print_test_receipt
 from ..theme import build_qss
 from ..widgets.common import make_btn, make_kpi_card, make_page_header, make_table, set_cell, show_error, show_info
+from ..widgets.customer_display import open_customer_display_window
 from ..widgets.receipt_dialog import ThermalReceiptPreview
 from ..workers import run_async
-
-BUSINESS_PROFILES = (
-    ("GENERAL_GROCERY", "Grocery & Convenience"),
-    ("SUPERMARKET", "Supermarket / Hypermarket"),
-    ("CLOTHING_APPAREL", "Clothing & Apparel"),
-    ("PHARMACY", "Pharmacy / Medical Store"),
-    ("ELECTRONICS", "Electronics & General Retail"),
-)
 
 BILL_TEMPLATES = (
     ("CLASSIC_THERMAL", "Classic Retail (Clean Standard Thermal)"),
@@ -404,11 +407,37 @@ class SettingsModule(QWidget):
         f_srv.addRow("Offline Queue:", self.off_lbl)
         f_srv.addRow("Backup File:", self.db_path_lbl)
 
+        # Card 6: Dynamic UPI QR Display Targets
+        g_qr = QGroupBox("6. Dynamic UPI QR Display Targets")
+        f_qr = QVBoxLayout(g_qr)
+        f_qr.setSpacing(8)
+        self.qr_pos_popup_cb = QCheckBox("Show Dynamic UPI QR popup on this POS screen during checkout")
+        self.qr_store_app_cb = QCheckBox("Push live bill && Dynamic QR to paired Store App / counter device")
+        self.qr_cust_win_cb = QCheckBox("Auto-open 2nd-screen Customer Display window on POS launch")
+        self.qr_split_auto_cb = QCheckBox("Auto-show Dynamic QR when Split payment has UPI > 0")
+        qr_hint = QLabel(
+            "Scanning a Dynamic UPI QR pre-fills the exact payable or split amount in GPay, PhonePe, Paytm & BHIM. "
+            "Cashier still confirms receipt after checking payment (unless a payment gateway webhook is connected)."
+        )
+        qr_hint.setWordWrap(True)
+        qr_hint.setObjectName("MutedLabel")
+        qr_btns = QHBoxLayout()
+        qr_btns.addWidget(make_btn("Open Customer Display", "", self._open_customer_display))
+        qr_btns.addWidget(make_btn("Save Display Rules", "PrimaryBtn", self._save_qr_display_rules))
+        qr_btns.addStretch()
+        f_qr.addWidget(self.qr_pos_popup_cb)
+        f_qr.addWidget(self.qr_store_app_cb)
+        f_qr.addWidget(self.qr_cust_win_cb)
+        f_qr.addWidget(self.qr_split_auto_cb)
+        f_qr.addWidget(qr_hint)
+        f_qr.addLayout(qr_btns)
+
         hw_lay.addWidget(_ResponsiveGrid([
             (g_ui, False),
             (g_rcp, False),
             (g_lbl, False),
             (g_a4, False),
+            (g_qr, True),
             (g_srv, True),
         ], breakpoint=980, spacing=12))
 
@@ -449,19 +478,14 @@ class SettingsModule(QWidget):
         hrs_row.addWidget(self.st_open, 1)
         hrs_row.addWidget(QLabel("to"))
         hrs_row.addWidget(self.st_close, 1)
-        self.st_bins_cb = QCheckBox("Enable rack / bin location tracking (for large supermarkets && warehouses)")
-        self.st_loose_cb = QCheckBox("Enable loose / weight-based items (weight popup + pre-packed barcode stickers)")
         self.st_wt_prefix_in = QLineEdit("20")
         self.st_wt_prefix_in.setMaxLength(2)
         self.st_wt_prefix_in.setFixedWidth(72)
         self.st_wt_prefix_in.setPlaceholderText("20")
         self.st_wt_prefix_in.setToolTip("2-digit prefix printed by your weighing scale (default: 20)")
-        loose_row = QHBoxLayout()
-        loose_row.addWidget(self.st_loose_cb, 1)
-        loose_row.addWidget(QLabel("Scale Prefix:"))
-        loose_row.addWidget(self.st_wt_prefix_in)
-        self.st_loose_cb.toggled.connect(self.st_wt_prefix_in.setEnabled)
         self.st_wt_prefix_in.setEnabled(False)
+        self._feat_checks: dict[str, QCheckBox] = {}
+        self._loading_store_profile = False
 
         def _field_box(title: str, widget_or_layout) -> QWidget:
             box = QWidget()
@@ -480,7 +504,7 @@ class SettingsModule(QWidget):
         f_st_grid.addWidget(_field_box("Store Name *", self.st_name), 0, 0)
         f_st_grid.addWidget(_field_box("Short Code", self.st_code), 0, 1)
         f_st_grid.addWidget(_field_box("Receipt Brand Name", self.st_brand), 1, 0)
-        f_st_grid.addWidget(_field_box("Business Type", self.st_profile_cb), 1, 1)
+        f_st_grid.addWidget(_field_box("Business Type (auto-presets features)", self.st_profile_cb), 1, 1)
         f_st_grid.addWidget(_field_box("GSTIN", self.st_gst), 2, 0)
         f_st_grid.addWidget(_field_box("UPI ID (for POS QR)", self.st_upi), 2, 1)
         f_st_grid.addWidget(_field_box("Support Phone", self.st_phone), 3, 0)
@@ -488,11 +512,70 @@ class SettingsModule(QWidget):
         f_st_grid.addWidget(_field_box("Website URL", self.st_web), 4, 0)
         f_st_grid.addWidget(_field_box("Operating Hours", hrs_row), 4, 1)
         f_st_grid.addWidget(_field_box("Address *", self.st_addr), 5, 0, 1, 2)
-        f_st_grid.addWidget(_field_box("Loose / Weight-Based Items", loose_row), 6, 0, 1, 2)
-        f_st_grid.addWidget(self.st_bins_cb, 7, 0, 1, 2)
         f_st_grid.setColumnStretch(0, 1)
         f_st_grid.setColumnStretch(1, 1)
         st_lay.addWidget(g_st)
+
+        # Business-Type Feature Matrix Card (Auto-preset by Store Type + Manual Override)
+        g_ft = QGroupBox("Store Type Modules && Feature Toggles")
+        ft_v = QVBoxLayout(g_ft)
+        ft_v.setContentsMargins(16, 16, 16, 16)
+        ft_v.setSpacing(10)
+
+        ft_top = QHBoxLayout()
+        self.feat_preset_note = QLabel(
+            "Changing Business Type automatically enables only the tabs, labels, and checkout tools suited for your store. "
+            "You can also override any individual toggle below."
+        )
+        self.feat_preset_note.setWordWrap(True)
+        self.feat_preset_note.setObjectName("MutedLabel")
+        ft_top.addWidget(self.feat_preset_note, 1)
+        ft_top.addWidget(make_btn("Reset to Preset", "", self._apply_business_preset))
+        ft_v.addLayout(ft_top)
+
+        ft_grid = QGridLayout()
+        ft_grid.setHorizontalSpacing(24)
+        ft_grid.setVerticalSpacing(10)
+        for idx, (fkey, flabel, fdesc) in enumerate(FEATURE_DEFS):
+            wrap = QWidget()
+            wl = QVBoxLayout(wrap)
+            wl.setContentsMargins(0, 0, 0, 0)
+            wl.setSpacing(1)
+            cb = QCheckBox(flabel.replace("&", "&&"))
+            cb.setStyleSheet("font-weight: 600;")
+            ds = QLabel(fdesc)
+            ds.setWordWrap(True)
+            ds.setStyleSheet("font-size: 11px; color: #64748B; padding-left: 24px;")
+            wl.addWidget(cb)
+            wl.addWidget(ds)
+            self._feat_checks[fkey] = cb
+            ft_grid.addWidget(wrap, idx // 2, idx % 2)
+        ft_grid.setColumnStretch(0, 1)
+        ft_grid.setColumnStretch(1, 1)
+        ft_v.addLayout(ft_grid)
+
+        # Keep legacy attributes pointing to the unified checkboxes inside Store Type Feature Matrix
+        self.st_bins_cb = self._feat_checks["bin_tracking"]
+        self.st_loose_cb = self._feat_checks["loose_items"]
+
+        pfx_row = QHBoxLayout()
+        pfx_lbl = QLabel("Weighing Scale Barcode Prefix (2 digits):")
+        pfx_lbl.setStyleSheet("font-size: 12px; color: #94A3B8; font-weight: 600;")
+        pfx_row.addWidget(pfx_lbl)
+        pfx_row.addWidget(self.st_wt_prefix_in)
+        pfx_row.addStretch()
+        ft_v.addLayout(pfx_row)
+
+        self._feat_checks["weighing_scale_prefix"].toggled.connect(self.st_wt_prefix_in.setEnabled)
+        self.st_loose_cb.toggled.connect(
+            lambda on: (
+                self._feat_checks["weighing_scale_prefix"].setChecked(False)
+                if not on
+                else None
+            )
+        )
+        self.st_profile_cb.currentIndexChanged.connect(self._on_business_profile_changed)
+        st_lay.addWidget(g_ft)
 
         st_btns = QHBoxLayout()
         st_btns.addStretch()
@@ -773,6 +856,11 @@ class SettingsModule(QWidget):
         self.auto_print_cb.setChecked(bool(cfg.get("auto_print", True)))
         self.sound_cb.setChecked(bool(cfg.get("sound_enabled", True)))
         self.server_in.setText(cfg.get("server_url") or "")
+        qr_cfg = get_qr_display_config(cfg=cfg)
+        self.qr_pos_popup_cb.setChecked(qr_cfg["qr_show_pos_popup"])
+        self.qr_store_app_cb.setChecked(qr_cfg["qr_push_store_app"])
+        self.qr_cust_win_cb.setChecked(qr_cfg["qr_show_customer_window"])
+        self.qr_split_auto_cb.setChecked(qr_cfg["qr_auto_on_split"])
         st = get_offline_stats()
         self.off_lbl.setText(
             f"Cached items: {int(st.get('cached_items') or 0)}  ·  "
@@ -798,21 +886,42 @@ class SettingsModule(QWidget):
         if not isinstance(d, dict):
             return
         self._store_raw = d
-        self.st_name.setText(str(d.get("name") or ""))
-        self.st_code.setText(str(d.get("short_code") or ""))
-        self.st_brand.setText(str(d.get("pos_display_name") or d.get("name") or ""))
-        pidx = self.st_profile_cb.findData(d.get("business_profile") or "GENERAL_GROCERY")
-        if pidx >= 0:
-            self.st_profile_cb.setCurrentIndex(pidx)
-        self.st_addr.setText(str(d.get("address") or ""))
-        self.st_gst.setText(str(d.get("gstin") or ""))
-        self.st_upi.setText(str(d.get("upi_id") or ""))
-        self.st_phone.setText(str(d.get("support_phone") or ""))
-        self.st_email.setText(str(d.get("support_email") or ""))
-        self.st_web.setText(str(d.get("website_url") or ""))
-        self.st_open.setText(str(d.get("opening_time") or "09:00")[:5])
-        self.st_close.setText(str(d.get("closing_time") or "22:00")[:5])
-        self.st_bins_cb.setChecked(bool(d.get("bin_tracking_enabled")))
+        self._loading_store_profile = True
+        try:
+            self.st_name.setText(str(d.get("name") or ""))
+            self.st_code.setText(str(d.get("short_code") or ""))
+            self.st_brand.setText(str(d.get("pos_display_name") or d.get("name") or ""))
+            profile_code = str(d.get("business_profile") or "GENERAL_GROCERY").upper()
+            pidx = self.st_profile_cb.findData(profile_code)
+            if pidx >= 0:
+                self.st_profile_cb.setCurrentIndex(pidx)
+            self.st_addr.setText(str(d.get("address") or ""))
+            self.st_gst.setText(str(d.get("gstin") or ""))
+            self.st_upi.setText(str(d.get("upi_id") or ""))
+            self.st_phone.setText(str(d.get("support_phone") or ""))
+            self.st_email.setText(str(d.get("support_email") or ""))
+            self.st_web.setText(str(d.get("website_url") or ""))
+            self.st_open.setText(str(d.get("opening_time") or "09:00")[:5])
+            self.st_close.setText(str(d.get("closing_time") or "22:00")[:5])
+
+            tcfg = d.get("terminal_config") or {}
+            feats = resolve_features(d, cfg={})
+            for fkey, cb in self._feat_checks.items():
+                cb.setChecked(bool(feats.get(fkey, False)))
+            wt_pref = "".join(ch for ch in str(tcfg.get("weight_barcode_prefix") or "20") if ch.isdigit())[:2] or "20"
+            self.st_wt_prefix_in.setText(wt_pref)
+            self.st_wt_prefix_in.setEnabled(bool(feats.get("weighing_scale_prefix", False)))
+            self.feat_preset_note.setText(
+                f"Active profile: {get_profile_label(profile_code)}. Override any toggle below and click Save Store Profile."
+            )
+
+            qr_cfg = get_qr_display_config(d, cfg=load_config())
+            self.qr_pos_popup_cb.setChecked(qr_cfg["qr_show_pos_popup"])
+            self.qr_store_app_cb.setChecked(qr_cfg["qr_push_store_app"])
+            self.qr_cust_win_cb.setChecked(qr_cfg["qr_show_customer_window"])
+            self.qr_split_auto_cb.setChecked(qr_cfg["qr_auto_on_split"])
+        finally:
+            self._loading_store_profile = False
 
         self.st_prefix.setText(str(d.get("invoice_prefix") or ""))
         tidx = self.bill_tpl_cb.findData(d.get("bill_template") or "CLASSIC_THERMAL")
@@ -825,13 +934,6 @@ class SettingsModule(QWidget):
             cb.setChecked(bool(bcfg.get(k, True)))
 
         tcfg = d.get("terminal_config") or {}
-        loose_raw_mode = str(tcfg.get("loose_billing_mode") or "").upper()
-        loose_en = bool(tcfg.get("loose_items_enabled", False)) or (loose_raw_mode in ("COUNTER_WEIGHT", "PREPACK_BARCODE"))
-        loose_mode = "PREPACK_BARCODE" if loose_en else "OFF"
-        wt_pref = "".join(ch for ch in str(tcfg.get("weight_barcode_prefix") or "20") if ch.isdigit())[:2] or "20"
-        self.st_loose_cb.setChecked(loose_en)
-        self.st_wt_prefix_in.setText(wt_pref)
-        self.st_wt_prefix_in.setEnabled(loose_en)
         ro_en = bool(tcfg.get("round_off_enabled", load_config().get("round_off_enabled", True)))
         ro_mode = str(tcfg.get("round_off_mode") or load_config().get("round_off_mode") or "NEAREST").upper()
         self.round_off_cb.setChecked(ro_en)
@@ -842,10 +944,8 @@ class SettingsModule(QWidget):
         save_config({
             "round_off_enabled": ro_en,
             "round_off_mode": ro_mode,
-            "loose_items_enabled": loose_mode != "OFF",
-            "loose_billing_mode": loose_mode,
-            "weight_barcode_prefix": wt_pref,
         })
+        persist_store_features_locally(d)
 
         self.wa_enabled_cb.setChecked(bool(d.get("whatsapp_api_enabled", False)))
         widx = self.wa_provider_cb.findData(d.get("whatsapp_provider") or "META_CLOUD")
@@ -879,21 +979,69 @@ class SettingsModule(QWidget):
             json_body=payload,
         )
 
+    def _on_business_profile_changed(self, _idx: int):
+        if self._loading_store_profile:
+            return
+        self._apply_business_preset()
+
+    def _apply_business_preset(self):
+        code = str(self.st_profile_cb.currentData() or "GENERAL_GROCERY").upper()
+        preset = get_profile_preset(code)
+        for fkey, cb in self._feat_checks.items():
+            cb.blockSignals(True)
+            cb.setChecked(bool(preset.get(fkey, False)))
+            cb.blockSignals(False)
+        self.st_wt_prefix_in.setEnabled(bool(preset.get("weighing_scale_prefix", False)))
+        self.feat_preset_note.setText(
+            f"Preset applied for {get_profile_label(code)}. Customize any toggle below and click Save Store Profile."
+        )
+
+    def _open_customer_display(self):
+        open_customer_display_window(
+            store_name=self.st_brand.text().strip() or self.st_name.text().strip(),
+            upi_id=self.st_upi.text().strip(),
+            counter_name=self.terminal_in.text().strip() or "Counter 1",
+        )
+
+    def _save_qr_display_rules(self):
+        qr_cfg = {
+            "qr_show_pos_popup": self.qr_pos_popup_cb.isChecked(),
+            "qr_push_store_app": self.qr_store_app_cb.isChecked(),
+            "qr_show_customer_window": self.qr_cust_win_cb.isChecked(),
+            "qr_auto_on_split": self.qr_split_auto_cb.isChecked(),
+        }
+        tcfg = dict((self._store_raw or {}).get("terminal_config") or {})
+        tcfg["qr_display"] = qr_cfg
+        save_config(qr_cfg)
+        notify_settings_changed()
+        if qr_cfg["qr_show_customer_window"]:
+            self._open_customer_display()
+        self._patch_store({"terminal_config": tcfg}, "Dynamic UPI QR display rules saved.")
+
     def _save_store(self):
-        loose_en = bool(self.st_loose_cb.isChecked())
+        feats = {fkey: cb.isChecked() for fkey, cb in self._feat_checks.items()}
+        loose_en = bool(feats.get("loose_items", False))
         loose_mode = "PREPACK_BARCODE" if loose_en else "OFF"
         wt_pref = "".join(ch for ch in self.st_wt_prefix_in.text().strip() if ch.isdigit())[:2].zfill(2)
         if wt_pref == "00":
             wt_pref = "20"
+        profile_code = str(self.st_profile_cb.currentData() or "GENERAL_GROCERY").upper()
         tcfg = dict((self._store_raw or {}).get("terminal_config") or {})
+        tcfg["features"] = feats
         tcfg["loose_items_enabled"] = loose_en
         tcfg["loose_billing_mode"] = loose_mode
         tcfg["weight_barcode_prefix"] = wt_pref
+        tcfg["qr_display"] = {
+            "qr_show_pos_popup": self.qr_pos_popup_cb.isChecked(),
+            "qr_push_store_app": self.qr_store_app_cb.isChecked(),
+            "qr_show_customer_window": self.qr_cust_win_cb.isChecked(),
+            "qr_auto_on_split": self.qr_split_auto_cb.isChecked(),
+        }
         payload = {
             "name": self.st_name.text().strip(),
             "short_code": self.st_code.text().strip().upper() or None,
             "pos_display_name": self.st_brand.text().strip(),
-            "business_profile": self.st_profile_cb.currentData(),
+            "business_profile": profile_code,
             "address": self.st_addr.text().strip(),
             "gstin": self.st_gst.text().strip().upper(),
             "upi_id": self.st_upi.text().strip(),
@@ -902,17 +1050,22 @@ class SettingsModule(QWidget):
             "website_url": self.st_web.text().strip() or None,
             "opening_time": self.st_open.text().strip() or "09:00",
             "closing_time": self.st_close.text().strip() or "22:00",
-            "bin_tracking_enabled": self.st_bins_cb.isChecked(),
+            "bin_tracking_enabled": bool(feats.get("bin_tracking", False)),
+            "pos_loyalty_enabled": bool(feats.get("loyalty_offers", True)),
             "terminal_config": tcfg,
         }
         save_config({
             "receipt_header": payload["pos_display_name"] or payload["name"],
             "upi_id": payload["upi_id"],
+            "business_profile": profile_code,
+            "store_features": feats,
             "loose_items_enabled": loose_en,
             "loose_billing_mode": loose_mode,
             "weight_barcode_prefix": wt_pref,
+            **tcfg["qr_display"],
         })
-        self._patch_store(payload, "Store profile synced to server.")
+        self._patch_store(payload, f"Store profile saved ({get_profile_label(profile_code)}). All open modules updated.")
+        notify_settings_changed()
 
     def _pick_logo(self):
         path, _ = QFileDialog.getOpenFileName(
@@ -1232,7 +1385,12 @@ class SettingsModule(QWidget):
             "auto_print": self.auto_print_cb.isChecked(),
             "sound_enabled": self.sound_cb.isChecked(),
             "server_url": url or load_config().get("server_url"),
+            "qr_show_pos_popup": self.qr_pos_popup_cb.isChecked(),
+            "qr_push_store_app": self.qr_store_app_cb.isChecked(),
+            "qr_show_customer_window": self.qr_cust_win_cb.isChecked(),
+            "qr_auto_on_split": self.qr_split_auto_cb.isChecked(),
         })
+        notify_settings_changed()
         self._update_pair_badge()
         self._update_printer_status_pills()
         show_info(self, "Settings Saved", "Printers, counter name & server settings saved.")

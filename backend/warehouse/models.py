@@ -203,7 +203,7 @@ class Store(models.Model):
     BUSINESS_PROFILE_CHOICES = [
         ('GENERAL_GROCERY', 'Grocery & Convenience'),
         ('SUPERMARKET', 'Supermarket / Hypermarket'),
-        ('CLOTHING_APPAREL', 'Clothing & Apparel (Vishal Mega Mart Style)'),
+        ('CLOTHING_APPAREL', 'Clothing & Apparel'),
         ('PHARMACY', 'Pharmacy / Medical Store'),
         ('ELECTRONICS', 'Electronics & General Retail'),
     ]

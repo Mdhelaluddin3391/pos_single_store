@@ -69,6 +69,12 @@ def _default_config() -> dict:
         "loose_items_enabled": False,
         "loose_billing_mode": "OFF",
         "weight_barcode_prefix": "20",
+        "business_profile": "GENERAL_GROCERY",
+        "store_features": None,
+        "qr_show_pos_popup": True,
+        "qr_push_store_app": True,
+        "qr_show_customer_window": False,
+        "qr_auto_on_split": True,
     }
 
 
