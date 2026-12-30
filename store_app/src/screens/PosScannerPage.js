@@ -9,7 +9,8 @@ import {
   StatusBar, 
   Linking, 
   TextInput,
-  AppState
+  AppState,
+  Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { CameraView, useCameraPermissions } from 'expo-camera';
@@ -56,11 +57,13 @@ export default function PosScannerPage({ navigation, route }) {
   const dynamicCounters = useSettingsStore(state => state.counters);
   const setCounters = useSettingsStore(state => state.setCounters);
   const deviceId = useAuthStore(state => state.deviceId);
+  const pairingSession = useAuthStore(state => state.pairingSession);
   const isPaired = Boolean(deviceId);
   const authUser = useAuthStore(state => state.user);
   const canSwitchCounter = resolveStoreAppAccess(authUser).canSwitchCounter;
   const counterNameRef = useRef(counterName);
   counterNameRef.current = counterName;
+  const [scannedCount, setScannedCount] = useState(0);
   const COUNTER_CHOICES = Array.isArray(dynamicCounters) && dynamicCounters.length > 0 ? dynamicCounters : [counterName];
   const isGlobalServerOffline = useServerStatusStore(state => state.isServerOffline);
   const isQrModalVisible = usePosDisplayStore(state => state.isModalVisible);
@@ -215,10 +218,13 @@ export default function PosScannerPage({ navigation, route }) {
     const sendHeartbeat = () => {
       const userStore = getActiveStoreId();
       const devId = useAuthStore.getState().deviceId || '';
+      const curSess = useAuthStore.getState().pairingSession || {};
       storeApi.post('/orders/pos_remote_scan/', {
         barcode: 'PING',
         store_id: userStore,
         counter_name: counterNameRef.current,
+        terminal_id: curSess.terminal_id || '',
+        session_id: curSess.session_id || '',
         device_id: devId,
         light: true,
       }, { timeout: 5000, validateStatus: () => true })
@@ -325,7 +331,7 @@ export default function PosScannerPage({ navigation, route }) {
     const cleanData = typeof barcodeToDispatch === 'string' ? barcodeToDispatch.trim() : '';
     if (!cleanData) return;
 
-    // 0. Smart Pairing QR detection (EXIDASH_PAIR): auto-lock LAN URL + Store + Counter in 1 scan!
+    // 0. Smart Pairing QR detection (EXIDASH_PAIR): auto-lock URL + Store + Terminal + Session + Counter
     if (cleanData.startsWith('{') && cleanData.includes('"EXIDASH_PAIR"')) {
       try {
         const pairData = JSON.parse(cleanData);
@@ -333,9 +339,10 @@ export default function PosScannerPage({ navigation, route }) {
           isArmedRef.current = false;
           setIsArmed(false);
           if (armedTimeoutRef.current) clearTimeout(armedTimeoutRef.current);
-          setScanStatus('pending');
-          setLastScanned(`Pairing ${pairData.counter || 'Counter'}…`);
-          (async () => {
+
+          const executePairing = async () => {
+            setScanStatus('pending');
+            setLastScanned(`Pairing ${pairData.counter || 'Counter'}…`);
             try {
               if (pairData.url) {
                 await updateApiUrl(pairData.url);
@@ -351,10 +358,16 @@ export default function PosScannerPage({ navigation, route }) {
               if (Array.isArray(d.store?.counters) && d.store.counters.length > 0) {
                 await setCounters(d.store.counters);
               }
-              await useAuthStore.getState().setPairedMeta(d.store || null, d.device_id || '');
+              await useAuthStore.getState().setPairedMeta(d.store || null, d.device_id || '', {
+                terminal_id: d.terminal_id || pairData.terminal_id || 'POS-001',
+                session_id: d.session_id || pairData.session_id || '',
+                cashier_name: d.cashier_name || pairData.cashier_name || '',
+                counter_name: lockedCtr,
+              });
+              setScannedCount(0);
               playScanBeep();
               setScanStatus('success');
-              setLastScanned(`Paired: ${lockedCtr}`);
+              setLastScanned(`Paired: ${lockedCtr} (${d.terminal_id || pairData.terminal_id || 'POS-001'})`);
               setErrorMessage('');
               useToastStore.getState().showToast(`Phone paired with ${lockedCtr}`, 'success');
             } catch (e) {
@@ -364,7 +377,31 @@ export default function PosScannerPage({ navigation, route }) {
               setErrorMessage(msg);
               useToastStore.getState().showToast(msg, 'error');
             }
-          })();
+          };
+
+          // Wrong-counter safety confirmation if already paired to a different counter / terminal
+          const curSess = useAuthStore.getState().pairingSession;
+          const targetCtr = String(pairData.counter || 'Counter 1').trim();
+          const targetTid = String(pairData.terminal_id || '').trim().toUpperCase();
+          const alreadyOther = Boolean(
+            useAuthStore.getState().deviceId &&
+            (
+              (targetTid && curSess?.terminal_id && targetTid !== String(curSess.terminal_id).toUpperCase()) ||
+              (targetCtr.toLowerCase() !== String(counterNameRef.current || '').trim().toLowerCase())
+            )
+          );
+          if (alreadyOther) {
+            Alert.alert(
+              'Switch POS Counter?',
+              `This phone is currently paired to ${counterNameRef.current}${curSess?.terminal_id ? ` (${curSess.terminal_id})` : ''}.\n\nMove this scanner to ${targetCtr}${targetTid ? ` (${targetTid})` : ''}?`,
+              [
+                { text: 'Keep Current', style: 'cancel' },
+                { text: 'Switch Counter', onPress: executePairing },
+              ]
+            );
+          } else {
+            executePairing();
+          }
           return;
         }
       } catch (_) {}
@@ -406,11 +443,14 @@ export default function PosScannerPage({ navigation, route }) {
 
       const userStore = getActiveStoreId();
       const devId = useAuthStore.getState().deviceId || '';
+      const curSess = useAuthStore.getState().pairingSession || {};
       // Ultra-lightweight barcode-only dispatch (PC POS resolves product from O(1) RAM index!)
       storeApi.post('/orders/pos_remote_scan/', {
         barcode: nextBarcode,
         store_id: userStore,
         counter_name: counterNameRef.current,
+        terminal_id: curSess.terminal_id || '',
+        session_id: curSess.session_id || '',
         device_id: devId,
         light: true,
       }, { timeout: 3500 })
@@ -422,6 +462,7 @@ export default function PosScannerPage({ navigation, route }) {
           if (assigned && assigned !== counterNameRef.current) {
             setCounterName(assigned);
           }
+          setScannedCount((n) => n + 1);
           setScanStatus('success');
           setErrorMessage('');
         })
@@ -876,6 +917,23 @@ export default function PosScannerPage({ navigation, route }) {
         {/* BOTTOM FLOATING CONTROLS OVERLAY */}
         <SafeAreaView edges={['bottom']} pointerEvents="box-none" style={styles.bottomSafeArea}>
           <View pointerEvents="box-none" style={styles.bottomContainer}>
+            {/* Live HUD Pill (Terminal ID · Cashier · Scanned Count) */}
+            {isPaired && (
+              <View style={{ backgroundColor: 'rgba(15, 23, 42, 0.85)', borderWidth: 1, borderColor: 'rgba(74,222,128,0.45)', borderRadius: 16, paddingHorizontal: 14, paddingVertical: 6, flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: isServerOnline ? '#4ADE80' : '#F59E0B' }} />
+                <Text style={{ color: '#F8FAFC', fontSize: 11.5, fontWeight: '700' }}>
+                  {counterName}
+                  {pairingSession?.terminal_id ? ` · ${pairingSession.terminal_id}` : ''}
+                  {pairingSession?.cashier_name ? ` · ${pairingSession.cashier_name}` : ''}
+                </Text>
+                <View style={{ backgroundColor: 'rgba(74,222,128,0.18)', borderRadius: 8, paddingHorizontal: 7, paddingVertical: 2 }}>
+                  <Text style={{ color: '#86EFAC', fontSize: 10.5, fontWeight: '800' }}>
+                    {scannedCount} scanned
+                  </Text>
+                </View>
+              </View>
+            )}
+
             {/* Native Zoom Controls Bar */}
             <View style={styles.zoomContainer}>
               <CameraZoomBar zoom={zoom} onZoomChange={setZoom} />

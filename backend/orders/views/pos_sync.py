@@ -65,11 +65,15 @@ class POSRemoteScanView(APIView):
         if store_obj and store_obj.store_type == 'MEGA_STORE':
             return Response({"error": "POS scanner is disabled on Mega Store Hubs."}, status=status.HTTP_403_FORBIDDEN)
 
-        # Device Heartbeat, Revocation & Strict Admin Counter Lock (1 Phone = 1 Counter)
+        # Device Heartbeat, Revocation, Session Expiry & Strict Admin Counter Lock (1 Phone = 1 Counter)
+        terminal_id = str(request.data.get('terminal_id') or '').strip().upper()[:24]
+        session_id = str(request.data.get('session_id') or '').strip()[:40]
+        cashier_id = request.user.id if getattr(request.user, 'is_authenticated', False) else None
+        cashier_name = ''
         if device_id:
             if cache.get(f'revoked_pair_device:{device_id}'):
                 return Response(
-                    {"error": "This phone was unpaired by Admin. Scan the Pairing QR on your POS PC.", "revoked": True},
+                    {"error": "POS session closed or unpaired. Scan the Pairing QR on your POS PC.", "revoked": True, "session_expired": True},
                     status=status.HTTP_403_FORBIDDEN,
                 )
             dev_key = f'store_paired_devices:{resolved_store_id}'
@@ -82,17 +86,34 @@ class POSRemoteScanView(APIView):
                         # Admin-assigned counter always wins over client parameter!
                         if d.get('counter_name'):
                             raw_counter = d['counter_name']
+                        if d.get('terminal_id'):
+                            terminal_id = d['terminal_id']
+                        if d.get('session_id'):
+                            session_id = d['session_id']
+                        if d.get('cashier_id'):
+                            cashier_id = d['cashier_id']
+                        if d.get('cashier_name'):
+                            cashier_name = d['cashier_name']
                         touched = True
                         break
                 if touched:
                     cache.set(dev_key, devs, timeout=30 * 24 * 3600)
+
+            # Verify bound POS terminal session is still active
+            if terminal_id and session_id:
+                active_sess = cache.get(f'store_term_session:{resolved_store_id}:{terminal_id}')
+                if active_sess and str(active_sess) != session_id:
+                    return Response(
+                        {"error": "POS session expired. Re-scan Pairing QR on the PC.", "revoked": True, "session_expired": True},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
 
         c_slug = self._counter_slug(raw_counter)
 
         from catalog.barcode_services import normalize_barcode, find_product_by_barcode, build_pos_product_payload
         barcode = normalize_barcode(raw_barcode)
 
-        # Heartbeat ping — returns locked assigned_counter & dynamic store counters with zero catalog DB load
+        # Heartbeat ping — returns locked assigned_counter, terminal metadata & dynamic store counters
         if barcode == 'PING':
             from users.store_pairing_views import _store_counters
             counters_list = _store_counters(store_obj) if store_obj else ['Counter 1']
@@ -101,6 +122,9 @@ class POSRemoteScanView(APIView):
                 "counter": c_slug,
                 "counter_name": str(raw_counter).strip()[:40],
                 "assigned_counter": str(raw_counter).strip()[:40],
+                "terminal_id": terminal_id,
+                "session_id": session_id,
+                "cashier_name": cashier_name,
                 "counters": counters_list,
             })
 
@@ -137,6 +161,10 @@ class POSRemoteScanView(APIView):
                 'product': product_payload,
                 'timestamp': scan_time,
                 'store_id': resolved_store_id,
+                'terminal_id': terminal_id,
+                'session_id': session_id,
+                'cashier_id': cashier_id,
+                'cashier_name': cashier_name,
                 'counter_name': str(raw_counter).strip()[:40],
                 'counter_slug': c_slug,
                 'device_id': device_id,

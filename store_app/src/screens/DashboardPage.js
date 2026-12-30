@@ -82,25 +82,42 @@ export default function DashboardPage({ navigation }) {
     }, [canInbound])
   );
 
-  const cards = [
+  const quickTiles = [
     canPosScan && {
-      key: 'scan',
-      title: 'Live POS Scanner',
-      sub: `Beam barcodes straight to ${counterName} billing PC`,
+      key: 'q_scan',
+      title: 'Scan to POS',
       color: '#4ADE80',
       border: '#1E4D31',
       icon: <ScanBarcode size={22} color="#4ADE80" />,
       onPress: () => navigation.navigate('PosScanner'),
     },
     canPosQrDisplay && {
-      key: 'qr',
-      title: 'Counter Live QR & Pay',
-      sub: `Show dynamic UPI QR (exact / split) for ${counterName}`,
+      key: 'q_qr',
+      title: 'Live UPI QR',
       color: '#34D399',
       border: '#1E4D31',
       icon: <QrCode size={22} color="#34D399" />,
       onPress: () => navigation.navigate('PosQrDisplay'),
     },
+    canInbound && {
+      key: 'q_grn',
+      title: openPos > 0 ? `GRN (${openPos} PO)` : 'Receive GRN',
+      color: '#93C5FD',
+      border: '#1E3A5F',
+      icon: <PackagePlus size={22} color="#93C5FD" />,
+      onPress: () => navigation.navigate('Inbound'),
+    },
+    canInventoryAudit && {
+      key: 'q_cnt',
+      title: 'Cycle Count',
+      color: '#C084FC',
+      border: '#3B2560',
+      icon: <Boxes size={22} color="#C084FC" />,
+      onPress: () => navigation.navigate('Inventory'),
+    },
+  ].filter(Boolean);
+
+  const cards = [
     canPosItems && {
       key: 'products',
       title: 'Products',
@@ -113,31 +130,11 @@ export default function DashboardPage({ navigation }) {
     canManagePricing && {
       key: 'pricing',
       title: 'Store Pricing',
-      sub: 'Update MRP, Purchase Cost, Selling Price & Margins',
+      sub: 'Scan GTIN/SKU to edit MRP, Cost, Selling Price & Margin',
       color: '#4ADE80',
       border: '#1E4D31',
       icon: <IndianRupee size={22} color="#4ADE80" />,
       onPress: () => navigation.navigate('StorePricing'),
-    },
-    canInbound && {
-      key: 'inbound',
-      title: 'Inbound / GRN Receiving',
-      sub: `Receive Self Purchase, Supplier or Partner stock${openPos > 0 ? ` (${openPos} open POs)` : ''}`,
-      color: '#93C5FD',
-      border: '#1E3A5F',
-      icon: <PackagePlus size={22} color="#93C5FD" />,
-      onPress: () => navigation.navigate('Inbound'),
-    },
-    canInventoryAudit && {
-      key: 'inventory',
-      title: binEnabled ? 'Inventory & Bin Audit' : 'Inventory & Cycle Count',
-      sub: binEnabled
-        ? 'Scan bins or SKUs for stock checks & cycle counts'
-        : 'Scan product GTIN/SKU directly for stock & cycle count',
-      color: '#C084FC',
-      border: '#3B2560',
-      icon: <Boxes size={22} color="#C084FC" />,
-      onPress: () => navigation.navigate('Inventory'),
     },
     canCustomerReturn && {
       key: 'returns',
@@ -228,6 +225,41 @@ export default function DashboardPage({ navigation }) {
             <Text style={{ color: '#FDE68A', fontSize: 12, flex: 1 }}>{facilityMismatchReason}</Text>
           </View>
         )}
+
+        {quickTiles.length > 0 && (
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 14 }}>
+            {quickTiles.map((qt) => (
+              <TouchableOpacity
+                key={qt.key}
+                onPress={qt.onPress}
+                activeOpacity={0.82}
+                style={{
+                  width: '48.5%',
+                  backgroundColor: '#151921',
+                  borderRadius: 14,
+                  paddingVertical: 15,
+                  paddingHorizontal: 14,
+                  borderWidth: 1,
+                  borderColor: qt.border,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 8,
+                }}
+              >
+                <View style={{ width: 42, height: 42, borderRadius: 12, backgroundColor: '#0C0F14', alignItems: 'center', justifyContent: 'center' }}>
+                  {qt.icon}
+                </View>
+                <Text style={{ color: '#F8FAFC', fontSize: 13.5, fontWeight: '800', textAlign: 'center' }}>
+                  {qt.title}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        )}
+
+        <Text style={{ color: '#64748B', fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 0.7, marginBottom: 8, marginLeft: 2 }}>
+          Store Catalog &amp; Operations
+        </Text>
 
         {cards.map((c) => (
           <TouchableOpacity

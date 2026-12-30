@@ -685,7 +685,8 @@ class PosBillingModule(QWidget):
         self.store_app_pill.clicked.connect(self._open_scanner_dialog)
         top.addWidget(self.store_app_pill)
 
-        self.pair_btn = make_btn("Pair Phone", "", lambda: MobilePairingDialog(self).exec())
+        self.pair_btn = make_btn("Mobile Scanner", "", lambda: MobilePairingDialog(self).exec())
+        self.pair_btn.setToolTip("Connect Store App phone as a wireless barcode scanner (QR pairing)")
         self.pair_btn.setFixedHeight(32)
         self.pair_btn.setToolTip("Generate a single-use 6-digit OTP to pair an employee's Store App with this counter")
         user_role = str((load_config().get("user") or {}).get("role") or "").upper()

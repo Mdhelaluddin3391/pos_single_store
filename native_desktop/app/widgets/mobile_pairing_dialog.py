@@ -68,11 +68,14 @@ class MobilePairingDialog(FreeDialog):
 
     def __init__(self, parent=None, default_counter: str | None = None):
         super().__init__(parent)
-        self.setWindowTitle("Pair Store Mobile App (Pairing QR & Device Control)")
-        self.setFixedWidth(680)
+        self.setWindowTitle("Mobile POS Scanner Pairing")
+        self.setFixedWidth(700)
         self._remaining = 0
         self._devices: list[dict] = []
         self._current_store_name = ""
+        self._current_terminal_id = str(load_config().get("terminal_id") or "POS-001").strip().upper()
+        self._current_session_id = ""
+        self._current_cashier_name = ""
 
         cfg = load_config()
         cname = (default_counter or cfg.get("terminal_name") or "Counter 1").strip()
@@ -158,6 +161,7 @@ class MobilePairingDialog(FreeDialog):
         dev_hdr.addWidget(dev_lbl)
         dev_hdr.addStretch()
         dev_hdr.addWidget(make_btn("Move Counter…", "", self._move_selected))
+        dev_hdr.addWidget(make_btn("Disconnect Session", "DangerBtn", self._disconnect_session))
         dev_hdr.addWidget(make_btn("Refresh", "", self._load_devices, icon_name="refresh"))
         dev_hdr.addWidget(make_btn("Revoke", "DangerBtn", self._revoke_selected))
         lay.addLayout(dev_hdr)
@@ -229,8 +233,13 @@ class MobilePairingDialog(FreeDialog):
             code = str(d.get("otp") or "")
             eff_counter = str(d.get("counter_name") or cname)
             self._current_store_name = str(d.get("store_name") or "")
+            self._current_terminal_id = str(d.get("terminal_id") or self._current_terminal_id or "POS-001")
+            self._current_session_id = str(d.get("session_id") or "")
+            self._current_cashier_name = str(d.get("cashier_name") or "")
             api_url = _lan_api_url()
-            self.url_lbl.setText(f"LAN Server: {api_url}")
+            self.url_lbl.setText(
+                f"Terminal: {self._current_terminal_id}  ·  Session: {self._current_session_id or '—'}\nLAN Server: {api_url}"
+            )
             if len(code) == 6:
                 self.otp_lbl.setText(f"{code[:3]}   {code[3:]}")
             else:
@@ -240,6 +249,9 @@ class MobilePairingDialog(FreeDialog):
                 "type": "EXIDASH_PAIR",
                 "url": api_url,
                 "store_id": int(sid),
+                "terminal_id": self._current_terminal_id,
+                "session_id": self._current_session_id,
+                "cashier_name": self._current_cashier_name,
                 "counter": eff_counter,
                 "otp": code,
             }, separators=(",", ":"))
@@ -262,7 +274,12 @@ class MobilePairingDialog(FreeDialog):
             on_success=ok,
             on_error=err,
             path="/auth/store-app/generate-pairing-otp/",
-            json_body={"store_id": sid, "counter_name": cname, "ttl_minutes": 10},
+            json_body={
+                "store_id": sid,
+                "counter_name": cname,
+                "terminal_id": load_config().get("terminal_id") or "",
+                "ttl_minutes": 10,
+            },
         )
 
     def _update_meta(self, counter_name: str = ""):
@@ -342,6 +359,31 @@ class MobilePairingDialog(FreeDialog):
             on_error=lambda m: show_error(self, "Move Failed", m),
             path="/auth/store-app/reassign-device/",
             json_body={"store_id": sid, "device_id": dev.get("device_id"), "counter_name": target},
+        )
+
+    def _disconnect_session(self):
+        sid = load_config().get("active_store_id")
+        if not sid:
+            return
+        cname = self.counter_in.currentText().strip() or "Counter 1"
+        run_async(
+            api.post,
+            on_success=lambda r: (
+                show_info(
+                    self,
+                    "Session Closed",
+                    f"Disconnected {int((r or {}).get('disconnected_devices') or 0)} phone(s) from {cname}.",
+                ),
+                self._load_devices(),
+                self._generate_otp(),
+            ),
+            on_error=lambda m: show_error(self, "Disconnect Failed", m),
+            path="/auth/store-app/close-session/",
+            json_body={
+                "store_id": sid,
+                "terminal_id": self._current_terminal_id,
+                "counter_name": cname,
+            },
         )
 
     def _revoke_selected(self):

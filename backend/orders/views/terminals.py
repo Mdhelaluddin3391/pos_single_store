@@ -381,10 +381,22 @@ class PosTerminalViewSet(viewsets.ModelViewSet):
         if not term:
             term = default_term
 
+        session_conflict = False
+        conflict_msg = ''
         if term:
+            now_dt = timezone.now()
+            if (
+                fp
+                and term.device_fingerprint
+                and term.device_fingerprint != fp
+                and term.last_seen_at
+                and (now_dt - term.last_seen_at).total_seconds() <= 60
+            ):
+                session_conflict = True
+                conflict_msg = f'Terminal {term.terminal_id} ({term.name}) is already active on PC "{term.device_fingerprint}".'
             update_fields = ['last_seen_at']
-            term.last_seen_at = timezone.now()
-            if fp and not term.device_fingerprint:
+            term.last_seen_at = now_dt
+            if fp and (not term.device_fingerprint or not session_conflict):
                 term.device_fingerprint = fp
                 update_fields.append('device_fingerprint')
             term.save(update_fields=update_fields)
@@ -410,6 +422,8 @@ class PosTerminalViewSet(viewsets.ModelViewSet):
             ),
             'locked_out': locked_out,
             'lock_message': lock_msg,
+            'session_conflict': session_conflict,
+            'conflict_message': conflict_msg,
         })
 
     @action(detail=False, methods=['get'], url_path='report')

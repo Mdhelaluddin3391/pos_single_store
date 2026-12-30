@@ -16,6 +16,7 @@ from .store_pairing_views import (
     PairedDevicesListView,
     RevokePairedDeviceView,
     StoreCountersView,
+    CloseTerminalSessionView,
 )
 from rest_framework.routers import DefaultRouter
 
@@ -52,5 +53,6 @@ urlpatterns = [
     path('store-app/paired-devices/', PairedDevicesListView.as_view(), name='store-app-paired-devices'),
     path('store-app/revoke-device/', RevokePairedDeviceView.as_view(), name='store-app-revoke-device'),
     path('store-app/counters/', StoreCountersView.as_view(), name='store-app-counters'),
+    path('store-app/close-session/', CloseTerminalSessionView.as_view(), name='store-app-close-session'),
     path('', include(router.urls)),
 ]

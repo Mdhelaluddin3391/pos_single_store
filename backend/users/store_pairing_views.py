@@ -161,6 +161,29 @@ class GenerateStorePairingOTPView(APIView):
             return Response({'error': 'Store not found.'}, status=status.HTTP_404_NOT_FOUND)
 
         counter_name = str(request.data.get('counter_name') or 'Counter 1').strip()[:50] or 'Counter 1'
+        raw_tid = str(request.data.get('terminal_id') or '').strip().upper()[:24]
+        try:
+            from orders.models import PosTerminal
+            from orders.views.terminals import ensure_default_terminal
+            ensure_default_terminal(store)
+            term = (
+                PosTerminal.objects.filter(store=store, terminal_id__iexact=raw_tid).first()
+                if raw_tid
+                else None
+            ) or PosTerminal.objects.filter(store=store, name__iexact=counter_name).first()
+            terminal_id = term.terminal_id if term else (raw_tid or 'POS-001')
+            if term:
+                counter_name = term.name
+        except Exception:
+            terminal_id = raw_tid or 'POS-001'
+
+        # Reuse or create active POS billing session_id for this (store, terminal_id)
+        sess_key = f'store_term_session:{store.id}:{terminal_id}'
+        session_id = str(request.data.get('session_id') or '').strip() or str(cache.get(sess_key) or '').strip()
+        if not session_id:
+            session_id = f"SES-{uuid.uuid4().hex[:10].upper()}"
+        cache.set(sess_key, session_id, timeout=24 * 3600)
+
         try:
             ttl_minutes = int(request.data.get('ttl_minutes') or 10)
         except (TypeError, ValueError):
@@ -180,14 +203,17 @@ class GenerateStorePairingOTPView(APIView):
 
         now_ts = time.time()
         expires_at = now_ts + ttl_seconds
+        cashier_name = getattr(request.user, 'name', '') or getattr(request.user, 'phone', '') or getattr(request.user, 'email', '')
         payload = {
             'otp': otp_code,
             'store_id': store.id,
             'store_name': store.pos_display_name or store.name,
+            'terminal_id': terminal_id,
+            'session_id': session_id,
             'counter_name': counter_name,
             'counter_slug': _counter_slug(counter_name),
             'created_by_id': request.user.id,
-            'created_by_name': getattr(request.user, 'name', '') or getattr(request.user, 'email', ''),
+            'created_by_name': cashier_name,
             'created_at': now_ts,
             'expires_at': expires_at,
             'attempts': 0,
@@ -198,6 +224,10 @@ class GenerateStorePairingOTPView(APIView):
             'otp': otp_code,
             'store_id': store.id,
             'store_name': payload['store_name'],
+            'terminal_id': terminal_id,
+            'session_id': session_id,
+            'cashier_id': request.user.id,
+            'cashier_name': cashier_name,
             'counter_name': counter_name,
             'counter_slug': payload['counter_slug'],
             'ttl_seconds': ttl_seconds,
@@ -404,6 +434,10 @@ class PairDeviceAuthenticatedView(APIView):
 
         counter_name = str(record.get('counter_name') or 'Counter 1').strip()[:50]
         counter_slug = _counter_slug(counter_name)
+        terminal_id = str(record.get('terminal_id') or 'POS-001').strip().upper()[:24]
+        session_id = str(record.get('session_id') or '').strip()
+        cashier_id = record.get('created_by_id')
+        cashier_name = str(record.get('created_by_name') or '').strip()[:80]
         now_ts = time.time()
 
         dev_key = f'store_paired_devices:{store.id}'
@@ -423,6 +457,10 @@ class PairDeviceAuthenticatedView(APIView):
             'email': getattr(user, 'email', '') or '',
             'name': getattr(user, 'name', '') or getattr(user, 'phone', '') or 'Staff',
             'role': role,
+            'terminal_id': terminal_id,
+            'session_id': session_id,
+            'cashier_id': cashier_id,
+            'cashier_name': cashier_name,
             'counter_name': counter_name,
             'counter_slug': counter_slug,
             'paired_at': timezone.now().isoformat(),
@@ -434,6 +472,10 @@ class PairDeviceAuthenticatedView(APIView):
         return Response({
             'status': 'paired',
             'device_id': device_id,
+            'terminal_id': terminal_id,
+            'session_id': session_id,
+            'cashier_id': cashier_id,
+            'cashier_name': cashier_name,
             'counter_name': counter_name,
             'counter_slug': counter_slug,
             'store': {
@@ -500,3 +542,42 @@ class RevokePairedDeviceView(APIView):
         cache.set(dev_key, kept, timeout=30 * 24 * 3600)
         cache.set(f'revoked_pair_device:{device_id}', True, timeout=30 * 24 * 3600)
         return Response({'status': 'revoked', 'device_id': device_id, 'remaining': len(kept)})
+
+
+class CloseTerminalSessionView(APIView):
+    """Expire the active POS terminal pairing session (called on Disconnect button or POS logout/close)."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        store_id, err = resolve_authorized_store_id(request, raw_store_id=request.data.get('store_id'))
+        if err:
+            return err
+        terminal_id = str(request.data.get('terminal_id') or '').strip().upper()[:24]
+        counter_name = str(request.data.get('counter_name') or '').strip()[:50]
+        if not terminal_id and counter_name:
+            try:
+                from orders.models import PosTerminal
+                term = PosTerminal.objects.filter(store_id=store_id, name__iexact=counter_name).first()
+                if term:
+                    terminal_id = term.terminal_id
+            except Exception:
+                pass
+        if not terminal_id:
+            terminal_id = 'POS-001'
+
+        cache.delete(f'store_term_session:{store_id}:{terminal_id}')
+        dev_key = f'store_paired_devices:{store_id}'
+        devices = cache.get(dev_key)
+        removed = 0
+        if isinstance(devices, list):
+            kept = []
+            for d in devices:
+                same_term = str(d.get('terminal_id') or '').upper() == terminal_id
+                same_ctr = bool(counter_name and str(d.get('counter_name') or '').strip().lower() == counter_name.lower())
+                if same_term or same_ctr:
+                    removed += 1
+                    cache.set(f"revoked_pair_device:{d.get('device_id')}", True, timeout=24 * 3600)
+                else:
+                    kept.append(d)
+            cache.set(dev_key, kept, timeout=30 * 24 * 3600)
+        return Response({'status': 'session_closed', 'terminal_id': terminal_id, 'disconnected_devices': removed})

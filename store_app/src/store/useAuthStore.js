@@ -7,6 +7,7 @@ export const useAuthStore = create((set) => ({
   token: null,
   pairedStore: null,
   deviceId: null,
+  pairingSession: null, // { terminal_id, session_id, cashier_name, counter_name }
   isCatalogUnlocked: false,
   isLoaded: false,
 
@@ -17,13 +18,16 @@ export const useAuthStore = create((set) => ({
         'store_user',
         'store_paired_meta',
         'store_device_id',
+        'store_pairing_session',
       ]);
       const token = pairs[0]?.[1] ?? null;
       const userStr = pairs[1]?.[1] ?? null;
       const pairedStr = pairs[2]?.[1] ?? null;
       const deviceId = pairs[3]?.[1] ?? null;
+      const sessStr = pairs[4]?.[1] ?? null;
       let user = null;
       let pairedStore = null;
+      let pairingSession = null;
       if (userStr) {
         try {
           user = JSON.parse(userStr);
@@ -38,6 +42,13 @@ export const useAuthStore = create((set) => ({
           pairedStore = null;
         }
       }
+      if (sessStr) {
+        try {
+          pairingSession = JSON.parse(sessStr);
+        } catch {
+          pairingSession = null;
+        }
+      }
       const activeToken = user ? token : null;
       if (activeToken) {
         setCachedToken(activeToken);
@@ -49,6 +60,7 @@ export const useAuthStore = create((set) => ({
         user,
         pairedStore,
         deviceId,
+        pairingSession,
         isLoaded: true,
       });
     } catch (e) {
@@ -78,29 +90,32 @@ export const useAuthStore = create((set) => ({
     set((state) => ({ user: { ...(state.user || {}), ...freshUser } }));
   },
 
-  setPairedMeta: async (pairedStore, deviceId) => {
+  setPairedMeta: async (pairedStore, deviceId, pairingSession = undefined) => {
     if (pairedStore) await AsyncStorage.setItem('store_paired_meta', JSON.stringify(pairedStore));
     if (deviceId) await AsyncStorage.setItem('store_device_id', String(deviceId));
+    if (pairingSession) await AsyncStorage.setItem('store_pairing_session', JSON.stringify(pairingSession));
     set((state) => ({
       pairedStore: pairedStore ?? state.pairedStore,
       deviceId: deviceId !== undefined ? (deviceId ? String(deviceId) : null) : state.deviceId,
+      pairingSession: pairingSession !== undefined ? pairingSession : state.pairingSession,
     }));
   },
 
   clearPairing: async () => {
-    await AsyncStorage.removeItem('store_device_id');
-    set({ deviceId: null });
+    await AsyncStorage.multiRemove(['store_device_id', 'store_pairing_session']);
+    set({ deviceId: null, pairingSession: null });
   },
 
   logout: async () => {
     clearCachedToken();
-    set({ user: null, token: null, pairedStore: null, deviceId: null, isCatalogUnlocked: false });
+    set({ user: null, token: null, pairedStore: null, deviceId: null, pairingSession: null, isCatalogUnlocked: false });
     await AsyncStorage.multiRemove([
       'store_token',
       'store_refresh_token',
       'store_user',
       'store_paired_meta',
       'store_device_id',
+      'store_pairing_session',
     ]);
   },
 
