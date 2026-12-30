@@ -461,10 +461,10 @@ class StorePricingDialog(FreeDialog):
         disc_mrp = max(0.0, mrp - sell)
         if cost > 0 and sell < cost:
             self.margin_lbl.setText(f"WARNING: Below cost by {fmt_inr(abs(prof))}!")
-            self.margin_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #DC2626; background: #FEF2F2; padding: 6px 10px; border-radius: 7px;")
+            self.margin_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #FCA5A5; background: #450A0A; border: 1px solid #991B1B; padding: 6px 10px; border-radius: 7px;")
         else:
             self.margin_lbl.setText(f"Margin: {fmt_inr(prof)} ({pct:.1f}%)   ·   Customer saves vs MRP: {fmt_inr(disc_mrp)}")
-            self.margin_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #15803D; background: #ECFDF5; padding: 6px 10px; border-radius: 7px;")
+            self.margin_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #4ADE80; background: #0D2E20; border: 1px solid #166534; padding: 6px 10px; border-radius: 7px;")
 
     def _save(self):
         sell = float(self.sell_in.value())

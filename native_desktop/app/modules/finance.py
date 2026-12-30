@@ -518,8 +518,8 @@ class ShiftCashDialog(FreeDialog):
             sg.setContentsMargins(12, 10, 12, 10)
             sg.setHorizontalSpacing(14)
             sg.setVerticalSpacing(4)
-            t = get_tokens(load_config().get("theme") or "light")
-            is_dark = (load_config().get("theme") or "light").lower() == "dark"
+            t = get_tokens(load_config().get("theme") or "dark")
+            is_dark = (load_config().get("theme") or "dark").lower() == "dark"
             metrics = [
                 ("Opening", self.live.get("opening_float", self.shift.get("opening_float", 0)), t["text_sub"]),
                 ("Cash Sales", self.live.get("cash_sales", 0), "#4ADE80" if is_dark else "#15803D"),
@@ -626,13 +626,13 @@ class ShiftCashDialog(FreeDialog):
         var = round(actual - self.expected_cash, 2)
         if abs(var) < 0.01:
             self.var_lbl.setText("Exact Match ✓")
-            self.var_lbl.setStyleSheet("font-size: 13px; font-weight: 800; color: #15803D; background: #DCFCE7; padding: 4px 10px; border-radius: 6px;")
+            self.var_lbl.setStyleSheet("font-size: 13px; font-weight: 800; color: #4ADE80; background: #0D2E20; border: 1px solid #166534; padding: 4px 10px; border-radius: 6px;")
         elif var < 0:
             self.var_lbl.setText(f"Shortage −{fmt_inr(abs(var))}")
-            self.var_lbl.setStyleSheet("font-size: 13px; font-weight: 800; color: #DC2626; background: #FEE2E2; padding: 4px 10px; border-radius: 6px;")
+            self.var_lbl.setStyleSheet("font-size: 13px; font-weight: 800; color: #FCA5A5; background: #450A0A; border: 1px solid #991B1B; padding: 4px 10px; border-radius: 6px;")
         else:
             self.var_lbl.setText(f"Overage +{fmt_inr(var)}")
-            self.var_lbl.setStyleSheet("font-size: 13px; font-weight: 800; color: #B45309; background: #FEF3C7; padding: 4px 10px; border-radius: 6px;")
+            self.var_lbl.setStyleSheet("font-size: 13px; font-weight: 800; color: #FCD34D; background: #3B2606; border: 1px solid #92400E; padding: 4px 10px; border-radius: 6px;")
 
     def get_denominations(self) -> dict:
         if self.mode == "OPEN":
@@ -754,8 +754,8 @@ class FinanceModule(QWidget):
         self.sm_in = QLabel("Cash In (+): —")
         self.sm_out = QLabel("Cash Out (−): —")
         self.sm_exp = QLabel("Expected Drawer: —")
-        t = get_tokens(load_config().get("theme") or "light")
-        is_dark = (load_config().get("theme") or "light").lower() == "dark"
+        t = get_tokens(load_config().get("theme") or "dark")
+        is_dark = (load_config().get("theme") or "dark").lower() == "dark"
         for w, col in (
             (self.sm_open, t["text_sub"]),
             (self.sm_sales, "#4ADE80" if is_dark else "#15803D"),
@@ -935,7 +935,7 @@ class FinanceModule(QWidget):
         ab.addWidget(make_btn("Sync Operations → Ledger", "PrimaryBtn", self._sync_ledger, icon_name="refresh"))
         ab.addWidget(make_btn("Manual Journal", "", self._new_journal, icon_name="plus"))
         self.bal_badge = QLabel("Trial Balance: —")
-        self.bal_badge.setStyleSheet("font-size: 12px; font-weight: 700; color: #15803D; padding: 0 8px;")
+        self.bal_badge.setStyleSheet("font-size: 12px; font-weight: 700; color: #4ADE80; padding: 0 8px;")
         ab.addWidget(self.bal_badge)
         ab.addStretch()
         l6.addLayout(ab)
@@ -1423,7 +1423,7 @@ class FinanceModule(QWidget):
         if not self._recon:
             return
         r = self._recon
-        dark = (load_config().get("theme") or "light").lower() == "dark"
+        dark = (load_config().get("theme") or "dark").lower() == "dark"
         locked = str(r.get("status") or "").upper() == "RECONCILED_LOCKED"
         self.recon_badge.setText("Locked Audit" if locked else str(r.get("status_display") or "Open & Reconciling"))
         self.recon_badge.setStyleSheet(

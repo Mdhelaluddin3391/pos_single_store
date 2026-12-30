@@ -405,7 +405,12 @@ def a4_gst_invoice_view(request, invoice_id):
         qty = Decimal(str(it.quantity or 0))
         rate = Decimal(str(it.price or 0))
         line_gross = (qty * rate).quantize(Decimal('0.01'))
-        gst_rate = Decimal(str(getattr(it, 'gst_rate', 0) or 0))
+        raw_gst = getattr(it, 'gst_rate', None)
+        if raw_gst is None:
+            prod = getattr(it, 'product', None)
+            pos_it = getattr(it, 'pos_item', None)
+            raw_gst = getattr(prod, 'gst_rate', None) if (prod and getattr(prod, 'gst_rate', None) is not None) else getattr(pos_it, 'gst_rate', 0)
+        gst_rate = Decimal(str(raw_gst or 0))
         if gst_rate > 0:
             taxable = (line_gross / (Decimal('1') + gst_rate / Decimal('100'))).quantize(Decimal('0.01'))
             gst_amt = line_gross - taxable
@@ -415,7 +420,12 @@ def a4_gst_invoice_view(request, invoice_id):
         half = (gst_amt / Decimal('2')).quantize(Decimal('0.01'))
         tot_taxable += taxable
         tot_gst += gst_amt
-        hsn = escape(str(getattr(it, 'hsn_code', '') or '—'))
+        raw_hsn = (getattr(it, 'hsn_code', None) or '').strip()
+        if not raw_hsn:
+            prod = getattr(it, 'product', None)
+            pos_it = getattr(it, 'pos_item', None)
+            raw_hsn = (getattr(prod, 'hsn_code', None) or '').strip() or (getattr(pos_it, 'hsn_code', None) or '').strip()
+        hsn = escape(raw_hsn or '—')
         rows_html.append(
             f"<tr><td>{idx}</td><td><b>{escape(it.product_name)}</b></td><td>{hsn}</td>"
             f"<td class='r'>{qty:g}</td><td class='r'>₹{rate:.2f}</td><td class='r'>₹{taxable:.2f}</td>"

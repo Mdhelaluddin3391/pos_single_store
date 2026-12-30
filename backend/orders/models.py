@@ -173,6 +173,8 @@ class OrderItem(models.Model):
     product_name = models.CharField(max_length=200) # Snapshot
     price = models.DecimalField(max_digits=10, decimal_places=2) # Snapshot of selling price at time of sale
     cost_price = models.DecimalField(max_digits=10, decimal_places=2, default=0.00, help_text="Purchase/cost price per unit frozen at time of sale. Used for accurate profit calculation.")
+    gst_rate = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True, help_text="GST % frozen at time of sale so future slab changes never alter historical invoices.")
+    hsn_code = models.CharField(max_length=20, blank=True, default='', help_text="HSN code frozen at time of sale.")
     quantity = models.PositiveIntegerField(default=1)
     picked_quantity = models.PositiveIntegerField(null=True, blank=True)
     is_exchangeable = models.BooleanField(default=False)
@@ -186,6 +188,30 @@ class OrderItem(models.Model):
     vendor_payout = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'), help_text="Total net payable to vendor")
     is_vendor_settled = models.BooleanField(default=False, db_index=True, help_text="Has this vendor payout been finalized/settled")
     settlement = models.ForeignKey('vendors.VendorSettlement', on_delete=models.SET_NULL, null=True, blank=True, related_name='order_items')
+
+    def save(self, *args, **kwargs):
+        if not self.pk:
+            # Freeze GST % and HSN code at sale time so later slab edits never change old bills
+            prod = self.product
+            parent = getattr(prod, 'parent_product', None) if prod else None
+            pos_it = self.pos_item
+            if self.gst_rate is None:
+                raw_gst = None
+                if prod and getattr(prod, 'gst_rate', None) is not None:
+                    raw_gst = prod.gst_rate
+                elif parent and getattr(parent, 'gst_rate', None) is not None:
+                    raw_gst = parent.gst_rate
+                elif pos_it and getattr(pos_it, 'gst_rate', None) is not None:
+                    raw_gst = pos_it.gst_rate
+                if raw_gst is not None:
+                    self.gst_rate = Decimal(str(raw_gst)).quantize(Decimal('0.01'))
+            if not (self.hsn_code or '').strip():
+                self.hsn_code = (
+                    (getattr(prod, 'hsn_code', None) or '').strip()
+                    or (getattr(parent, 'hsn_code', None) or '').strip()
+                    or (getattr(pos_it, 'hsn_code', None) or '').strip()
+                )[:20]
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"{self.quantity}x {self.product_name}"

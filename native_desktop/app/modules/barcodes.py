@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QScrollArea,
     QSpinBox,
     QSplitter,
     QTableWidgetItem,
@@ -393,13 +394,26 @@ class BarcodesModule(QWidget):
         ll.addWidget(self.prod_summary_lbl)
         splitter.addWidget(left_card)
 
-        # RIGHT: Printer, Industry Size Template & Live Preview
+        # RIGHT: Printer, Industry Size Template & Live Preview (scrollable on short screens!)
         right_card = QFrame()
         right_card.setObjectName("SurfaceCard")
         right_card.setMinimumWidth(390)
-        rl = QVBoxLayout(right_card)
-        rl.setContentsMargins(18, 14, 18, 14)
+        right_outer = QVBoxLayout(right_card)
+        right_outer.setContentsMargins(0, 0, 0, 14)
+        right_outer.setSpacing(8)
+
+        right_sc = QScrollArea()
+        right_sc.setWidgetResizable(True)
+        right_sc.setFrameShape(QFrame.Shape.NoFrame)
+        right_sc.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        right_sc.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        right_body = QWidget()
+        right_body.setStyleSheet("background: transparent;")
+        rl = QVBoxLayout(right_body)
+        rl.setContentsMargins(18, 14, 18, 10)
         rl.setSpacing(10)
+        right_sc.setWidget(right_body)
+        right_outer.addWidget(right_sc, 1)
 
         t_lbl = QLabel("Label Template & Print Setup")
         t_lbl.setStyleSheet("font-size: 14.5px; font-weight: 700;")
@@ -512,14 +526,18 @@ class BarcodesModule(QWidget):
 
         rl.addStretch()
 
+        btn_pad = QVBoxLayout()
+        btn_pad.setContentsMargins(18, 4, 18, 0)
+        btn_pad.setSpacing(8)
         self.bulk_print_btn = make_btn("Print Selected Bulk (0 stickers)", "SuccessBtn", self._print_bulk_selected, icon_name="printer")
         self.bulk_print_btn.setMinimumHeight(42)
         self.bulk_print_btn.setEnabled(False)
-        rl.addWidget(self.bulk_print_btn)
+        btn_pad.addWidget(self.bulk_print_btn)
 
         self.print_btn = make_btn("Print Single Preview", "", self._print_single_preview, icon_name="printer")
         self.print_btn.setMinimumHeight(36)
-        rl.addWidget(self.print_btn)
+        btn_pad.addWidget(self.print_btn)
+        right_outer.addLayout(btn_pad)
 
         splitter.addWidget(right_card)
         splitter.setStretchFactor(0, 7)
@@ -595,9 +613,22 @@ class BarcodesModule(QWidget):
         right_card = QFrame()
         right_card.setObjectName("SurfaceCard")
         right_card.setMinimumWidth(360)
-        rl = QVBoxLayout(right_card)
-        rl.setContentsMargins(18, 16, 18, 16)
+        right_outer = QVBoxLayout(right_card)
+        right_outer.setContentsMargins(0, 0, 0, 14)
+        right_outer.setSpacing(8)
+
+        right_sc = QScrollArea()
+        right_sc.setWidgetResizable(True)
+        right_sc.setFrameShape(QFrame.Shape.NoFrame)
+        right_sc.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        right_sc.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        right_body = QWidget()
+        right_body.setStyleSheet("background: transparent;")
+        rl = QVBoxLayout(right_body)
+        rl.setContentsMargins(18, 16, 18, 10)
         rl.setSpacing(10)
+        right_sc.setWidget(right_body)
+        right_outer.addWidget(right_sc, 1)
 
         lbl = QLabel("Bin & Rack Sticker Setup")
         lbl.setStyleSheet("font-size: 14.5px; font-weight: 700;")
@@ -650,10 +681,13 @@ class BarcodesModule(QWidget):
         rl.addWidget(bpv)
 
         rl.addStretch()
+        bin_btn_pad = QVBoxLayout()
+        bin_btn_pad.setContentsMargins(18, 4, 18, 0)
         self.bin_print_btn = make_btn("Print Selected Bin Labels (0)", "SuccessBtn", self._print_selected_bins, icon_name="printer")
         self.bin_print_btn.setMinimumHeight(42)
         self.bin_print_btn.setEnabled(False)
-        rl.addWidget(self.bin_print_btn)
+        bin_btn_pad.addWidget(self.bin_print_btn)
+        right_outer.addLayout(bin_btn_pad)
 
         splitter.addWidget(right_card)
         splitter.setStretchFactor(0, 7)

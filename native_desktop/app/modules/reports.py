@@ -110,7 +110,7 @@ class RevenueDiscountChart(QWidget):
         super().leaveEvent(event)
 
     def paintEvent(self, event):
-        dark = (load_config().get("theme") or "light").lower() == "dark"
+        dark = (load_config().get("theme") or "dark").lower() == "dark"
         t = get_tokens("dark" if dark else "light")
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -293,7 +293,7 @@ class PaymentMixBar(QWidget):
         self.update()
 
     def paintEvent(self, event):
-        dark = (load_config().get("theme") or "light").lower() == "dark"
+        dark = (load_config().get("theme") or "dark").lower() == "dark"
         t = get_tokens("dark" if dark else "light")
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -603,7 +603,7 @@ class ReportsModule(QWidget):
         )
 
     def _populate_all(self, data: dict):
-        dark = (load_config().get("theme") or "light").lower() == "dark"
+        dark = (load_config().get("theme") or "dark").lower() == "dark"
         banner_css = (
             "font-size: 12px; font-weight: 700; color: #E2E8F0; padding: 7px 10px; "
             "background: #17253D; border: 1px solid #24344F; border-radius: 7px;"

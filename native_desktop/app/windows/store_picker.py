@@ -25,7 +25,7 @@ class StorePickerDialog(QDialog):
         lay.setSpacing(12)
 
         t = QLabel("Choose your store")
-        t.setStyleSheet("font-size: 18px; font-weight: 700; color: #0f172a;")
+        t.setStyleSheet("font-size: 18px; font-weight: 700; color: #F1F5F9;")
         lay.addWidget(t)
         sub = QLabel("Select the store workspace you want to open.")
         sub.setObjectName("MutedLabel")
@@ -33,9 +33,10 @@ class StorePickerDialog(QDialog):
 
         self.list_widget = QListWidget()
         self.list_widget.setStyleSheet(
-            "QListWidget { background: #fff; border: 1px solid #cbd5e1; border-radius: 10px; padding: 6px; }"
-            "QListWidget::item { padding: 10px 12px; border-radius: 8px; margin-bottom: 4px; }"
-            "QListWidget::item:selected { background: #eff6ff; color: #1d4ed8; font-weight: 700; }"
+            "QListWidget { background: #121D30; color: #F1F5F9; border: 1px solid #2A3F63; border-radius: 10px; padding: 6px; }"
+            "QListWidget::item { padding: 10px 12px; border-radius: 8px; margin-bottom: 4px; color: #E2E8F0; }"
+            "QListWidget::item:hover { background: #17253D; }"
+            "QListWidget::item:selected { background: #0D3324; color: #4ADE80; border: 1px solid #16A34A; font-weight: 700; }"
         )
         for st in stores:
             code = st.get("code") or st.get("store_code") or ""

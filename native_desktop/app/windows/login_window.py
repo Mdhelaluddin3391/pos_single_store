@@ -131,13 +131,13 @@ class ServerConfigDialog(QDialog):
         old = load_config().get("server_url")
         save_config({"server_url": url})
         self.status_lbl.setText("Testing connection...")
-        self.status_lbl.setStyleSheet("color: #475569; font-size: 12px;")
+        self.status_lbl.setStyleSheet("color: #94A3B8; font-size: 12px;")
 
         def done(ok):
             save_config({"server_url": old})
             if ok:
                 self.status_lbl.setText("Connected successfully.")
-                self.status_lbl.setStyleSheet("color: #059669; font-weight: 600; font-size: 12px;")
+                self.status_lbl.setStyleSheet("color: #4ADE80; font-weight: 600; font-size: 12px;")
             else:
                 self.status_lbl.setText("Could not reach server. Verify URL and network.")
                 self.status_lbl.setStyleSheet("color: #dc2626; font-size: 12px;")

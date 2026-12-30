@@ -189,7 +189,7 @@ class _CustomerCard(QFrame):
         super().__init__()
         self.cust = cust
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        dark = (load_config().get("theme") or "light").lower() == "dark"
+        dark = (load_config().get("theme") or "dark").lower() == "dark"
         t = get_tokens("dark" if dark else "light")
         due = float(cust.get("total_due") or 0)
         lim = cust.get("credit_limit")
@@ -501,7 +501,7 @@ class CustomersModule(QWidget):
         self.main_tabs.addTab(wi_tab, "Walk-in && POS Customers")
 
     def _style_chips(self):
-        dark = (load_config().get("theme") or "light").lower() == "dark"
+        dark = (load_config().get("theme") or "dark").lower() == "dark"
         for k, b in self._chip_btns.items():
             active = k == self._active_chip
             if active:
@@ -556,7 +556,7 @@ class CustomersModule(QWidget):
         self._render_walkins()
 
     def _render_walkins(self):
-        dark = (load_config().get("theme") or "light").lower() == "dark"
+        dark = (load_config().get("theme") or "dark").lower() == "dark"
         green = "#4ADE80" if dark else "#15803D"
         amber = "#FBBF24" if dark else "#B45309"
         q = self.wi_search.text().strip().lstrip("#").lower()
@@ -663,7 +663,7 @@ class CustomersModule(QWidget):
                 self._select_customer(match)
 
     def _refresh_kpis(self):
-        dark = (load_config().get("theme") or "light").lower() == "dark"
+        dark = (load_config().get("theme") or "dark").lower() == "dark"
         sum_due = sum(float(c.get("total_due") or 0) for c in self.customers)
         with_due = sum(1 for c in self.customers if float(c.get("total_due") or 0) > 0)
         sum_lim = sum(float(c.get("credit_limit") or 0) for c in self.customers if c.get("credit_limit") is not None)
@@ -730,7 +730,7 @@ class CustomersModule(QWidget):
             self.list_lay.insertWidget(idx, card)
 
     def _select_customer(self, cust: dict):
-        dark = (load_config().get("theme") or "light").lower() == "dark"
+        dark = (load_config().get("theme") or "dark").lower() == "dark"
         self._selected_cust = cust
         self.empty_lbl.setVisible(False)
         self.detail_wrap.setVisible(True)

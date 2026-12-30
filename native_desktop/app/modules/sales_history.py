@@ -81,7 +81,7 @@ class ReturnExchangeDialog(FreeDialog):
         self.reason_in = QLineEdit()
         self.reason_in.setPlaceholderText("e.g. Damaged pack, wrong item, expired")
         self.refund_lbl = QLabel("₹0.00")
-        self.refund_lbl.setStyleSheet("font-size: 15px; font-weight: 800; color: #15803D;")
+        self.refund_lbl.setStyleSheet("font-size: 15px; font-weight: 800; color: #4ADE80;")
 
         form.addRow("Line Item:", self.item_cb)
         form.addRow("Return Quantity:", self.qty_in)
@@ -347,7 +347,7 @@ class SalesHistoryModule(QWidget):
         self._render_orders()
 
     def _render_orders(self):
-        dark = (load_config().get("theme") or "light").lower() == "dark"
+        dark = (load_config().get("theme") or "dark").lower() == "dark"
         green = "#4ADE80" if dark else "#15803D"
         amber = "#FBBF24" if dark else "#B45309"
         red = "#F87171" if dark else "#DC2626"

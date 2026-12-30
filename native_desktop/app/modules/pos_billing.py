@@ -451,12 +451,12 @@ class UpiQrDialog(FreeDialog):
         # Header
         hdr = QLabel("Scan to Pay via UPI")
         hdr.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        hdr.setStyleSheet("font-size: 16px; font-weight: 800; color: #172B4D;")
+        hdr.setStyleSheet("font-size: 16px; font-weight: 800; color: #F1F5F9;")
         lay.addWidget(hdr)
 
         amt_lbl = QLabel(fmt_inr(self.amount))
         amt_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        amt_lbl.setStyleSheet("font-size: 28px; font-weight: 800; color: #15803D;")
+        amt_lbl.setStyleSheet("font-size: 28px; font-weight: 800; color: #4ADE80;")
         lay.addWidget(amt_lbl)
 
         # Crisp white QR container (always white even in Dark Mode so phone cameras scan reliably!)
@@ -1113,7 +1113,7 @@ class PosBillingModule(QWidget):
         return v
 
     def _is_dark(self) -> bool:
-        return (load_config().get("theme") or "light") == "dark"
+        return (load_config().get("theme") or "dark") == "dark"
 
     def _apply_pos_theme(self):
         dark = self._is_dark()
@@ -1532,15 +1532,6 @@ class PosBillingModule(QWidget):
             li.setData(Qt.ItemDataRole.UserRole, (it, None))
             self.suggest_list.addItem(li)
             total_rows += 1
-            if is_loose and len(hits) <= 3:
-                unit = str(it.get("unit") or "kg")
-                rate = float(it.get("price") or 0)
-                for lbl, q_val in get_presets_for_unit(unit):
-                    pl = QListWidgetItem(f"    ↳  {it['name']}  ·  {lbl}  —  {fmt_inr(rate * q_val)}")
-                    pl.setForeground(QColor("#86EFAC"))
-                    pl.setData(Qt.ItemDataRole.UserRole, (it, q_val))
-                    self.suggest_list.addItem(pl)
-                    total_rows += 1
         if total_rows:
             self.suggest_list.setCurrentRow(0)
             self._position_suggestions(total_rows)

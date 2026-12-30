@@ -61,11 +61,15 @@ class OrderItemSerializer(serializers.ModelSerializer):
         return 7 if obj.pos_item_id else 0
 
     def get_hsn_code(self, obj):
+        if getattr(obj, 'hsn_code', None):
+            return obj.hsn_code
         if obj.product and obj.product.hsn_code:
             return obj.product.hsn_code
         return obj.pos_item.hsn_code if (obj.pos_item and obj.pos_item.hsn_code) else None
 
     def get_gst_rate(self, obj):
+        if getattr(obj, 'gst_rate', None) is not None:
+            return obj.gst_rate
         if obj.product and obj.product.gst_rate is not None:
             return obj.product.gst_rate
         return obj.pos_item.gst_rate if obj.pos_item else None

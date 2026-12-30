@@ -58,18 +58,20 @@ def compute_order_gst_breakdown(order, force: bool = False):
         parent = getattr(prod, 'parent_product', None) if prod else None
         pos_it = getattr(item, 'pos_item', None)
 
-        raw_gst = None
-        if prod and getattr(prod, 'gst_rate', None) is not None:
-            raw_gst = prod.gst_rate
-        elif parent and getattr(parent, 'gst_rate', None) is not None:
-            raw_gst = parent.gst_rate
-        elif pos_it and getattr(pos_it, 'gst_rate', None) is not None:
-            raw_gst = pos_it.gst_rate
+        raw_gst = getattr(item, 'gst_rate', None)
+        if raw_gst is None:
+            if prod and getattr(prod, 'gst_rate', None) is not None:
+                raw_gst = prod.gst_rate
+            elif parent and getattr(parent, 'gst_rate', None) is not None:
+                raw_gst = parent.gst_rate
+            elif pos_it and getattr(pos_it, 'gst_rate', None) is not None:
+                raw_gst = pos_it.gst_rate
 
         gst_rate = _dec(raw_gst, '0.00').quantize(Decimal('0.01'))
 
         hsn_code = (
-            (getattr(prod, 'hsn_code', None) or '').strip()
+            (getattr(item, 'hsn_code', None) or '').strip()
+            or (getattr(prod, 'hsn_code', None) or '').strip()
             or (getattr(parent, 'hsn_code', None) or '').strip()
             or (getattr(pos_it, 'hsn_code', None) or '').strip()
             or 'EXEMPT'

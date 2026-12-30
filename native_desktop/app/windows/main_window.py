@@ -8,6 +8,8 @@ ZERO web-admin sidebar! Feels like a real installed Desktop OS / Retail Suite:
   - Tile / Cascade / Maximize / Restore window management built in!
 """
 from datetime import datetime
+import socket
+import time
 from PySide6.QtCore import QPointF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QCursor, QKeySequence, QLinearGradient, QPainter, QPen, QRadialGradient
 from PySide6.QtWidgets import (
@@ -45,6 +47,8 @@ from ..modules.settings import SettingsModule
 from ..modules.staff import StaffModule
 from ..modules.suppliers import SuppliersModule
 from ..theme import build_qss
+from ..widgets.common import FreeDialog, make_btn
+from ..workers import run_async
 
 # (id, label, icon_name, tile_gradient_start, tile_gradient_end, shortcut, cls, start_maximized)
 DESKTOP_APPS = [
@@ -401,14 +405,123 @@ class _AppTitleBar(QFrame):
         super().mouseDoubleClickEvent(event)
 
 
+class _SystemHealthDialog(FreeDialog):
+    """Live diagnostic popup checking Laptop SQLite, Internet, Backend API, DB, Redis & Printer."""
+    def __init__(self, parent, probe_fn, last_report: dict | None = None):
+        super().__init__(parent)
+        self.setWindowTitle("System Health & Connection Status")
+        self.setMinimumWidth(460)
+        self._probe_fn = probe_fn
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 18, 20, 16)
+        lay.setSpacing(12)
+
+        hdr = QLabel("Live System Health")
+        hdr.setStyleSheet("font-size: 16px; font-weight: 800; color: #F1F5F9;")
+        lay.addWidget(hdr)
+
+        self.summary_lbl = QLabel("Checking all connections...")
+        self.summary_lbl.setWordWrap(True)
+        self.summary_lbl.setStyleSheet(
+            "background: #17253D; color: #CBD5E1; border: 1px solid #2A3F63; "
+            "border-radius: 8px; padding: 8px 12px; font-size: 12px; font-weight: 600;"
+        )
+        lay.addWidget(self.summary_lbl)
+
+        self.rows_card = QFrame()
+        self.rows_card.setObjectName("SurfaceCard")
+        self.rows_lay = QVBoxLayout(self.rows_card)
+        self.rows_lay.setContentsMargins(14, 12, 14, 12)
+        self.rows_lay.setSpacing(8)
+        lay.addWidget(self.rows_card)
+
+        self.ts_lbl = QLabel("")
+        self.ts_lbl.setStyleSheet("font-size: 11px; color: #94A3B8;")
+        lay.addWidget(self.ts_lbl)
+
+        btns = QHBoxLayout()
+        self.recheck_btn = make_btn("Check Now", "PrimaryBtn", self._recheck, icon_name="refresh")
+        btns.addWidget(self.recheck_btn)
+        btns.addStretch()
+        btns.addWidget(make_btn("Close", "", self.accept))
+        lay.addLayout(btns)
+
+        if last_report:
+            self._render(last_report)
+        else:
+            self._recheck()
+
+    def _recheck(self):
+        self.recheck_btn.setEnabled(False)
+        self.recheck_btn.setText("Checking...")
+        run_async(
+            self._probe_fn,
+            on_success=lambda rep: (self._render(rep), self.recheck_btn.setEnabled(True), self.recheck_btn.setText("Check Now")),
+            on_error=lambda _e: (self.recheck_btn.setEnabled(True), self.recheck_btn.setText("Check Now")),
+        )
+
+    def _render(self, rep: dict):
+        while self.rows_lay.count():
+            it = self.rows_lay.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+
+        overall = rep.get("overall", "warn")
+        if overall == "ok":
+            self.summary_lbl.setText("● All systems are healthy and ready for billing.")
+            self.summary_lbl.setStyleSheet(
+                "background: #0D2E20; color: #86EFAC; border: 1px solid #16A34A; "
+                "border-radius: 8px; padding: 8px 12px; font-size: 12px; font-weight: 700;"
+            )
+        elif overall == "warn":
+            self.summary_lbl.setText("● Minor warning detected — billing works normally.")
+            self.summary_lbl.setStyleSheet(
+                "background: #3B2606; color: #FDE68A; border: 1px solid #D97706; "
+                "border-radius: 8px; padding: 8px 12px; font-size: 12px; font-weight: 700;"
+            )
+        else:
+            self.summary_lbl.setText("● Backend offline — POS continues safely using local SQLite backup.")
+            self.summary_lbl.setStyleSheet(
+                "background: #450A0A; color: #FCA5A5; border: 1px solid #DC2626; "
+                "border-radius: 8px; padding: 8px 12px; font-size: 12px; font-weight: 700;"
+            )
+
+        dot_colors = {"ok": "#4ADE80", "warn": "#FBBF24", "err": "#F87171"}
+        for name, state, detail in rep.get("checks", []):
+            row = QHBoxLayout()
+            col = dot_colors.get(state, "#94A3B8")
+            nl = QLabel(f"●  {name}")
+            nl.setStyleSheet(f"font-size: 12.5px; font-weight: 700; color: {col}; background: transparent;")
+            dl = QLabel(str(detail))
+            dl.setStyleSheet("font-size: 12px; color: #E2E8F0; background: transparent;")
+            dl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            row.addWidget(nl)
+            row.addStretch()
+            row.addWidget(dl)
+            w = QWidget()
+            w.setLayout(row)
+            self.rows_lay.addWidget(w)
+
+        self.ts_lbl.setText(f"Last checked: {rep.get('checked_at', '—')}  ·  Auto-checks every 20s")
+
+
 class MainWindow(QMainWindow):
     logout_requested = Signal()
 
     def __init__(self):
         super().__init__()
         self.setWindowTitle(f"{APP_NAME}")
-        self.resize(1420, 860)
-        self.setMinimumSize(1080, 680)
+        scr = QApplication.primaryScreen()
+        if scr is not None:
+            ag = scr.availableGeometry()
+            init_w = min(max(int(ag.width() * 0.90), 1024), 1520)
+            init_h = min(max(int(ag.height() * 0.88), 640), 920)
+            self.resize(init_w, init_h)
+            self.move(ag.x() + (ag.width() - init_w) // 2, ag.y() + (ag.height() - init_h) // 2)
+        else:
+            self.resize(1360, 820)
+        self.setMinimumSize(1024, 640)
 
         self._theme_name = "dark"
         self._open_windows: dict[str, QMdiSubWindow] = {}
@@ -493,6 +606,18 @@ class MainWindow(QMainWindow):
         tb.addStretch()
 
         # Right System Tray
+        self._last_health: dict | None = None
+        self.health_btn = QPushButton("● Checking...")
+        self.health_btn.setToolTip("Live system status (Backend, Internet, Local DB, Redis, Printer) — click for details")
+        self.health_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.health_btn.setFixedHeight(30)
+        self.health_btn.setStyleSheet(
+            "QPushButton { background: #17253D; color: #CBD5E1; border: 1px solid #2A3F63; "
+            "border-radius: 7px; padding: 0 10px; font-size: 11px; font-weight: 700; }"
+        )
+        self.health_btn.clicked.connect(self._open_health_dialog)
+        tb.addWidget(self.health_btn)
+
         self.printer_btn = QPushButton(" Printer")
         self.printer_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.printer_btn.setFixedHeight(30)
@@ -525,6 +650,11 @@ class MainWindow(QMainWindow):
         self._hw_timer = QTimer(self)
         self._hw_timer.timeout.connect(self._update_printer_tray)
         self._hw_timer.start(25000)
+
+        self._health_timer = QTimer(self)
+        self._health_timer.timeout.connect(self._check_system_health)
+        self._health_timer.start(20000)
+        QTimer.singleShot(800, self._check_system_health)
 
     def eventFilter(self, obj, event):
         if obj is self.mdi_area.viewport() and event.type() == event.Type.Resize:
@@ -634,20 +764,121 @@ class MainWindow(QMainWindow):
             self.printer_btn.setStyleSheet("QPushButton { background: rgba(245,158,11,0.15); color: #FDE68A; border: 1px solid rgba(245,158,11,0.32); border-radius: 7px; padding: 0 10px; font-size: 11px; font-weight: 600; }")
             self.desktop_canvas.live_pill.setText(f"● Offline Queue: {pend}")
 
+    def _probe_system_health(self) -> dict:
+        checks: list[tuple[str, str, str]] = []
+        # 1. Backend /api/health/
+        backend_ok = False
+        db_ok = False
+        cache_ok = False
+        latency_ms = 0
+        try:
+            t0 = time.perf_counter()
+            res = api.get("/health/", timeout=4.0)
+            latency_ms = int((time.perf_counter() - t0) * 1000)
+            if isinstance(res, dict) and str(res.get("status", "")).lower() in ("healthy", "ok"):
+                backend_ok = True
+                comps = res.get("components") or {}
+                db_ok = str(comps.get("database", "connected")).lower() == "connected"
+                cache_ok = str(comps.get("cache", "connected")).lower() == "connected"
+                checks.append(("Backend Server", "ok", f"Online · {latency_ms} ms"))
+                checks.append(("Database", "ok" if db_ok else "err", comps.get("database", "connected")))
+                checks.append(("Redis Cache", "ok" if cache_ok else "warn", comps.get("cache", "connected")))
+            else:
+                checks.append(("Backend Server", "warn", "Unexpected response"))
+        except Exception:
+            checks.append(("Backend Server", "err", "Unreachable (Offline Mode)"))
+
+        # 2. Internet connectivity (non-blocking quick socket probe)
+        net_ok = False
+        try:
+            with socket.create_connection(("1.1.1.1", 443), timeout=1.5):
+                net_ok = True
+        except OSError:
+            net_ok = False
+        checks.append(("Internet", "ok" if net_ok else "warn", "Connected" if net_ok else "No Internet (LAN/Local only)"))
+
+        # 3. Local SQLite Offline DB
+        pend = 0
+        try:
+            off = get_offline_stats()
+            pend = int(off.get("pending_bills") or 0)
+            if pend > 0:
+                checks.append(("Local PC Storage", "warn", f"SQLite OK · {pend} bill(s) waiting sync"))
+            else:
+                checks.append(("Local PC Storage", "ok", "SQLite OK · All synced"))
+        except Exception:
+            checks.append(("Local PC Storage", "err", "SQLite error"))
+
+        # 4. Bill Printer
+        try:
+            printers, default_p = list_printers()
+            pname = load_config().get("printer_name") or default_p or ""
+            if printers and (not pname or pname in printers or pname.startswith("tcp://")):
+                shown = (pname or printers[0])[:18]
+                checks.append(("Bill Printer", "ok", f"Connected ({shown})"))
+            elif pname.startswith("tcp://"):
+                checks.append(("Bill Printer", "ok", f"LAN ({pname})"))
+            else:
+                checks.append(("Bill Printer", "warn", "Not connected"))
+        except Exception:
+            checks.append(("Bill Printer", "warn", "Check failed"))
+
+        if not backend_ok or (backend_ok and not db_ok):
+            overall = "err"
+        elif any(st != "ok" for _, st, _ in checks):
+            overall = "warn"
+        else:
+            overall = "ok"
+
+        return {"overall": overall, "checks": checks, "checked_at": datetime.now().strftime("%H:%M:%S")}
+
+    def _apply_health_badge(self, rep: dict):
+        self._last_health = rep
+        ov = rep.get("overall", "warn")
+        if ov == "ok":
+            self.health_btn.setText("● All OK")
+            self.health_btn.setStyleSheet(
+                "QPushButton { background: #0D3324; color: #86EFAC; border: 1px solid #16A34A; "
+                "border-radius: 7px; padding: 0 10px; font-size: 11px; font-weight: 700; }"
+                "QPushButton:hover { background: #14532D; color: #FFFFFF; }"
+            )
+        elif ov == "warn":
+            self.health_btn.setText("● Check")
+            self.health_btn.setStyleSheet(
+                "QPushButton { background: #3B2606; color: #FDE68A; border: 1px solid #D97706; "
+                "border-radius: 7px; padding: 0 10px; font-size: 11px; font-weight: 700; }"
+                "QPushButton:hover { background: #4E3308; color: #FFFFFF; }"
+            )
+        else:
+            self.health_btn.setText("● Offline")
+            self.health_btn.setStyleSheet(
+                "QPushButton { background: #450A0A; color: #FCA5A5; border: 1px solid #DC2626; "
+                "border-radius: 7px; padding: 0 10px; font-size: 11px; font-weight: 700; }"
+                "QPushButton:hover { background: #7F1D1D; color: #FFFFFF; }"
+            )
+
+    def _check_system_health(self):
+        run_async(self._probe_system_health, on_success=self._apply_health_badge, on_error=lambda _e: None)
+
+    def _open_health_dialog(self):
+        dlg = _SystemHealthDialog(self, self._probe_system_health, last_report=self._last_health)
+        dlg.exec()
+        self._check_system_health()
+
     def _check_subscription_banner(self):
         sub = (load_config().get("user") or {}).get("subscription") or {}
         if not sub:
             self.sub_banner.hide()
             return
         if sub.get("is_locked"):
-            self.sub_banner.setStyleSheet("background: #FEE2E2; border-bottom: 1px solid #FCA5A5;")
-            self.sub_banner_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #991B1B;")
+            self.sub_banner.setStyleSheet("background: #450A0A; border-bottom: 1px solid #991B1B;")
+            self.sub_banner_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #FCA5A5;")
             self.sub_banner_lbl.setText("Workspace paused — renew your plan to continue billing.")
             self.sub_banner.show()
         elif sub.get("is_expiring_soon"):
             days = max(0, int(sub.get("days_left") or 0))
-            self.sub_banner.setStyleSheet("background: #FEF3C7; border-bottom: 1px solid #FCD34D;")
-            self.sub_banner_lbl.setStyleSheet("font-size: 12px; font-weight: 600; color: #92400E;")
+            self.sub_banner.setStyleSheet("background: #3B2606; border-bottom: 1px solid #92400E;")
+            self.sub_banner_lbl.setStyleSheet("font-size: 12px; font-weight: 600; color: #FDE68A;")
             self.sub_banner_lbl.setText(f"Trial/plan ends in {days} day(s) — zero auto-charge.")
             self.sub_banner.show()
         else:
@@ -711,10 +942,12 @@ class MainWindow(QMainWindow):
         sw_lay.addWidget(inner_widget, 1)
         sub.setWidget(shell_w)
 
-        # Smart cascading size inside desktop area
+        # Smart responsive sizing clamped cleanly inside desktop viewport
         area = self.mdi_area.viewport().rect()
-        w_sz = min(max(area.width() - 90, 900), 1240)
-        h_sz = min(max(area.height() - 60, 560), 740)
+        avail_w = max(area.width() - 32, 600)
+        avail_h = max(area.height() - 28, 440)
+        w_sz = min(avail_w, max(900, int(area.width() * 0.92)), 1380)
+        h_sz = min(avail_h, max(540, int(area.height() * 0.90)), 840)
         sub.resize(w_sz, h_sz)
         offset = (self._sub_win_seq % 5) * 28
         self._sub_win_seq += 1
@@ -755,8 +988,9 @@ class MainWindow(QMainWindow):
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
         btn.setFixedHeight(28)
         btn.setStyleSheet(
-            "QPushButton { background: transparent; color: inherit; border: none; "
+            "QPushButton { background: transparent; color: #F1F5F9; border: none; "
             "padding: 0 4px 0 4px; font-size: 11.5px; font-weight: 600; }"
+            "QPushButton:hover { color: #FFFFFF; }"
         )
         btn.clicked.connect(lambda: self._toggle_taskbar_window(sub))
 
@@ -765,9 +999,9 @@ class MainWindow(QMainWindow):
         close_b.setCursor(Qt.CursorShape.PointingHandCursor)
         close_b.setFixedSize(20, 20)
         close_b.setStyleSheet(
-            "QPushButton { background: transparent; color: rgba(226,232,240,0.75); "
+            "QPushButton { background: transparent; color: #CBD5E1; "
             "border: none; border-radius: 5px; font-size: 13px; font-weight: 700; padding: 0; }"
-            "QPushButton:hover { background: rgba(239,68,68,0.42); color: #FFFFFF; }"
+            "QPushButton:hover { background: rgba(239,68,68,0.55); color: #FFFFFF; }"
         )
         close_b.clicked.connect(lambda: self._close_taskbar_window(app_id, sub))
 
@@ -817,18 +1051,42 @@ class MainWindow(QMainWindow):
 
     def _style_task_pills(self, active_id: str | None):
         for aid, pill in self._task_btns.items():
+            btns = pill.findChildren(QPushButton)
+            main_b = btns[0] if btns else None
+            close_b = btns[1] if len(btns) > 1 else None
             if aid == active_id:
                 pill.setStyleSheet(
-                    "QFrame { background: rgba(22,163,74,0.28); color: #FFFFFF; "
-                    "border: 1px solid rgba(74,222,128,0.55); border-bottom: 2px solid #4ADE80; "
-                    "border-radius: 8px; }"
+                    "QFrame { background: #0D3324; border: 1px solid #4ADE80; "
+                    "border-bottom: 2px solid #4ADE80; border-radius: 8px; }"
                 )
+                if main_b:
+                    main_b.setStyleSheet(
+                        "QPushButton { background: transparent; color: #FFFFFF; border: none; "
+                        "padding: 0 4px 0 4px; font-size: 11.5px; font-weight: 700; }"
+                    )
+                if close_b:
+                    close_b.setStyleSheet(
+                        "QPushButton { background: transparent; color: #A7F3D0; border: none; "
+                        "border-radius: 5px; font-size: 13px; font-weight: 700; padding: 0; }"
+                        "QPushButton:hover { background: rgba(239,68,68,0.65); color: #FFFFFF; }"
+                    )
             else:
                 pill.setStyleSheet(
-                    "QFrame { background: rgba(255,255,255,0.08); color: #CBD5E1; "
-                    "border: 1px solid rgba(255,255,255,0.14); border-radius: 8px; }"
-                    "QFrame:hover { background: rgba(255,255,255,0.15); color: #FFFFFF; }"
+                    "QFrame { background: #1A263A; border: 1px solid #2F4160; border-radius: 8px; }"
+                    "QFrame:hover { background: #23334F; border-color: #46608A; }"
                 )
+                if main_b:
+                    main_b.setStyleSheet(
+                        "QPushButton { background: transparent; color: #E2E8F0; border: none; "
+                        "padding: 0 4px 0 4px; font-size: 11.5px; font-weight: 600; }"
+                        "QPushButton:hover { color: #FFFFFF; }"
+                    )
+                if close_b:
+                    close_b.setStyleSheet(
+                        "QPushButton { background: transparent; color: #94A3B8; border: none; "
+                        "border-radius: 5px; font-size: 13px; font-weight: 700; padding: 0; }"
+                        "QPushButton:hover { background: rgba(239,68,68,0.65); color: #FFFFFF; }"
+                    )
 
     def _cleanup_window(self, app_id: str):
         self._open_windows.pop(app_id, None)

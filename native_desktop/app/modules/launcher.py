@@ -146,7 +146,7 @@ class AppLauncherModule(QWidget):
         # Module Grid Sections
         for group_title, items in LAUNCHER_GROUPS:
             gt = QLabel(group_title)
-            gt.setStyleSheet("font-size: 12.5px; font-weight: 700; color: #475467;")
+            gt.setStyleSheet("font-size: 12.5px; font-weight: 700; color: #94A3B8;")
             lay.addWidget(gt)
             grid = QGridLayout()
             grid.setSpacing(14)
@@ -183,7 +183,7 @@ class AppLauncherModule(QWidget):
         cached = int(off.get("cached_items") or 0)
         if printers:
             self.kpi_hw.setText(f"{len(printers)} Ready")
-            self.kpi_hw.setStyleSheet("color: #059669; font-size: 20px; font-weight: 700;")
+            self.kpi_hw.setStyleSheet("color: #4ADE80; font-size: 20px; font-weight: 700;")
             self.kpi_hw_sub.setText(f"{default_p or printers[0]} · {pend} pending sync")
         else:
             self.kpi_hw.setText("Offline Ready")

@@ -257,12 +257,23 @@ QFrame#ModuleTilePrimary:hover {{
     border: 1px solid {t["primary"]};
 }}
 
-/* Inputs */
-QLineEdit, QTextEdit, QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox, QDateEdit {{
+/* Inputs (guaranteed min-height prevents squishing into dots on short screens) */
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QDateEdit {{
+    background-color: {t["input_bg"]};
+    border: 1px solid {t["border_strong"]};
+    border-radius: 8px;
+    padding: 5px 10px;
+    min-height: 22px;
+    color: {t["text"]};
+    selection-background-color: {t["primary"]};
+    selection-color: #FFFFFF;
+}}
+QTextEdit, QPlainTextEdit {{
     background-color: {t["input_bg"]};
     border: 1px solid {t["border_strong"]};
     border-radius: 8px;
     padding: 7px 10px;
+    min-height: 54px;
     color: {t["text"]};
     selection-background-color: {t["primary"]};
     selection-color: #FFFFFF;
