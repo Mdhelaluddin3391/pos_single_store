@@ -801,7 +801,7 @@ class PosBillingModule(QWidget):
         self.empty_sub = QLabel(
             "Scan a product barcode with your USB scanner or ExiDash Store App,\n"
             "or type an item name in the search bar above.\n"
-            "Items appear here in one clean, full-width supermarket bill."
+            "Scan items to add them directly to the bill."
         )
         self.empty_sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty_sub.setWordWrap(True)
@@ -918,10 +918,11 @@ class PosBillingModule(QWidget):
         ro_row.addWidget(self.ro_badge_lbl)
         r_lay.addLayout(ro_row)
 
-        # 1-tap Payment Method Pills (2x3 crisp touch grid incl. Cheque & Split)
-        pm_grid = QGridLayout()
-        pm_grid.setHorizontalSpacing(5)
-        pm_grid.setVerticalSpacing(5)
+        # 1-tap Payment Method Pills (auto-packing grid — zero blank gaps when modes are toggled)
+        self._pm_grid = QGridLayout()
+        self._pm_grid.setHorizontalSpacing(5)
+        self._pm_grid.setVerticalSpacing(5)
+        self._pm_order = ("CASH", "UPI", "CARD", "CHEQUE", "PAY_LATER", "MIXED")
         for idx, (m, lbl) in enumerate((
             ("CASH", "Cash"),
             ("UPI", "UPI"),
@@ -935,8 +936,8 @@ class PosBillingModule(QWidget):
             b.setAutoDefault(False)
             b.clicked.connect(lambda checked=False, method=m: self._set_pay_method(method))
             self._pay_btns[m] = b
-            pm_grid.addWidget(b, idx // 3, idx % 3)
-        r_lay.addLayout(pm_grid)
+            self._pm_grid.addWidget(b, idx // 3, idx % 3)
+        r_lay.addLayout(self._pm_grid)
 
         # Cash tender + quick pills (live Return / Short indicator)
         self.cash_frame = QFrame()
@@ -1139,6 +1140,28 @@ class PosBillingModule(QWidget):
             self._pay_btns["PAY_LATER"].setVisible(pl_on)
         if "CHEQUE" in self._pay_btns:
             self._pay_btns["CHEQUE"].setVisible(cq_on)
+        # Re-pack visible payment buttons cleanly with zero empty slots (e.g. 5 buttons -> 3 + 2 balanced)
+        if hasattr(self, "_pm_grid") and hasattr(self, "_pm_order"):
+            for m in self._pm_order:
+                if m in self._pay_btns:
+                    self._pm_grid.removeWidget(self._pay_btns[m])
+            vis_btns = [self._pay_btns[m] for m in self._pm_order if m in self._pay_btns and self._pay_btns[m].isVisibleTo(self) or (m in self._pay_btns and not self._pay_btns[m].isHidden())]
+            for i in range(6):
+                self._pm_grid.setColumnStretch(i, 1)
+            if len(vis_btns) == 6:
+                for idx, btn in enumerate(vis_btns):
+                    self._pm_grid.addWidget(btn, idx // 3, (idx % 3) * 2, 1, 2)
+            elif len(vis_btns) == 5:
+                for idx in range(3):
+                    self._pm_grid.addWidget(vis_btns[idx], 0, idx * 2, 1, 2)
+                self._pm_grid.addWidget(vis_btns[3], 1, 0, 1, 3)
+                self._pm_grid.addWidget(vis_btns[4], 1, 3, 1, 3)
+            elif len(vis_btns) == 4:
+                for idx, btn in enumerate(vis_btns):
+                    self._pm_grid.addWidget(btn, idx // 2, (idx % 2) * 3, 1, 3)
+            else:
+                for idx, btn in enumerate(vis_btns):
+                    self._pm_grid.addWidget(btn, 0, idx * 2, 1, 2)
         if hasattr(self, "sp_paylater"):
             self.sp_paylater.setVisible(pl_on)
             if not pl_on and self.sp_paylater.value() > 0:
