@@ -117,13 +117,14 @@ def _already_posted(tenant, store, ref_type: str, ref_id: str) -> bool:
 @transaction.atomic
 def sync_operations_to_ledger(tenant, store=None, user=None) -> dict:
     """Idempotently post POS Orders, Store Expenses, Cash↔Bank Transfers & Payroll into Double-Entry Books."""
-    from orders.models import Order, OrderPayment
+    from orders.models import Order, OrderPayment, PayLaterLedger
+    from orders.gst_utils import compute_order_gst_breakdown
     from core.models import StoreExpense, CashBankTransfer, StaffPayrollEntry
 
     coa = ensure_default_coa(tenant, store)
-    created = {'orders': 0, 'expenses': 0, 'transfers': 0, 'payroll': 0}
+    created = {'orders': 0, 'expenses': 0, 'transfers': 0, 'payroll': 0, 'recoveries': 0}
 
-    # 1. POS Orders -> Dr Cash/Bank/Receivable, Cr Sales Revenue + CGST + SGST (+ COGS)
+    # 1. POS Orders -> Dr Cash/Bank/Receivable, Cr Sales Revenue + CGST + SGST
     orders_qs = Order.objects.filter(status__in=['COMPLETED', 'DELIVERED', 'PAID'])
     if store is not None:
         orders_qs = orders_qs.filter(store=store)
@@ -133,9 +134,13 @@ def sync_operations_to_ledger(tenant, store=None, user=None) -> dict:
         total = _q2(o.total_amount)
         if total <= 0:
             continue
-        gst_tot = _q2(getattr(o, 'total_gst', 0) or getattr(o, 'tax_amount', 0) or 0)
-        cgst = _q2(gst_tot / Decimal('2'))
-        sgst = gst_tot - cgst
+        gst_bd = compute_order_gst_breakdown(o)
+        cgst = _q2(gst_bd.get('total_cgst') or 0)
+        sgst = _q2(gst_bd.get('total_sgst') or 0)
+        gst_tot = cgst + sgst
+        if gst_tot > total:
+            gst_tot = Decimal('0.00')
+            cgst = sgst = Decimal('0.00')
         sales_net = total - gst_tot
 
         lines = []
@@ -175,16 +180,22 @@ def sync_operations_to_ledger(tenant, store=None, user=None) -> dict:
         )
         created['orders'] += 1
 
-    # 2. Store Expenses -> Dr Expense, Cr Cash
+    # 2. Store Expenses -> Dr Expense, Cr Cash (CASH_DRAWER/PETTY_CASH) or Bank/UPI (all others)
     exp_qs = StoreExpense.objects.all()
     if store is not None:
         exp_qs = exp_qs.filter(store=store)
     for e in exp_qs.order_by('id')[:500]:
         if _already_posted(tenant, store, 'EXPENSE', str(e.id)):
             continue
-        amt = _q2(e.amount)
+        pay_status = str(getattr(e, 'payment_status', 'PAID') or 'PAID').upper()
+        if pay_status == 'PENDING':
+            continue
+        raw_amt = getattr(e, 'paid_amount', None) if pay_status == 'PARTIAL' else e.amount
+        amt = _q2(raw_amt if raw_amt is not None else e.amount)
         if amt <= 0:
             continue
+        pmode = str(getattr(e, 'payment_mode', 'CASH_DRAWER') or 'CASH_DRAWER').upper()
+        cr_acc = coa['1000'] if pmode in ('CASH_DRAWER', 'PETTY_CASH') else coa['1010']
         post_journal(
             tenant=tenant,
             store=store,
@@ -194,7 +205,7 @@ def sync_operations_to_ledger(tenant, store=None, user=None) -> dict:
             description=f"Expense: {e.title}",
             lines=[
                 {'account': coa['5100'], 'debit': amt, 'credit': 0, 'narration': e.title},
-                {'account': coa['1000'], 'debit': 0, 'credit': amt, 'narration': 'Paid from cash/store'},
+                {'account': cr_acc, 'debit': 0, 'credit': amt, 'narration': pmode},
             ],
             created_by=user,
         )
@@ -263,6 +274,32 @@ def sync_operations_to_ledger(tenant, store=None, user=None) -> dict:
             created_by=user,
         )
         created['payroll'] += 1
+
+    # 5. Customer Pay Later Recoveries (CREDIT entries) -> Dr Cash/Bank, Cr Accounts Receivable (1100)
+    rec_qs = PayLaterLedger.objects.filter(type='CREDIT', customer__tenant=tenant)
+    for r in rec_qs.order_by('id')[:500]:
+        if _already_posted(tenant, store, 'PAY_LATER_RECOVERY', str(r.id)):
+            continue
+        amt = _q2(r.amount)
+        if amt <= 0:
+            continue
+        desc_u = str(r.description or '').upper()
+        is_digital = any(k in desc_u for k in ('UPI', 'BANK', 'CARD', 'NEFT', 'IMPS', 'CHEQUE', 'ONLINE', 'RAZORPAY'))
+        dr_acc = coa['1010'] if is_digital else coa['1000']
+        post_journal(
+            tenant=tenant,
+            store=store,
+            entry_date=r.created_at.date() if r.created_at else timezone.localdate(),
+            reference_type='PAY_LATER_RECOVERY',
+            reference_id=str(r.id),
+            description=f"Credit Recovery: {r.description or 'Customer Payment'}",
+            lines=[
+                {'account': dr_acc, 'debit': amt, 'credit': 0, 'narration': 'UPI/Bank' if is_digital else 'Cash'},
+                {'account': coa['1100'], 'debit': 0, 'credit': amt, 'narration': 'Pay Later Settled'},
+            ],
+            created_by=user,
+        )
+        created['recoveries'] += 1
 
     return created
 

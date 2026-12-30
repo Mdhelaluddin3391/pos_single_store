@@ -1463,6 +1463,11 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.Li
                 customer_check = _find_pos_customer(customer_phone, clean_phone, customer_name, lock=False)
 
             if pay_later_amount > 0:
+                if len(clean_phone) < 10:
+                    transaction.set_rollback(True)
+                    return Response({
+                        'error': 'Valid 10-digit customer mobile number is required for Pay Later billing (including Split payments with Pay Later).'
+                    }, status=status.HTTP_400_BAD_REQUEST)
                 if customer_check and customer_check.credit_limit is not None:
                     curr_due = customer_check.total_due if customer_check.total_due is not None else Decimal('0.00')
                     new_due = curr_due + Decimal(str(pay_later_amount))
