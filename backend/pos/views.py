@@ -91,6 +91,30 @@ class PosItemViewSet(viewsets.ModelViewSet):
             qs = qs.filter(is_loose_item=False)
         return qs.order_by('name', 'id')
 
+    def list(self, request, *args, **kwargs):
+        queryset = self.filter_queryset(self.get_queryset())
+        page = self.paginate_queryset(queryset)
+        items = list(page) if page is not None else list(queryset)
+        extra_gtins_map = {}
+        if items:
+            try:
+                from accounting.models import ProductBarcode
+                item_ids = [it.id for it in items]
+                for pid, code in (
+                    ProductBarcode.objects.filter(pos_item_id__in=item_ids, is_active=True)
+                    .order_by('-is_primary', 'id')
+                    .values_list('pos_item_id', 'barcode')
+                ):
+                    extra_gtins_map.setdefault(pid, []).append(code)
+            except Exception:
+                pass
+        ctx = self.get_serializer_context()
+        ctx['extra_gtins_map'] = extra_gtins_map
+        serializer = self.get_serializer(items, many=True, context=ctx)
+        if page is not None:
+            return self.get_paginated_response(serializer.data)
+        return Response(serializer.data)
+
     def perform_create(self, serializer):
         sid, err = resolve_authorized_store_id(self.request)
         if err:

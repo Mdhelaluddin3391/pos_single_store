@@ -32,6 +32,9 @@ class PosItemSerializer(serializers.ModelSerializer):
     extra_gtins = serializers.SerializerMethodField()
 
     def get_extra_gtins(self, obj):
+        gtins_map = self.context.get('extra_gtins_map')
+        if isinstance(gtins_map, dict):
+            return gtins_map.get(obj.id, [])
         try:
             from accounting.models import ProductBarcode
             return list(

@@ -211,50 +211,6 @@ class _DesktopCanvas(QWidget):
         grid_wrap.addStretch(1)
         outer.addLayout(grid_wrap)
 
-        # Compact 1-Click Quick Shortcuts Bar (Zero-hunting everyday actions)
-        qa_wrap = QHBoxLayout()
-        qa_wrap.addStretch(1)
-        self.qa_bar = QFrame()
-        self.qa_bar.setStyleSheet(
-            "QFrame { background: rgba(15, 23, 42, 0.56); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 12px; }"
-        )
-        qa_lay = QHBoxLayout(self.qa_bar)
-        qa_lay.setContentsMargins(10, 7, 10, 7)
-        qa_lay.setSpacing(6)
-        qa_lbl = QLabel("Quick:")
-        qa_lbl.setStyleSheet("color: #64748B; font-size: 11px; font-weight: 700; border: none; padding: 0 4px;")
-        qa_lay.addWidget(qa_lbl)
-
-        allowed_ids = {a[0] for a in visible_apps}
-        for label, target in (
-            ("New Bill", "pos"),
-            ("Mobile Scanner", "_pair"),
-            ("Receive GRN", "inventory"),
-            ("Add Product", "products"),
-            ("Cash Shift", "finance"),
-        ):
-            if target != "_pair" and target not in allowed_ids:
-                continue
-            b = QPushButton(label)
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            b.setStyleSheet(
-                "QPushButton { background: rgba(30, 41, 59, 0.72); color: #CBD5E1; border: 1px solid rgba(148,163,184,0.16); "
-                "border-radius: 8px; padding: 5px 12px; font-size: 11.5px; font-weight: 600; }"
-                "QPushButton:hover { background: rgba(34, 197, 94, 0.18); color: #86EFAC; border-color: rgba(74,222,128,0.45); }"
-            )
-            if target == "_pair":
-                def _open_pair():
-                    from ..widgets.mobile_pairing_dialog import MobilePairingDialog
-                    MobilePairingDialog(self.window()).exec()
-                b.clicked.connect(_open_pair)
-            else:
-                b.clicked.connect(lambda _=False, aid=target: self.app_clicked.emit(aid))
-            qa_lay.addWidget(b)
-        qa_wrap.addWidget(self.qa_bar)
-        qa_wrap.addStretch(1)
-        outer.addSpacing(10)
-        outer.addLayout(qa_wrap)
-
         outer.addStretch(1)
 
         # Quiet bottom hint
@@ -926,22 +882,6 @@ class MainWindow(QMainWindow):
 
     def _check_system_health(self):
         run_async(self._probe_system_health, on_success=self._apply_health_badge, on_error=lambda _e: None)
-        cfg = load_config()
-        sid = cfg.get("active_store_id")
-        if sid and cfg.get("access_token"):
-            import socket
-            run_async(
-                api.post,
-                on_success=lambda _r: None,
-                on_error=lambda _e: None,
-                path="/orders/terminals/heartbeat/",
-                json_body={
-                    "store_id": sid,
-                    "terminal_id": cfg.get("terminal_id") or "",
-                    "counter_name": cfg.get("terminal_name") or "Counter 1",
-                    "device_fingerprint": socket.gethostname(),
-                },
-            )
 
     def _open_health_dialog(self):
         dlg = _SystemHealthDialog(self, self._probe_system_health, last_report=self._last_health)

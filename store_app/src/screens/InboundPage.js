@@ -583,7 +583,7 @@ export default function InboundPage({ navigation, route }) {
     if (!isCostSkipped && (!totalPrice || parseFloat(totalPrice) <= 0)) {
       Alert.alert(
         "Purchase Price Required",
-        "Purchase price daalein, ya agar abhi bill rate available nahi hai to 'Challan / Price Pending' switch ON karein."
+        "Enter the total purchase price, or enable 'Skip Cost (Challan Only)' if the invoice rate is pending."
       );
       return;
     }
@@ -1515,14 +1515,14 @@ export default function InboundPage({ navigation, route }) {
                 ) : null}
               </View>
               <Text style={{ color: '#94A3B8', fontSize: 11, marginBottom: 8, lineHeight: 15 }}>
-                Delivery ke waqt agar koi packet toota ya damaged nikla, to quantity yahan daalein. Damaged stock alag quarantine mein move ho jayega aur shelf par put-away nahi hoga.
+                Enter any units received damaged or broken. Damaged stock is quarantined automatically and excluded from saleable inventory.
               </Text>
               <TextInput
                 style={{ backgroundColor: '#2A2A2A', color: '#F87171', padding: 10, borderRadius: 8, fontSize: 15, fontWeight: 'bold' }}
                 keyboardType="numeric"
                 value={damagedQuantity}
                 onChangeText={setDamagedQuantity}
-                placeholder="0 (agar koi packet damaged nahi hai)"
+                placeholder="0"
                 placeholderTextColor="#666"
               />
               {totalQuantity && parseFloat(totalQuantity) > 0 ? (
@@ -1540,7 +1540,7 @@ export default function InboundPage({ navigation, route }) {
               {parseFloat(damagedQuantity) > 0 ? (
                 <View style={{ marginTop: 8, padding: 8, backgroundColor: 'rgba(239, 68, 68, 0.12)', borderRadius: 6, borderWidth: 1, borderColor: '#7F1D1D' }}>
                   <Text style={{ color: '#FCA5A5', fontSize: 11, lineHeight: 16 }}>
-                    <Text style={{ fontWeight: 'bold' }}>Action Required:</Text> {damagedQuantity} damaged packet ko direct Store ke <Text style={{ fontWeight: 'bold', color: '#FFF' }}>Damaged Bin (BRS-DMG-BIN)</Text> me drop karein. Ye Put-Away queue me show nahi hoga aur na sale me aayega.
+                    <Text style={{ fontWeight: 'bold' }}>Quarantine:</Text> Move {damagedQuantity} damaged unit(s) to the Damaged Quarantine area. These units will not be added to live stock.
                   </Text>
                 </View>
               ) : null}
@@ -1582,7 +1582,7 @@ export default function InboundPage({ navigation, route }) {
                 {costPending ? (
                   <View style={{ backgroundColor: '#1E293B', padding: 10, borderRadius: 8, borderWidth: 1, borderColor: '#334155' }}>
                     <Text style={{ color: '#93C5FD', fontSize: 11 }}>
-                      Stock receive ho jayega bina rate ke; Admin/Manager baad me Vendor Invoice se purchase price update kar sakte hain.
+                      Stock will be received with cost pending. Admin or Manager can update the purchase rate from the vendor invoice later.
                     </Text>
                   </View>
                 ) : (
