@@ -97,6 +97,7 @@ def _norm_item(raw: dict) -> dict:
         "barcode": str(raw.get("barcode") or raw.get("gtin") or raw.get("sku") or ""),
         "sku": str(raw.get("sku") or raw.get("barcode") or ""),
         "extra_gtins": [str(g).strip() for g in (raw.get("extra_gtins") or []) if str(g).strip()],
+        "search_keywords": str(raw.get("search_keywords") or ""),
         "unit": str(raw.get("unit") or "pcs"),
         "price": price,
         "mrp": mrp,
@@ -1514,11 +1515,32 @@ class PosBillingModule(QWidget):
             self.suggest_list.hide()
             return
         def _matches_q(it: dict) -> bool:
-            if q in it["name"].lower() or q in it["barcode"].lower() or q in str(it.get("sku") or "").lower():
+            if (
+                q in it["name"].lower()
+                or q in it["barcode"].lower()
+                or q in str(it.get("sku") or "").lower()
+                or q in str(it.get("search_keywords") or "").lower()
+            ):
                 return True
             return any(q in str(g).lower() for g in (it.get("extra_gtins") or []))
 
         hits = [it for it in self.catalog if _matches_q(it)][:8]
+        # Typo-tolerant fuzzy fallback (e.g. "chwal" -> "Basmati Rice" with keyword "chawal")
+        if len(hits) < 4 and len(q) >= 3 and not q.isdigit():
+            from difflib import SequenceMatcher
+            seen_ids = {str(x["id"]) for x in hits}
+            scored = []
+            for it in self.catalog:
+                if str(it["id"]) in seen_ids:
+                    continue
+                hay = f"{it['name']} {it.get('search_keywords') or ''}".lower()
+                tokens = [tok.strip(",.;:/()") for tok in hay.split() if len(tok) >= 2]
+                best = max((SequenceMatcher(None, q, tok).ratio() for tok in tokens), default=0.0)
+                if best >= 0.72:
+                    scored.append((best, it))
+            scored.sort(key=lambda pair: pair[0], reverse=True)
+            for _sc, it in scored[: (8 - len(hits))]:
+                hits.append(it)
         loose_on = bool(load_config().get("loose_items_enabled", False))
         self.suggest_list.clear()
         total_rows = 0
@@ -1574,7 +1596,7 @@ class PosBillingModule(QWidget):
         self._record_scan_source(src)
         self.suggest_list.hide()
 
-        # 1. D-Mart GS1 Variable-Weight EAN-13 Auto-Decode (e.g. 20 00125 00750 8 -> 0.750 kg!)
+        # 1. GS1 Variable-Weight EAN-13 Auto-Decode (e.g. 20 00125 00750 8 -> 0.750 kg)
         cfg = load_config()
         if bool(cfg.get("loose_items_enabled", False)):
             pref = str(cfg.get("weight_barcode_prefix") or "20")

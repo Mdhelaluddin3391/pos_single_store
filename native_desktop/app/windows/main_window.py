@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
 from .. import APP_NAME, __version__
 from ..api_client import api
 from ..config import clear_session, load_config, save_config
-from ..hardware import get_offline_stats, list_printers
+from ..hardware import get_offline_stats, get_printer_connection_status, list_printers
 from ..icons import svg_icon, svg_pixmap
 from ..modules.barcodes import BarcodesModule
 from ..modules.customers import CustomersModule
@@ -96,7 +96,7 @@ class _DesktopIcon(QFrame):
         super().__init__()
         self.app_id = app_id
         self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.setFixedSize(136, 122)
+        self.setFixedSize(164, 116)
         if shortcut:
             self.setToolTip(shortcut)
         # Clean borderless icon tile — subtle hover tint only (NO nested box clutter!)
@@ -106,9 +106,9 @@ class _DesktopIcon(QFrame):
         )
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(8, 12, 8, 8)
-        lay.setSpacing(9)
-        lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lay.setContentsMargins(6, 14, 6, 10)
+        lay.setSpacing(10)
+        lay.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
 
         # Crisp flat squircle — ZERO neon glow, ZERO chalky white border
         icon_sq = QLabel()
@@ -122,9 +122,10 @@ class _DesktopIcon(QFrame):
 
         self.name_lbl = QLabel(label)
         self.name_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.name_lbl.setWordWrap(True)
+        self.name_lbl.setWordWrap(False)
+        self.name_lbl.setFixedHeight(20)
         self.name_lbl.setStyleSheet("font-size: 12px; font-weight: 500; color: #E2E8F0; background: transparent; border: none;")
-        lay.addWidget(self.name_lbl)
+        lay.addWidget(self.name_lbl, 0, Qt.AlignmentFlag.AlignHCenter)
 
     def set_text_color(self, color: str):
         self.name_lbl.setStyleSheet(f"font-size: 12px; font-weight: 500; color: {color}; background: transparent; border: none;")
@@ -172,9 +173,6 @@ class _DesktopCanvas(QWidget):
         ic_lay.addLayout(tl)
         top_row.addWidget(self.identity_card)
         top_row.addStretch()
-
-        self.live_pill = QLabel("● Ready")
-        top_row.addWidget(self.live_pill)
         outer.addLayout(top_row)
 
         outer.addStretch(1)
@@ -237,11 +235,6 @@ class _DesktopCanvas(QWidget):
         )
         self.store_title.setStyleSheet("font-size: 15px; font-weight: 700; color: #F1F5F9; background: transparent; border: none;")
         self.store_sub.setStyleSheet("font-size: 11px; color: #94A3B8; background: transparent; border: none;")
-        self.live_pill.setStyleSheet(
-            "background: rgba(15, 23, 42, 0.56); color: #86EFAC; "
-            "border: 1px solid rgba(255, 255, 255, 0.09); border-radius: 12px; "
-            "padding: 6px 13px; font-size: 11px; font-weight: 600;"
-        )
         self.hint_lbl.setStyleSheet(
             "background: transparent; color: rgba(148, 163, 184, 0.72); border: none; font-size: 11px;"
         )
@@ -727,11 +720,11 @@ class MainWindow(QMainWindow):
     def _apply_shell_theme(self):
         self._theme_name = "dark"
         self.desktop_canvas.set_theme("dark")
-        self.taskbar.setStyleSheet("QFrame { background: #0A111D; border-top: 1px solid #1F304A; }")
-        self.desk_btn.setStyleSheet("QPushButton { background: #17253D; border: 1px solid #2A3F63; border-radius: 7px; } QPushButton:hover { background: #213A63; }")
-        self.desk_btn.setIcon(svg_icon("home", "#E2E8F0", 16))
-        self.clock_lbl.setStyleSheet("color: #CBD5E1; font-size: 11.5px; font-weight: 600; padding: 0 8px;")
-        self.user_btn.setStyleSheet("QPushButton { background: #17253D; color: #F1F5F9; border: 1px solid #2A3F63; border-radius: 7px; padding: 0 10px; font-size: 11.5px; font-weight: 600; }")
+        self.taskbar.setStyleSheet("QFrame { background: #0B0D12; border-top: 1px solid #232936; }")
+        self.desk_btn.setStyleSheet("QPushButton { background: #1C222D; border: 1px solid #2E3646; border-radius: 7px; } QPushButton:hover { background: #252D3B; }")
+        self.desk_btn.setIcon(svg_icon("home", "#EEF2F6", 16))
+        self.clock_lbl.setStyleSheet("color: #A6B0BF; font-size: 11.5px; font-weight: 500; padding: 0 8px;")
+        self.user_btn.setStyleSheet("QPushButton { background: #1C222D; color: #EEF2F6; border: 1px solid #2E3646; border-radius: 7px; padding: 0 10px; font-size: 11.5px; font-weight: 500; }")
 
     def _refresh_meta(self):
         cfg = load_config()
@@ -752,17 +745,32 @@ class MainWindow(QMainWindow):
         printers, default_p = list_printers()
         off = get_offline_stats()
         pend = int(off.get("pending_bills") or 0)
-        if printers:
-            name = (load_config().get("printer_name") or default_p or printers[0])[:14]
-            self.printer_btn.setText(f"  {name}" + (f" · {pend}Q" if pend else ""))
+        pname = (load_config().get("printer_name") or default_p or (printers[0] if printers else "")).strip()
+        p_state, _p_msg = get_printer_connection_status(pname)
+        q_sfx = f" · {pend}Q" if pend else ""
+        if p_state == "connected":
+            short = pname[:14]
+            self.printer_btn.setText(f"  {short}{q_sfx}")
             self.printer_btn.setIcon(svg_icon("printer", "#34D399", 14))
-            self.printer_btn.setStyleSheet("QPushButton { background: rgba(16,185,129,0.16); color: #A7F3D0; border: 1px solid rgba(16,185,129,0.35); border-radius: 7px; padding: 0 10px; font-size: 11px; font-weight: 600; }")
-            self.desktop_canvas.live_pill.setText(f"● Printer Ready ({name})")
-        else:
-            self.printer_btn.setText("  No Printer" + (f" · {pend}Q" if pend else ""))
+            self.printer_btn.setStyleSheet(
+                "QPushButton { background: #10241A; color: #86EFAC; border: 1px solid #1E4D31; "
+                "border-radius: 7px; padding: 0 10px; font-size: 11px; font-weight: 500; }"
+            )
+        elif p_state == "disconnected" and pname:
+            short = pname[:12]
+            self.printer_btn.setText(f"  {short} (Offline){q_sfx}")
             self.printer_btn.setIcon(svg_icon("printer", "#FBBF24", 14))
-            self.printer_btn.setStyleSheet("QPushButton { background: rgba(245,158,11,0.15); color: #FDE68A; border: 1px solid rgba(245,158,11,0.32); border-radius: 7px; padding: 0 10px; font-size: 11px; font-weight: 600; }")
-            self.desktop_canvas.live_pill.setText(f"● Offline Queue: {pend}")
+            self.printer_btn.setStyleSheet(
+                "QPushButton { background: #281D0D; color: #FDE68A; border: 1px solid #593E12; "
+                "border-radius: 7px; padding: 0 10px; font-size: 11px; font-weight: 500; }"
+            )
+        else:
+            self.printer_btn.setText(f"  No Printer{q_sfx}")
+            self.printer_btn.setIcon(svg_icon("printer", "#FBBF24", 14))
+            self.printer_btn.setStyleSheet(
+                "QPushButton { background: #281D0D; color: #FDE68A; border: 1px solid #593E12; "
+                "border-radius: 7px; padding: 0 10px; font-size: 11px; font-weight: 500; }"
+            )
 
     def _probe_system_health(self) -> dict:
         checks: list[tuple[str, str, str]] = []
@@ -809,17 +817,12 @@ class MainWindow(QMainWindow):
         except Exception:
             checks.append(("Local PC Storage", "err", "SQLite error"))
 
-        # 4. Bill Printer
+        # 4. Bill Printer (checks ACTUAL live USB/LAN hardware, not just saved CUPS queue!)
         try:
             printers, default_p = list_printers()
-            pname = load_config().get("printer_name") or default_p or ""
-            if printers and (not pname or pname in printers or pname.startswith("tcp://")):
-                shown = (pname or printers[0])[:18]
-                checks.append(("Bill Printer", "ok", f"Connected ({shown})"))
-            elif pname.startswith("tcp://"):
-                checks.append(("Bill Printer", "ok", f"LAN ({pname})"))
-            else:
-                checks.append(("Bill Printer", "warn", "Not connected"))
+            pname = (load_config().get("printer_name") or default_p or (printers[0] if printers else "")).strip()
+            p_state, p_msg = get_printer_connection_status(pname)
+            checks.append(("Bill Printer", "ok" if p_state == "connected" else "warn", p_msg))
         except Exception:
             checks.append(("Bill Printer", "warn", "Check failed"))
 
@@ -922,7 +925,7 @@ class MainWindow(QMainWindow):
         shell_w = QWidget()
         shell_w.setObjectName("AppWinShell")
         shell_w.setStyleSheet(
-            "QWidget#AppWinShell { background-color: #0B1320; border: 1px solid #24344F; }"
+            "QWidget#AppWinShell { background-color: #0E1116; border: 1px solid #232936; }"
             if self._theme_name == "dark"
             else "QWidget#AppWinShell { background-color: #F5F7FA; border: 1px solid #CBD5E1; }"
         )
@@ -1072,8 +1075,8 @@ class MainWindow(QMainWindow):
                     )
             else:
                 pill.setStyleSheet(
-                    "QFrame { background: #1A263A; border: 1px solid #2F4160; border-radius: 8px; }"
-                    "QFrame:hover { background: #23334F; border-color: #46608A; }"
+                    "QFrame { background: #1C222D; border: 1px solid #2E3646; border-radius: 8px; }"
+                    "QFrame:hover { background: #252D3B; border-color: #3D4759; }"
                 )
                 if main_b:
                     main_b.setStyleSheet(

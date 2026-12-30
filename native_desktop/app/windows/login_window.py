@@ -175,7 +175,7 @@ class LoginWindow(QDialog):
         left.setObjectName("LoginLeft")
         left.setFixedWidth(360)
         left.setStyleSheet(
-            "QFrame#LoginLeft { background-color: #0F172A; border-right: 1px solid #1E293B; }"
+            "QFrame#LoginLeft { background-color: #0B0D12; border-right: 1px solid #232936; }"
         )
         l_lay = QVBoxLayout(left)
         l_lay.setContentsMargins(38, 42, 38, 34)
@@ -234,7 +234,7 @@ class LoginWindow(QDialog):
         # Right Stacked Workspace (Welcome / Sign In / Sign Up / Forgot Password)
         right = QFrame()
         right.setObjectName("LoginRight")
-        right.setStyleSheet("QFrame#LoginRight { background-color: #0B1320; border: none; }")
+        right.setStyleSheet("QFrame#LoginRight { background-color: #0E1116; border: none; }")
         r_lay = QVBoxLayout(right)
         r_lay.setContentsMargins(0, 0, 0, 0)
 
@@ -261,7 +261,7 @@ class LoginWindow(QDialog):
         card = QFrame()
         card.setObjectName("LoginCard")
         card.setStyleSheet(
-            "QFrame#LoginCard { background-color: #121D30; border: 1px solid #24344F; border-radius: 14px; }"
+            "QFrame#LoginCard { background-color: #151921; border: 1px solid #232936; border-radius: 14px; }"
             "QFrame#LoginCard QLabel { background: transparent; border: none; }"
         )
         card.setMinimumWidth(min(max_w, 400))
@@ -412,7 +412,7 @@ class LoginWindow(QDialog):
         card = QFrame()
         card.setObjectName("LoginCard")
         card.setStyleSheet(
-            "QFrame#LoginCard { background-color: #121D30; border: 1px solid #24344F; border-radius: 14px; }"
+            "QFrame#LoginCard { background-color: #151921; border: 1px solid #232936; border-radius: 14px; }"
             "QFrame#LoginCard QLabel { background: transparent; border: none; }"
         )
         lay = QVBoxLayout(card)

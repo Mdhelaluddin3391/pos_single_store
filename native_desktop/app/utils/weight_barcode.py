@@ -1,4 +1,4 @@
-"""GS1 Variable-Weight EAN-13 Barcode Utilities (D-Mart / Reliance Smart / Weighing Scale standard).
+"""GS1 Variable-Weight EAN-13 Barcode Utilities (Supermarket / Weighing Scale standard).
 
 Format (13 digits):
   PP  IIIII  WWWWW  C

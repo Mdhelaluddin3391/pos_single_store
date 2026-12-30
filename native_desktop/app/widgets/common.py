@@ -20,28 +20,28 @@ from ..icons import svg_icon, svg_pixmap
 
 _BTN_INLINE = {
     "PrimaryBtn": (
-        "QPushButton { background-color: #172B4D; color: #FFFFFF; border: 1px solid #0F1E38; "
+        "QPushButton { background-color: #16A34A; color: #FFFFFF; border: 1px solid #16A34A; "
         "border-radius: 8px; font-weight: 600; font-size: 12.5px; padding: 7px 14px; }"
-        "QPushButton:hover { background-color: #213A63; }"
-        "QPushButton:disabled { background-color: rgba(148,163,184,0.16); border-color: rgba(148,163,184,0.30); color: #94A3B8; }"
+        "QPushButton:hover { background-color: #15803D; border-color: #15803D; }"
+        "QPushButton:disabled { background-color: #1C222D; border-color: #232936; color: #6E7889; }"
     ),
     "DarkBtn": (
-        "QPushButton { background-color: #172B4D; color: #FFFFFF; border: 1px solid #0F1E38; "
-        "border-radius: 8px; font-weight: 600; font-size: 12.5px; padding: 7px 14px; }"
-        "QPushButton:hover { background-color: #0F1E38; }"
-        "QPushButton:disabled { background-color: rgba(148,163,184,0.16); border-color: rgba(148,163,184,0.30); color: #94A3B8; }"
+        "QPushButton { background-color: #222936; color: #EEF2F6; border: 1px solid #2E3646; "
+        "border-radius: 8px; font-weight: 500; font-size: 12.5px; padding: 7px 14px; }"
+        "QPushButton:hover { background-color: #2B3344; }"
+        "QPushButton:disabled { background-color: #1C222D; border-color: #232936; color: #6E7889; }"
     ),
     "SuccessBtn": (
-        "QPushButton { background-color: #16A34A; color: #FFFFFF; border: 1px solid #15803D; "
-        "border-radius: 8px; font-weight: 700; font-size: 12.5px; padding: 7px 14px; }"
-        "QPushButton:hover { background-color: #15803D; }"
-        "QPushButton:disabled { background-color: rgba(148,163,184,0.16); border-color: rgba(148,163,184,0.30); color: #94A3B8; }"
+        "QPushButton { background-color: #16A34A; color: #FFFFFF; border: 1px solid #16A34A; "
+        "border-radius: 8px; font-weight: 600; font-size: 12.5px; padding: 7px 14px; }"
+        "QPushButton:hover { background-color: #15803D; border-color: #15803D; }"
+        "QPushButton:disabled { background-color: #1C222D; border-color: #232936; color: #6E7889; }"
     ),
     "DangerBtn": (
-        "QPushButton { background-color: #DC2626; color: #FFFFFF; border: 1px solid #B91C1C; "
-        "border-radius: 8px; font-weight: 600; font-size: 12.5px; padding: 7px 14px; }"
-        "QPushButton:hover { background-color: #B91C1C; }"
-        "QPushButton:disabled { background-color: rgba(148,163,184,0.16); border-color: rgba(148,163,184,0.30); color: #94A3B8; }"
+        "QPushButton { background-color: #2A1215; color: #FCA5A5; border: 1px solid #7F1D1D; "
+        "border-radius: 8px; font-weight: 500; font-size: 12.5px; padding: 7px 14px; }"
+        "QPushButton:hover { background-color: #DC2626; color: #FFFFFF; border-color: #DC2626; }"
+        "QPushButton:disabled { background-color: #1C222D; border-color: #232936; color: #6E7889; }"
     ),
 }
 
@@ -88,52 +88,78 @@ class FreeDialog(QDialog):
             self.move(geo.topLeft())
 
 
+def make_section(title: str, subtitle: str = "") -> QVBoxLayout:
+    """Clean borderless section heading + 1px divider (replaces heavy QGroupBox boxes)."""
+    lay = QVBoxLayout()
+    lay.setSpacing(2)
+    t = QLabel(title)
+    t.setStyleSheet("font-size: 13.5px; font-weight: 600; color: #EEF2F6; background: transparent;")
+    lay.addWidget(t)
+    if subtitle:
+        s = QLabel(subtitle)
+        s.setWordWrap(True)
+        s.setStyleSheet("font-size: 11.5px; color: #6E7889; background: transparent;")
+        lay.addWidget(s)
+    line = QFrame()
+    line.setFixedHeight(1)
+    line.setStyleSheet("background-color: #232936; border: none;")
+    lay.addSpacing(6)
+    lay.addWidget(line)
+    return lay
+
+
 def make_kpi_card(
     title: str,
     value: str = "—",
     subtitle: str = "",
-    value_color: str = "#101828",
+    value_color: str = "#EEF2F6",
     icon_name: str = "",
-    icon_bg: str = "#EFF6FF",
-    icon_fg: str = "#2563EB",
+    icon_bg: str = "#1C222D",
+    icon_fg: str = "#9CA6B5",
 ) -> tuple[QFrame, QLabel, QLabel]:
     card = QFrame()
-    card.setObjectName("SurfaceCard")
+    card.setStyleSheet(
+        "QFrame { background-color: #151921; border: 1px solid #232936; border-radius: 10px; }"
+    )
     lay = QVBoxLayout(card)
-    lay.setContentsMargins(16, 14, 16, 14)
-    lay.setSpacing(6)
+    lay.setContentsMargins(16, 12, 16, 12)
+    lay.setSpacing(4)
 
     top = QHBoxLayout()
     lbl_title = QLabel(title)
     lbl_title.setObjectName("KpiTitle")
+    lbl_title.setStyleSheet("font-size: 11.5px; font-weight: 500; color: #8B95A6; border: none; background: transparent;")
     top.addWidget(lbl_title)
     top.addStretch()
     if icon_name:
         ib = QLabel()
-        ib.setFixedSize(28, 28)
+        ib.setFixedSize(18, 18)
         ib.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        ib.setStyleSheet(f"background-color: {icon_bg}; border-radius: 7px;")
-        ib.setPixmap(svg_pixmap(icon_name, icon_fg, 15))
+        ib.setStyleSheet("background: transparent; border: none;")
+        muted_fg = "#8B95A6" if str(icon_bg).upper().startswith(("#EFF", "#ECF", "#FFF", "#FEE", "#F1F", "#F8F", "#FEF")) else icon_fg
+        ib.setPixmap(svg_pixmap(icon_name, muted_fg, 14))
         top.addWidget(ib)
     lay.addLayout(top)
 
     lbl_val = QLabel(value)
     lbl_val.setObjectName("KpiValue")
-    if value_color and value_color.lower() != "#101828":
-        lbl_val.setStyleSheet(f"color: {value_color}; font-size: 22px; font-weight: 700;")
+    vc = value_color if (value_color and value_color.lower() not in ("#101828", "#172b4d", "#0f172a")) else "#EEF2F6"
+    lbl_val.setStyleSheet(f"color: {vc}; font-size: 20px; font-weight: 600; border: none; background: transparent;")
     lay.addWidget(lbl_val)
 
     lbl_sub = QLabel(subtitle)
     lbl_sub.setObjectName("MutedLabel")
+    lbl_sub.setStyleSheet("color: #6E7889; font-size: 11px; border: none; background: transparent;")
     lbl_sub.setVisible(bool(subtitle))
     lay.addWidget(lbl_sub)
     return card, lbl_val, lbl_sub
 
 
-def make_table(headers: list[str], stretch_cols: list[int] | None = None, row_height: int = 38) -> QTableWidget:
+def make_table(headers: list[str], stretch_cols: list[int] | None = None, row_height: int = 40) -> QTableWidget:
     tbl = QTableWidget(0, len(headers))
     tbl.setHorizontalHeaderLabels(headers)
-    tbl.setAlternatingRowColors(True)
+    tbl.setFrameShape(QFrame.Shape.NoFrame)
+    tbl.setAlternatingRowColors(False)
     tbl.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
     tbl.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
     tbl.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -173,6 +199,34 @@ def set_cell(
         item.setData(Qt.ItemDataRole.UserRole, user_data)
     tbl.setItem(row, col, item)
     return item
+
+
+def make_table_search(tables, placeholder: str = "Search table…") -> "QLineEdit":
+    """Instant client-side search input that filters one or more QTableWidgets live across all columns."""
+    from PySide6.QtWidgets import QLineEdit
+    tbl_list = list(tables) if isinstance(tables, (list, tuple)) else [tables]
+    inp = QLineEdit()
+    inp.setPlaceholderText(placeholder)
+    inp.setClearButtonEnabled(True)
+    inp.setMaximumWidth(340)
+
+    def _apply(text: str):
+        q = text.strip().lower()
+        for tbl in tbl_list:
+            for r in range(tbl.rowCount()):
+                if not q:
+                    tbl.setRowHidden(r, False)
+                    continue
+                hit = False
+                for c in range(tbl.columnCount()):
+                    it = tbl.item(r, c)
+                    if it and q in it.text().lower():
+                        hit = True
+                        break
+                tbl.setRowHidden(r, not hit)
+
+    inp.textChanged.connect(_apply)
+    return inp
 
 
 def make_page_header(title: str, subtitle: str = "") -> tuple[QHBoxLayout, QHBoxLayout]:

@@ -24,9 +24,11 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPlainTextEdit,
+    QPushButton,
     QScrollArea,
     QSizePolicy,
     QSpinBox,
+    QStackedWidget,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -34,7 +36,7 @@ from PySide6.QtWidgets import (
 
 from ..api_client import api
 from ..config import fmt_inr, get_offline_db_path, load_config, save_config
-from ..hardware import get_offline_stats, list_printers, open_cash_drawer, print_test_label, print_test_receipt
+from ..hardware import get_offline_stats, get_printer_connection_status, list_printers, open_cash_drawer, print_test_label, print_test_receipt
 from ..theme import build_qss
 from ..widgets.common import make_btn, make_kpi_card, make_page_header, make_table, set_cell, show_error, show_info
 from ..widgets.receipt_dialog import ThermalReceiptPreview
@@ -199,6 +201,74 @@ class _ResponsiveGrid(QWidget):
         self._relayout(2 if self.width() >= self._bp else 1)
 
 
+class _SettingsSidebarTabs(QWidget):
+    """Linear / macOS System Settings style left navigation + borderless right page stack.
+    Drop-in compatible with QTabWidget's addTab / setCurrentIndex / currentIndex / widget API.
+    """
+    _ICONS = ("printer", "home", "receipt", "tag", "bell", "shield", "card")
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._btns: list[QPushButton] = []
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        self._nav = QFrame()
+        self._nav.setFixedWidth(212)
+        self._nav.setStyleSheet(
+            "QFrame { background-color: #11151C; border-right: 1px solid #232936; }"
+        )
+        self._nav_lay = QVBoxLayout(self._nav)
+        self._nav_lay.setContentsMargins(12, 14, 12, 14)
+        self._nav_lay.setSpacing(4)
+        self._nav_end_added = False
+        root.addWidget(self._nav)
+
+        self._stack = QStackedWidget()
+        self._stack.setStyleSheet("QStackedWidget { background-color: #0E1116; border: none; }")
+        root.addWidget(self._stack, 1)
+
+    def addTab(self, widget: QWidget, label: str) -> int:
+        from ..icons import svg_icon
+        idx = self._stack.addWidget(widget)
+        btn = QPushButton(f"  {label}")
+        btn.setObjectName("NavBtn")
+        ic_name = self._ICONS[idx % len(self._ICONS)]
+        btn.setIcon(svg_icon(ic_name, "#8B95A6", 15))
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.setFixedHeight(36)
+        btn.clicked.connect(lambda _c=False, i=idx: self.setCurrentIndex(i))
+        self._btns.append(btn)
+        self._nav_lay.addWidget(btn)
+        if idx == 0:
+            self.setCurrentIndex(0)
+        return idx
+
+    def finish_nav(self):
+        if not self._nav_end_added:
+            self._nav_end_added = True
+            self._nav_lay.addStretch(1)
+
+    def setCurrentIndex(self, idx: int):
+        from ..icons import svg_icon
+        if not (0 <= idx < len(self._btns)):
+            return
+        self._stack.setCurrentIndex(idx)
+        for i, b in enumerate(self._btns):
+            active = i == idx
+            b.setProperty("active", "true" if active else "false")
+            b.setIcon(svg_icon(self._ICONS[i % len(self._ICONS)], "#4ADE80" if active else "#8B95A6", 15))
+            b.style().unpolish(b)
+            b.style().polish(b)
+
+    def currentIndex(self) -> int:
+        return self._stack.currentIndex()
+
+    def widget(self, idx: int):
+        return self._stack.widget(idx)
+
+
 class SettingsModule(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -207,18 +277,23 @@ class SettingsModule(QWidget):
         self._store_raw: dict = {}
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(20, 14, 20, 14)
-        root.setSpacing(10)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
+        top_bar = QFrame()
+        top_bar.setStyleSheet("QFrame { background: #11151C; border-bottom: 1px solid #232936; }")
+        tb_l = QVBoxLayout(top_bar)
+        tb_l.setContentsMargins(20, 14, 20, 12)
         hdr, actions = make_page_header(
-            "Settings & Billing",
-            "Easy setup for printers, counter pairing, store details, bills, loyalty, WhatsApp, security & plan",
+            "Settings",
+            "Printers, store profile, receipts, loyalty, WhatsApp, security & plan",
         )
-        actions.addWidget(make_btn("Save All Local", "PrimaryBtn", self._save_local))
-        actions.addWidget(make_btn("Refresh All", "", self.on_show, icon_name="refresh"))
-        root.addLayout(hdr)
+        actions.addWidget(make_btn("Save local", "PrimaryBtn", self._save_local))
+        actions.addWidget(make_btn("Refresh", "", self.on_show, icon_name="refresh"))
+        tb_l.addLayout(hdr)
+        root.addWidget(top_bar)
 
-        self.tabs = QTabWidget()
+        self.tabs = _SettingsSidebarTabs()
         root.addWidget(self.tabs, 1)
 
         # ── Tab 1: Printers & Counter (Responsive 2-Col Wide / 1-Col Narrow) ───
@@ -230,7 +305,7 @@ class SettingsModule(QWidget):
         self.pr_count_lbl.setWordWrap(True)
         self.pr_count_lbl.setStyleSheet("font-size: 12px; color: #94A3B8; font-weight: 600;")
         pr_bar.addWidget(self.pr_count_lbl, 1)
-        pr_bar.addWidget(make_btn("Refresh Connected Printers", "PrimaryBtn", self._load_printers, icon_name="refresh"))
+        pr_bar.addWidget(make_btn("Refresh Connected Printers", "", self._load_printers, icon_name="refresh"))
         hw_lay.addLayout(pr_bar)
 
         # Card 1: Counter Name & Store App Mobile Pairing
@@ -271,7 +346,7 @@ class SettingsModule(QWidget):
         self.auto_print_cb = QCheckBox("Print customer bill automatically after every sale")
         self.sound_cb = QCheckBox("Play a beep sound when a barcode is scanned")
         rcp_btns = QHBoxLayout()
-        rcp_btns.addWidget(make_btn("Print Test Bill", "SuccessBtn", self._test_receipt, icon_name="printer"))
+        rcp_btns.addWidget(make_btn("Print Test Bill", "", self._test_receipt, icon_name="printer"))
         rcp_btns.addWidget(make_btn("Test Cash Drawer", "", self._test_drawer, icon_name="cash"))
         rcp_btns.addStretch()
         f_rcp.addRow("Bill Printer:", rcp_row)
@@ -296,7 +371,7 @@ class SettingsModule(QWidget):
         self.label_proto_cb.addItem("Zebra Label Printer (ZPL)", "zpl")
         self.label_proto_cb.addItem("Normal Receipt Printer (ESC/POS)", "escpos")
         lbl_btns = QHBoxLayout()
-        lbl_btns.addWidget(make_btn("Print Test Sticker", "SuccessBtn", self._test_label, icon_name="barcode"))
+        lbl_btns.addWidget(make_btn("Print Test Sticker", "", self._test_label, icon_name="barcode"))
         lbl_btns.addStretch()
         f_lbl.addRow("Sticker Printer:", lbl_row)
         f_lbl.addRow("Printer Type:", self.label_proto_cb)
@@ -340,7 +415,7 @@ class SettingsModule(QWidget):
 
         sv_row = QHBoxLayout()
         sv_row.addStretch()
-        sv_row.addWidget(make_btn("Save Printers && Counter Settings", "PrimaryBtn", self._save_local))
+        sv_row.addWidget(make_btn("Save Printers && Counter Settings", "", self._save_local))
         hw_lay.addLayout(sv_row)
         hw_lay.addStretch()
 
@@ -376,21 +451,18 @@ class SettingsModule(QWidget):
         hrs_row.addWidget(QLabel("to"))
         hrs_row.addWidget(self.st_close, 1)
         self.st_bins_cb = QCheckBox("Enable rack / bin location tracking (for large supermarkets && warehouses)")
-        self.st_loose_mode_cb = QComboBox()
-        self.st_loose_mode_cb.addItem("OFF — Packaged items only (Hide Loose tab)", "OFF")
-        self.st_loose_mode_cb.addItem("Counter Weight Popup (10g, 50g, 100g, 250g, 500g, 1kg / pcs)", "COUNTER_WEIGHT")
-        self.st_loose_mode_cb.addItem("D-Mart Pre-Packed Barcode (Prefix 20 EAN-13) + Popup Fallback", "PREPACK_BARCODE")
+        self.st_loose_cb = QCheckBox("Enable loose / weight-based items (weight popup + pre-packed barcode stickers)")
         self.st_wt_prefix_in = QLineEdit("20")
         self.st_wt_prefix_in.setMaxLength(2)
         self.st_wt_prefix_in.setFixedWidth(72)
         self.st_wt_prefix_in.setPlaceholderText("20")
+        self.st_wt_prefix_in.setToolTip("2-digit prefix printed by your weighing scale (default: 20)")
         loose_row = QHBoxLayout()
-        loose_row.addWidget(self.st_loose_mode_cb, 1)
+        loose_row.addWidget(self.st_loose_cb, 1)
         loose_row.addWidget(QLabel("Scale Prefix:"))
         loose_row.addWidget(self.st_wt_prefix_in)
-        self.st_loose_mode_cb.currentIndexChanged.connect(
-            lambda: self.st_wt_prefix_in.setEnabled(self.st_loose_mode_cb.currentData() == "PREPACK_BARCODE")
-        )
+        self.st_loose_cb.toggled.connect(self.st_wt_prefix_in.setEnabled)
+        self.st_wt_prefix_in.setEnabled(False)
 
         def _field_box(title: str, widget_or_layout) -> QWidget:
             box = QWidget()
@@ -417,7 +489,7 @@ class SettingsModule(QWidget):
         f_st_grid.addWidget(_field_box("Website URL", self.st_web), 4, 0)
         f_st_grid.addWidget(_field_box("Operating Hours", hrs_row), 4, 1)
         f_st_grid.addWidget(_field_box("Address *", self.st_addr), 5, 0, 1, 2)
-        f_st_grid.addWidget(_field_box("Loose / Bulk Mode", loose_row), 6, 0, 1, 2)
+        f_st_grid.addWidget(_field_box("Loose / Weight-Based Items", loose_row), 6, 0, 1, 2)
         f_st_grid.addWidget(self.st_bins_cb, 7, 0, 1, 2)
         f_st_grid.setColumnStretch(0, 1)
         f_st_grid.setColumnStretch(1, 1)
@@ -712,6 +784,7 @@ class SettingsModule(QWidget):
         self.inv_tbl = make_table(["Invoice No.", "Date", "Cycle", "Gateway", "Period End", "Amount", "Status"], stretch_cols=[0])
         b_lay.addWidget(self.inv_tbl, 1)
         self.tabs.addTab(bill_tab, "Plan && Billing")
+        self.tabs.finish_nav()
 
     def open_billing_tab(self):
         self.tabs.setCurrentIndex(6)
@@ -787,16 +860,13 @@ class SettingsModule(QWidget):
             cb.setChecked(bool(bcfg.get(k, True)))
 
         tcfg = d.get("terminal_config") or {}
-        loose_en = bool(tcfg.get("loose_items_enabled", False))
-        loose_mode = str(tcfg.get("loose_billing_mode") or ("COUNTER_WEIGHT" if loose_en else "OFF")).upper()
-        if loose_mode not in ("OFF", "COUNTER_WEIGHT", "PREPACK_BARCODE"):
-            loose_mode = "COUNTER_WEIGHT" if loose_en else "OFF"
+        loose_raw_mode = str(tcfg.get("loose_billing_mode") or "").upper()
+        loose_en = bool(tcfg.get("loose_items_enabled", False)) or (loose_raw_mode in ("COUNTER_WEIGHT", "PREPACK_BARCODE"))
+        loose_mode = "PREPACK_BARCODE" if loose_en else "OFF"
         wt_pref = "".join(ch for ch in str(tcfg.get("weight_barcode_prefix") or "20") if ch.isdigit())[:2] or "20"
-        lidx = self.st_loose_mode_cb.findData(loose_mode)
-        if lidx >= 0:
-            self.st_loose_mode_cb.setCurrentIndex(lidx)
+        self.st_loose_cb.setChecked(loose_en)
         self.st_wt_prefix_in.setText(wt_pref)
-        self.st_wt_prefix_in.setEnabled(loose_mode == "PREPACK_BARCODE")
+        self.st_wt_prefix_in.setEnabled(loose_en)
         ro_en = bool(tcfg.get("round_off_enabled", load_config().get("round_off_enabled", True)))
         ro_mode = str(tcfg.get("round_off_mode") or load_config().get("round_off_mode") or "NEAREST").upper()
         self.round_off_cb.setChecked(ro_en)
@@ -850,8 +920,8 @@ class SettingsModule(QWidget):
         )
 
     def _save_store(self):
-        loose_mode = str(self.st_loose_mode_cb.currentData() or "OFF").upper()
-        loose_en = loose_mode != "OFF"
+        loose_en = bool(self.st_loose_cb.isChecked())
+        loose_mode = "PREPACK_BARCODE" if loose_en else "OFF"
         wt_pref = "".join(ch for ch in self.st_wt_prefix_in.text().strip() if ch.isdigit())[:2].zfill(2)
         if wt_pref == "00":
             wt_pref = "20"
@@ -1145,33 +1215,29 @@ class SettingsModule(QWidget):
         )
 
     def _update_printer_status_pills(self):
-        detected = set(getattr(self, "_detected_printers", []))
-
         def _apply(cb: QComboBox, pill: QLabel):
             val = cb.currentText().strip()
             if not val:
                 pill.setText("Not Selected")
                 pill.setStyleSheet(
-                    "background: #17253D; color: #94A3B8; border: 1px solid #2A3F63; "
-                    "border-radius: 10px; padding: 2px 10px; font-size: 11px; font-weight: 700;"
+                    "background: #1C222D; color: #8B95A6; border: 1px solid #2E3646; "
+                    "border-radius: 10px; padding: 2px 10px; font-size: 11px; font-weight: 500;"
                 )
-            elif val.startswith("tcp://"):
-                pill.setText("LAN Ready")
-                pill.setStyleSheet(
-                    "background: #0F243D; color: #60A5FA; border: 1px solid #2563EB; "
-                    "border-radius: 10px; padding: 2px 10px; font-size: 11px; font-weight: 700;"
-                )
-            elif val in detected:
+                return
+            state, msg = get_printer_connection_status(val)
+            if state == "connected":
                 pill.setText("Connected")
+                pill.setToolTip(msg)
                 pill.setStyleSheet(
-                    "background: #0D2E20; color: #4ADE80; border: 1px solid #16A34A; "
-                    "border-radius: 10px; padding: 2px 10px; font-size: 11px; font-weight: 700;"
+                    "background: #10241A; color: #4ADE80; border: 1px solid #1E4D31; "
+                    "border-radius: 10px; padding: 2px 10px; font-size: 11px; font-weight: 600;"
                 )
             else:
-                pill.setText("Not Found / Offline")
+                pill.setText("Unplugged / Offline")
+                pill.setToolTip(msg)
                 pill.setStyleSheet(
-                    "background: #3B161B; color: #FCA5A5; border: 1px solid #DC2626; "
-                    "border-radius: 10px; padding: 2px 10px; font-size: 11px; font-weight: 700;"
+                    "background: #281D0D; color: #FDE68A; border: 1px solid #593E12; "
+                    "border-radius: 10px; padding: 2px 10px; font-size: 11px; font-weight: 600;"
                 )
 
         _apply(self.printer_cb, self.rcp_status_lbl)

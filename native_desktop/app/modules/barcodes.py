@@ -5,12 +5,13 @@ Features:
   - Multi-select Bulk Product Barcode Printing with per-row copy counts, Match Stock Qty, Category/Brand filters
   - Automatic Bulk Bin Creation (/admin/locations/bulk-create/) & Bulk Bin Label Printing (when Bin Tracking ON)
 """
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPageLayout, QPageSize, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QComboBox,
+    QFileDialog,
     QFormLayout,
     QFrame,
     QHBoxLayout,
@@ -27,7 +28,8 @@ from PySide6.QtWidgets import (
 
 from ..api_client import api
 from ..config import fmt_inr, load_config
-from ..hardware import list_printers, print_barcode_labels, print_test_label
+from ..utils.weight_barcode import get_presets_for_unit, plu_for_item
+from ..hardware import list_printers, print_apparel_hangtag, print_barcode_labels, print_test_label
 from ..widgets.common import (
     FreeDialog,
     confirm,
@@ -95,6 +97,211 @@ class _BarcodeBarsWidget(QWidget):
             if idx % 2 == 0:
                 p.drawRect(int(round(x)), 1, max(1, int(round(bw))), int(h))
             x += bw
+
+
+def _render_apparel_tag_painter(p: QPainter, rect: QRectF, tag: dict, draw_hole: bool = True):
+    """Draw a real garment/clothing hang-tag (works identically for live preview & A4 PDF sheets!)."""
+    p.save()
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    x, y, w, h = rect.x(), rect.y(), rect.width(), rect.height()
+    # White tag surface + hairline cut border
+    p.setPen(QPen(QColor("#94A3B8"), max(0.8, w * 0.004), Qt.PenStyle.DashLine if not draw_hole else Qt.PenStyle.SolidLine))
+    p.setBrush(QColor("#FFFFFF"))
+    p.drawRoundedRect(rect, 8 if draw_hole else 3, 8 if draw_hole else 3)
+
+    pad = w * 0.075
+    cx = x + pad
+    cw = w - 2 * pad
+    cy = y + pad * 0.6
+    layout = str(tag.get("layout") or "hangtag")
+    dark = QColor("#0F172A")
+    muted = QColor("#475569")
+
+    # Punch-hole circle like a real retail clothing hang-tag
+    if draw_hole and layout != "washcare":
+        hr = max(4.0, w * 0.036)
+        p.setPen(QPen(QColor("#94A3B8"), 1.0))
+        p.setBrush(QColor("#E2E8F0"))
+        p.drawEllipse(QRectF(x + (w - 2 * hr) / 2, cy, 2 * hr, 2 * hr))
+        cy += 2 * hr + pad * 0.55
+
+    # Store name
+    p.setPen(dark)
+    f_st = QFont("Sans Serif")
+    f_st.setPixelSize(max(7, int(w * 0.068)))
+    f_st.setBold(True)
+    p.setFont(f_st)
+    store_txt = str(tag.get("store_name") or "YOUR STORE").upper()[:24]
+    p.drawText(QRectF(cx, cy, cw, h * 0.07), Qt.AlignmentFlag.AlignCenter, store_txt)
+    cy += h * 0.075
+
+    # S | M | L | XL size grid with inverted active box!
+    size_val = str(tag.get("size") or "M").strip().upper()
+    if layout != "washcare" and tag.get("show_size_grid", True):
+        sizes = ["S", "M", "L", "XL"]
+        if size_val and size_val not in sizes:
+            sizes = ["S", "M", "L", size_val[:4]]
+        box_h = h * 0.088
+        bw = cw / len(sizes)
+        f_sz = QFont("Sans Serif")
+        f_sz.setPixelSize(max(6, int(w * 0.060)))
+        f_sz.setBold(True)
+        p.setFont(f_sz)
+        for i, sz in enumerate(sizes):
+            sr = QRectF(cx + i * bw, cy, bw, box_h)
+            if sz == size_val:
+                p.setBrush(dark)
+                p.setPen(QPen(dark, 1.0))
+                p.drawRect(sr)
+                p.setPen(QColor("#FFFFFF"))
+            else:
+                p.setBrush(QColor("#FFFFFF"))
+                p.setPen(QPen(dark, 1.0))
+                p.drawRect(sr)
+                p.setPen(dark)
+            p.drawText(sr, Qt.AlignmentFlag.AlignCenter, sz)
+        cy += box_h + h * 0.03
+
+    # Style / Color metadata
+    f_sm = QFont("Sans Serif")
+    f_sm.setPixelSize(max(6, int(w * 0.044)))
+    p.setFont(f_sm)
+    p.setPen(muted)
+    if tag.get("show_style_color", True):
+        parts_row = []
+        if tag.get("style_code"):
+            parts_row.append(str(tag["style_code"]))
+        if tag.get("color"):
+            parts_row.append(str(tag["color"]).upper())
+        if parts_row:
+            p.drawText(QRectF(cx, cy, cw, h * 0.048), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "  ·  ".join(parts_row)[:34])
+            cy += h * 0.05
+
+    # Garment title
+    f_nm = QFont("Sans Serif")
+    f_nm.setPixelSize(max(7, int(w * 0.056)))
+    f_nm.setBold(True)
+    p.setFont(f_nm)
+    p.setPen(dark)
+    p.drawText(QRectF(cx, cy, cw, h * 0.065), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, str(tag.get("name") or "Garment Item")[:28])
+    cy += h * 0.062
+
+    # Net Qty
+    p.setFont(f_sm)
+    p.setPen(muted)
+    if tag.get("show_net_qty", True) and tag.get("net_qty"):
+        p.drawText(QRectF(cx, cy, cw, h * 0.042), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, f"Net Quantity: {tag['net_qty']}")
+        cy += h * 0.046
+
+    # Wash-care / Fabric block
+    if layout == "washcare" or tag.get("show_wash_care", False):
+        fab = str(tag.get("fabric") or "100% Cotton")
+        wc = str(tag.get("wash_care") or "Cold wash · Do not bleach · Do not iron")
+        p.setPen(dark)
+        f_wc = QFont("Sans Serif")
+        f_wc.setPixelSize(max(5, int(w * 0.039)))
+        p.setFont(f_wc)
+        p.drawText(QRectF(cx, cy, cw, h * 0.042), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, f"Fabric: {fab}"[:36])
+        cy += h * 0.042
+        p.setPen(muted)
+        p.drawText(QRectF(cx, cy, cw, h * 0.075), Qt.TextFlag.TextWordWrap, wc[:70])
+        cy += h * 0.082
+
+    # Barcode + optional QR code side-by-side
+    code = str(tag.get("barcode") or "8901234567890")
+    show_qr = bool(tag.get("show_qr", True)) and layout != "boutique"
+    qr_size = min(cw * 0.30, h * 0.16) if show_qr else 0.0
+    bc_w = cw - (qr_size + w * 0.04 if show_qr else 0.0)
+    bc_h = min(h * 0.20, h - (cy - y) - (h * 0.19 if layout != "washcare" else h * 0.06))
+    bc_h = max(24.0, bc_h)
+
+    # Vector barcode bars
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(dark)
+    pattern = [2, 1, 1, 2, 1, 3, 1, 1]
+    for ch in code[:16]:
+        v = ord(ch)
+        pattern.extend([1 + (v % 2), 1, 1 + ((v >> 1) % 3), 1])
+    pattern.extend([2, 1, 1, 2])
+    tot_u = max(1, sum(pattern))
+    ux = bc_w / tot_u
+    bx = cx
+    for i, u in enumerate(pattern):
+        bw = u * ux
+        if i % 2 == 0:
+            p.drawRect(QRectF(bx, cy + 2, max(0.8, bw), bc_h - 4))
+        bx += bw
+
+    # Optional crisp QR code on the right
+    if show_qr and qr_size > 12:
+        try:
+            import qrcode
+            qr = qrcode.QRCode(border=1, box_size=4)
+            qr.add_data(code)
+            qr.make(fit=True)
+            img = qr.make_image(fill_color="black", back_color="white").convert("RGB")
+            data = img.tobytes("raw", "RGB")
+            qim = QImage(data, img.size[0], img.size[1], img.size[0] * 3, QImage.Format.Format_RGB888)
+            p.drawImage(QRectF(cx + cw - qr_size, cy + (bc_h - qr_size) / 2, qr_size, qr_size), qim)
+        except Exception:
+            pass
+
+    cy += bc_h + 2
+    f_cd = QFont("Monospace")
+    f_cd.setPixelSize(max(6, int(w * 0.044)))
+    f_cd.setBold(True)
+    p.setFont(f_cd)
+    p.setPen(dark)
+    p.drawText(QRectF(cx, cy, bc_w, h * 0.048), Qt.AlignmentFlag.AlignCenter, code[:18])
+    cy += h * 0.056
+
+    # Bottom MRP band
+    if layout != "washcare" and tag.get("mrp"):
+        p.setPen(QPen(dark, max(0.8, w * 0.006)))
+        p.drawLine(int(cx), int(cy), int(cx + cw), int(cy))
+        cy += h * 0.02
+        p.setPen(dark)
+        f_lbl = QFont("Sans Serif")
+        f_lbl.setPixelSize(max(5, int(w * 0.036)))
+        f_lbl.setBold(True)
+        p.setFont(f_lbl)
+        p.drawText(QRectF(cx, cy, cw * 0.45, h * 0.05), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "MAX RETAIL PRICE")
+        if tag.get("show_tax_note", True):
+            f_tx = QFont("Sans Serif")
+            f_tx.setPixelSize(max(5, int(w * 0.032)))
+            p.setFont(f_tx)
+            p.setPen(muted)
+            p.drawText(QRectF(cx, cy + h * 0.042, cw * 0.50, h * 0.04), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "(Incl. of all taxes)")
+        p.setPen(dark)
+        f_mrp = QFont("Sans Serif")
+        f_mrp.setPixelSize(max(9, int(w * 0.11)))
+        f_mrp.setBold(True)
+        p.setFont(f_mrp)
+        p.drawText(QRectF(cx + cw * 0.42, cy - 2, cw * 0.58, h * 0.095), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, f"₹{tag['mrp']}")
+    p.restore()
+
+
+class _ApparelTagPreviewWidget(QWidget):
+    """Live WYSIWYG clothing / garment hang-tag preview."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._tag = {}
+        self.setMinimumSize(250, 360)
+
+    def set_tag(self, tag: dict):
+        self._tag = dict(tag)
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        tw = min(self.width() - 16, 250)
+        layout = str(self._tag.get("layout") or "hangtag")
+        ratio = 1.50 if layout == "hangtag" else (1.32 if layout == "boutique" else 1.45)
+        th = min(self.height() - 12, int(tw * ratio))
+        tw = int(th / ratio)
+        x0 = (self.width() - tw) // 2
+        y0 = (self.height() - th) // 2
+        _render_apparel_tag_painter(p, QRectF(x0, y0, tw, th), self._tag, draw_hole=True)
 
 
 class BulkBinGeneratorDialog(FreeDialog):
@@ -314,10 +521,15 @@ class BarcodesModule(QWidget):
         root.addWidget(self.tabs, 1)
 
         self.tabs.addTab(self._build_products_tab(), "Product Labels (Bulk && Single)")
+        self._apparel_tab = self._build_apparel_tab()
+        self.tabs.addTab(self._apparel_tab, "Apparel Hang-Tags")
+        self._loose_tab = self._build_loose_tab()
+        self.tabs.addTab(self._loose_tab, "Loose Weight Stickers")
         self._bins_tab = self._build_bins_tab()
         self.tabs.addTab(self._bins_tab, "Bin && Rack Labels")
 
-        # Hide Bin tab until confirmed ON from store settings
+        # Hide optional tabs until confirmed ON from store settings
+        self.tabs.setTabVisible(self.tabs.indexOf(self._loose_tab), bool(load_config().get("loose_items_enabled", False)))
         self.tabs.setTabVisible(self.tabs.indexOf(self._bins_tab), False)
 
     # ── TAB 1: Product Barcode Labels (Templates + Bulk Multi-Select) ────────
@@ -696,6 +908,304 @@ class BarcodesModule(QWidget):
         tl.addWidget(splitter, 1)
         return tab
 
+    # ── TAB 2: Apparel / Clothing Hang-Tags & Wash-Care Studio ───────────────
+    def _build_apparel_tab(self) -> QWidget:
+        tab = QWidget()
+        tl = QHBoxLayout(tab)
+        tl.setContentsMargins(10, 10, 10, 10)
+        tl.setSpacing(14)
+
+        # LEFT: Scrollable Customizer Form
+        left_sc = QScrollArea()
+        left_sc.setWidgetResizable(True)
+        left_sc.setFrameShape(QFrame.Shape.NoFrame)
+        left_sc.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        lb_w = QWidget()
+        ll = QVBoxLayout(lb_w)
+        ll.setContentsMargins(8, 6, 12, 10)
+        ll.setSpacing(10)
+        left_sc.setWidget(lb_w)
+
+        title = QLabel("Clothing, Boutique & Footwear Tag Designer")
+        title.setStyleSheet("font-size: 14px; font-weight: 600; color: #EEF2F6;")
+        ll.addWidget(title)
+
+        form = QFormLayout()
+        form.setSpacing(9)
+
+        self.ap_layout_cb = QComboBox()
+        self.ap_layout_cb.addItem("Garment Hang-Tag — 50×75 mm (Size Grid + QR + MRP)", ("hangtag", 50, 75))
+        self.ap_layout_cb.addItem("Minimal Boutique Tag — 38×50 mm", ("boutique", 38, 50))
+        self.ap_layout_cb.addItem("Wash-Care / Fabric Ribbon — 40×60 mm", ("washcare", 40, 60))
+        form.addRow("Tag Layout:", self.ap_layout_cb)
+
+        self.ap_pick_cb = QComboBox()
+        self.ap_pick_cb.addItem("— Pick from store products (optional) —", None)
+        self.ap_pick_cb.currentIndexChanged.connect(self._on_apparel_product_picked)
+        form.addRow("Quick Fill Product:", self.ap_pick_cb)
+
+        self.ap_store_in = QLineEdit(load_config().get("receipt_header") or "My Retail Store")
+        self.ap_name_in = QLineEdit("Slim Fit Cotton Shirt")
+        self.ap_style_in = QLineEdit("ART-2026-S1")
+        self.ap_color_in = QLineEdit("Grey")
+        self.ap_size_cb = QComboBox()
+        self.ap_size_cb.setEditable(True)
+        self.ap_size_cb.addItems(["XS", "S", "M", "L", "XL", "XXL", "28", "30", "32", "34", "36", "FREE"])
+        self.ap_size_cb.setCurrentText("M")
+        self.ap_barcode_in = QLineEdit("8905011502814")
+        self.ap_mrp_in = QLineEdit("799")
+        self.ap_net_in = QLineEdit("1 N")
+        self.ap_fabric_in = QLineEdit("100% Combed Cotton")
+        self.ap_wash_in = QLineEdit("Cold wash · Do not bleach · Do not iron on print")
+        self.ap_copies_spin = QSpinBox()
+        self.ap_copies_spin.setRange(1, 500)
+        self.ap_copies_spin.setValue(4)
+
+        form.addRow("Store / Brand Name:", self.ap_store_in)
+        form.addRow("Item Name:", self.ap_name_in)
+        form.addRow("Style / Article Code:", self.ap_style_in)
+        sc_row = QHBoxLayout()
+        sc_row.addWidget(self.ap_size_cb, 1)
+        sc_row.addWidget(QLabel("Color:"))
+        sc_row.addWidget(self.ap_color_in, 1)
+        form.addRow("Size / Color:", sc_row)
+        bm_row = QHBoxLayout()
+        bm_row.addWidget(self.ap_barcode_in, 2)
+        bm_row.addWidget(QLabel("MRP ₹:"))
+        bm_row.addWidget(self.ap_mrp_in, 1)
+        form.addRow("Barcode / MRP:", bm_row)
+        nc_row = QHBoxLayout()
+        nc_row.addWidget(self.ap_net_in, 1)
+        nc_row.addWidget(QLabel("Copies:"))
+        nc_row.addWidget(self.ap_copies_spin, 1)
+        form.addRow("Net Qty / Copies:", nc_row)
+        form.addRow("Fabric:", self.ap_fabric_in)
+        form.addRow("Wash Care:", self.ap_wash_in)
+        ll.addLayout(form)
+
+        # Toggle Checkboxes
+        self.ap_show_sizes = QCheckBox("Show S | M | L | XL size grid"); self.ap_show_sizes.setChecked(True)
+        self.ap_show_qr = QCheckBox("Show QR code beside barcode"); self.ap_show_qr.setChecked(True)
+        self.ap_show_style = QCheckBox("Show style code && color"); self.ap_show_style.setChecked(True)
+        self.ap_show_net = QCheckBox("Show net quantity (1 N)"); self.ap_show_net.setChecked(True)
+        self.ap_show_tax = QCheckBox('Show "(Incl. of all taxes)"'); self.ap_show_tax.setChecked(True)
+        self.ap_show_wash = QCheckBox("Include fabric && wash care"); self.ap_show_wash.setChecked(False)
+        tg_l = QVBoxLayout()
+        tg_l.setSpacing(4)
+        for row_cbs in (
+            (self.ap_show_sizes, self.ap_show_qr),
+            (self.ap_show_style, self.ap_show_net),
+            (self.ap_show_tax, self.ap_show_wash),
+        ):
+            r_h = QHBoxLayout()
+            r_h.addWidget(row_cbs[0], 1)
+            r_h.addWidget(row_cbs[1], 1)
+            tg_l.addLayout(r_h)
+        ll.addLayout(tg_l)
+        ll.addStretch()
+
+        tl.addWidget(left_sc, 6)
+
+        # RIGHT: Live Tag Preview + Thermal & A4 PDF Print Actions
+        right = QFrame()
+        right.setObjectName("SurfaceCard")
+        right.setMinimumWidth(320)
+        right.setMaximumWidth(400)
+        rl = QVBoxLayout(right)
+        rl.setContentsMargins(16, 16, 16, 16)
+        rl.setSpacing(10)
+        pv_hdr = QLabel("Live Hang-Tag Preview")
+        pv_hdr.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        pv_hdr.setStyleSheet("font-size: 13px; font-weight: 600; color: #A6B0BF;")
+        rl.addWidget(pv_hdr)
+        self.ap_preview = _ApparelTagPreviewWidget()
+        rl.addWidget(self.ap_preview, 1)
+
+        self.ap_print_btn = make_btn("Print to Label Printer", "PrimaryBtn", self._print_apparel_thermal, icon_name="printer")
+        self.ap_print_btn.setMinimumHeight(40)
+        rl.addWidget(self.ap_print_btn)
+        self.ap_pdf_btn = make_btn("Save A4 Cut-Sheet PDF…", "", self._export_apparel_a4_pdf, icon_name="receipt")
+        self.ap_pdf_btn.setMinimumHeight(36)
+        rl.addWidget(self.ap_pdf_btn)
+        tl.addWidget(right, 4)
+
+        for w in (
+            self.ap_store_in, self.ap_name_in, self.ap_style_in, self.ap_color_in,
+            self.ap_barcode_in, self.ap_mrp_in, self.ap_net_in, self.ap_fabric_in, self.ap_wash_in,
+        ):
+            w.textChanged.connect(self._update_apparel_preview)
+        self.ap_layout_cb.currentIndexChanged.connect(self._update_apparel_preview)
+        self.ap_size_cb.currentTextChanged.connect(self._update_apparel_preview)
+        for cb in (self.ap_show_sizes, self.ap_show_qr, self.ap_show_style, self.ap_show_net, self.ap_show_tax, self.ap_show_wash):
+            cb.toggled.connect(self._update_apparel_preview)
+        self._update_apparel_preview()
+        return tab
+
+    def _current_apparel_tag(self) -> dict:
+        lay_data = self.ap_layout_cb.currentData() or ("hangtag", 50, 75)
+        return {
+            "layout": lay_data[0],
+            "width_mm": lay_data[1],
+            "height_mm": lay_data[2],
+            "store_name": self.ap_store_in.text().strip() or "Store",
+            "name": self.ap_name_in.text().strip() or "Garment Item",
+            "style_code": self.ap_style_in.text().strip(),
+            "color": self.ap_color_in.text().strip(),
+            "size": self.ap_size_cb.currentText().strip().upper() or "M",
+            "barcode": self.ap_barcode_in.text().strip() or "8905011502814",
+            "mrp": self.ap_mrp_in.text().strip(),
+            "net_qty": self.ap_net_in.text().strip() or "1 N",
+            "fabric": self.ap_fabric_in.text().strip(),
+            "wash_care": self.ap_wash_in.text().strip(),
+            "copies": int(self.ap_copies_spin.value()),
+            "show_size_grid": self.ap_show_sizes.isChecked(),
+            "show_qr": self.ap_show_qr.isChecked(),
+            "show_style_color": self.ap_show_style.isChecked(),
+            "show_net_qty": self.ap_show_net.isChecked(),
+            "show_tax_note": self.ap_show_tax.isChecked(),
+            "show_wash_care": self.ap_show_wash.isChecked(),
+        }
+
+    def _update_apparel_preview(self):
+        if hasattr(self, "ap_preview"):
+            self.ap_preview.set_tag(self._current_apparel_tag())
+
+    def _on_apparel_product_picked(self):
+        it = self.ap_pick_cb.currentData()
+        if not isinstance(it, dict):
+            return
+        self.ap_name_in.setText(str(it.get("name") or ""))
+        self.ap_barcode_in.setText(str(it.get("barcode") or it.get("sku") or ""))
+        self.ap_mrp_in.setText(f"{float(it.get('mrp') or it.get('selling_price') or 0):g}")
+        if it.get("sku") and it.get("sku") != it.get("barcode"):
+            self.ap_style_in.setText(str(it.get("sku")))
+
+    def _print_apparel_thermal(self):
+        tag = self._current_apparel_tag()
+        printer = self.printer_cb.currentText().strip() or load_config().get("label_printer_name") or ""
+        proto = self.proto_cb.currentText().strip() or "auto"
+        run_async(
+            lambda: print_apparel_hangtag(
+                tag,
+                printer_name=printer,
+                protocol=proto,
+                width_mm=int(tag["width_mm"]),
+                height_mm=int(tag["height_mm"]),
+            ),
+            on_success=lambda res: show_info(self, "Hang-Tag Printed", res[1]) if res[0] else show_error(self, "Print Failed", res[1]),
+            on_error=lambda m: show_error(self, "Print Error", m),
+        )
+
+    def _export_apparel_a4_pdf(self):
+        tag = self._current_apparel_tag()
+        path, _ = QFileDialog.getSaveFileName(self, "Save A4 Hang-Tag Sheet PDF", f"hangtags_{tag['style_code'] or 'sheet'}.pdf", "PDF Files (*.pdf)")
+        if not path:
+            return
+        try:
+            from PySide6.QtPrintSupport import QPrinter
+            printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+            printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
+            printer.setOutputFileName(path)
+            printer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
+            printer.setPageOrientation(QPageLayout.Orientation.Portrait)
+            p = QPainter(printer)
+            page = printer.pageRect(QPrinter.Unit.DevicePixel)
+            dpi_x = page.width() / 210.0  # A4 mm
+            dpi_y = page.height() / 297.0
+            tw = tag["width_mm"] * dpi_x
+            th = tag["height_mm"] * dpi_y
+            gap_x = 5.0 * dpi_x
+            gap_y = 6.0 * dpi_y
+            margin_x = 10.0 * dpi_x
+            margin_y = 10.0 * dpi_y
+            cols = max(1, int((page.width() - 2 * margin_x + gap_x) // (tw + gap_x)))
+            rows = max(1, int((page.height() - 2 * margin_y + gap_y) // (th + gap_y)))
+            per_page = cols * rows
+            copies = max(1, int(tag["copies"]))
+            for idx in range(copies):
+                if idx > 0 and idx % per_page == 0:
+                    printer.newPage()
+                slot = idx % per_page
+                r, c = divmod(slot, cols)
+                rect = QRectF(margin_x + c * (tw + gap_x), margin_y + r * (th + gap_y), tw, th)
+                _render_apparel_tag_painter(p, rect, tag, draw_hole=False)
+            p.end()
+            show_info(self, "A4 PDF Ready", f"Saved {copies} hang-tag(s) to:\n{path}")
+        except Exception as exc:
+            show_error(self, "PDF Export Error", str(exc))
+
+    # ── TAB 3 (Shortcut): Pre-Packed Loose Weight Stickers (Prefix 20 EAN-13) ──
+    def _build_loose_tab(self) -> QWidget:
+        tab = QWidget()
+        tl = QVBoxLayout(tab)
+        tl.setContentsMargins(10, 10, 10, 10)
+        tl.setSpacing(8)
+
+        bar = QHBoxLayout()
+        self.loose_search_in = QLineEdit()
+        self.loose_search_in.setPlaceholderText("Search loose items by name, PLU code, GTIN, SKU, category, or brand…")
+        self.loose_search_in.textChanged.connect(self._render_loose)
+        bar.addWidget(self.loose_search_in, 1)
+        bar.addWidget(make_btn("Print Weight Sticker (20…)", "PrimaryBtn", self._open_loose_sticker, icon_name="barcode"))
+        tl.addLayout(bar)
+
+        self.loose_hint_lbl = QLabel("Double-click any loose item to preview & print its pre-packed weight barcode (10g → 1kg / pcs).")
+        self.loose_hint_lbl.setStyleSheet("font-size: 11.5px; color: #4ADE80; font-weight: 500;")
+        tl.addWidget(self.loose_hint_lbl)
+
+        self.loose_tbl = make_table(
+            ["Item Name", "PLU Code", "Unit", "1-Unit Rate", "Quick Pack Prices (Auto)", "Stock", "Base GTIN"],
+            stretch_cols=[0, 4],
+        )
+        self.loose_tbl.doubleClicked.connect(lambda _: self._open_loose_sticker())
+        tl.addWidget(self.loose_tbl, 1)
+        return tab
+
+    def _render_loose(self):
+        if not hasattr(self, "loose_tbl"):
+            return
+        q = self.loose_search_in.text().strip().lower()
+        rows = []
+        for it in self.items:
+            if not bool(it.get("is_loose_item")):
+                continue
+            if not q:
+                rows.append(it)
+                continue
+            plu_s = f"{plu_for_item(it):05d}"
+            if (
+                q in str(it.get("name") or "").lower()
+                or q in str(it.get("barcode") or "").lower()
+                or q in str(it.get("sku") or "").lower()
+                or q in plu_s
+                or q in str(it.get("category_name") or "").lower()
+                or q in str(it.get("brand_name") or "").lower()
+            ):
+                rows.append(it)
+        self.loose_tbl.setRowCount(len(rows))
+        for i, it in enumerate(rows):
+            unit = str(it.get("unit") or "kg")
+            rate = float(it.get("selling_price") or it.get("mrp") or 0)
+            plu = plu_for_item(it)
+            pack_str = " · ".join(f"{lbl} {fmt_inr(rate * qv, 0)}" for lbl, qv in get_presets_for_unit(unit))
+            set_cell(self.loose_tbl, i, 0, it.get("name") or "—", bold=True, user_data=it)
+            set_cell(self.loose_tbl, i, 1, f"{plu:05d}", bold=True, color="#60A5FA")
+            set_cell(self.loose_tbl, i, 2, unit)
+            set_cell(self.loose_tbl, i, 3, f"{fmt_inr(rate)} / {unit}", align_right=True, bold=True)
+            set_cell(self.loose_tbl, i, 4, pack_str)
+            set_cell(self.loose_tbl, i, 5, f"{float(it.get('stock_quantity') or 0):g} {unit}", align_right=True)
+            set_cell(self.loose_tbl, i, 6, it.get("barcode") or "—")
+
+    def _open_loose_sticker(self):
+        row = self.loose_tbl.currentRow()
+        if row < 0:
+            show_info(self, "Select Loose Item", "Select a loose item row first to preview & print a weight barcode sticker.")
+            return
+        it = self.loose_tbl.item(row, 0).data(Qt.ItemDataRole.UserRole)
+        if it:
+            from .products import WeightStickerDialog
+            WeightStickerDialog(self, it).exec()
+
     # ── Lifecycle & Loading ──────────────────────────────────────────────────
     def on_show(self):
         printers, default_p = list_printers()
@@ -723,6 +1233,13 @@ class BarcodesModule(QWidget):
             return
         self._bin_enabled = bool(data.get("bin_tracking_enabled", False))
         self.tabs.setTabVisible(self.tabs.indexOf(self._bins_tab), self._bin_enabled)
+        tcfg = data.get("terminal_config") or {}
+        if "loose_items_enabled" in tcfg or "loose_billing_mode" in tcfg:
+            mode = str(tcfg.get("loose_billing_mode") or ("COUNTER_WEIGHT" if tcfg.get("loose_items_enabled") else "OFF")).upper()
+            loose_on = mode != "OFF"
+        else:
+            loose_on = bool(load_config().get("loose_items_enabled", False))
+        self.tabs.setTabVisible(self.tabs.indexOf(self._loose_tab), loose_on)
         if self._bin_enabled:
             self._load_bins()
 
@@ -736,6 +1253,14 @@ class BarcodesModule(QWidget):
     def _on_products_loaded(self, data):
         self.items = unwrap_list(data)
         self._render_products()
+        self._render_loose()
+        if hasattr(self, "ap_pick_cb"):
+            self.ap_pick_cb.blockSignals(True)
+            self.ap_pick_cb.clear()
+            self.ap_pick_cb.addItem("— Pick from store products (optional) —", None)
+            for it in self.items[:200]:
+                self.ap_pick_cb.addItem(f"{it.get('name')}  ({it.get('barcode') or it.get('sku') or '—'})", it)
+            self.ap_pick_cb.blockSignals(False)
 
     def _on_cats_loaded(self, data):
         self.categories = unwrap_list(data)
@@ -800,6 +1325,7 @@ class BarcodesModule(QWidget):
                     " ".join(str(g) for g in (it.get("extra_gtins") or [])),
                     str(it.get("category_name") or ""),
                     str(it.get("brand_name") or ""),
+                    str(it.get("search_keywords") or ""),
                 ]).lower()
                 if q not in blob:
                     continue

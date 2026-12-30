@@ -25,6 +25,7 @@ from ..widgets.common import (
     make_kpi_card,
     make_page_header,
     make_table,
+    make_table_search,
     set_cell,
     show_error,
     show_info,
@@ -226,6 +227,7 @@ class InventoryModule(QWidget):
             ["GRN Item", "Product", "Batch", "Qty", "Status"],
             stretch_cols=[1],
         )
+        pa_bar.addWidget(make_table_search(self.putaway_tbl, "Search put-away…"))
         l3.addWidget(self.putaway_tbl, 1)
         self.tabs.addTab(t3, "Put-Away Queue")
 
@@ -233,10 +235,15 @@ class InventoryModule(QWidget):
         t4 = QWidget()
         l4 = QVBoxLayout(t4)
         l4.setContentsMargins(14, 14, 14, 14)
+        l4.setSpacing(8)
         self.mov_tbl = make_table(
             ["Date", "Product", "Type", "Qty Change", "Reference", "Note"],
             stretch_cols=[1, 5],
         )
+        m_bar = QHBoxLayout()
+        m_bar.addWidget(make_table_search(self.mov_tbl, "Search movements by product, type, or ref…"), 1)
+        m_bar.addStretch()
+        l4.addLayout(m_bar)
         l4.addWidget(self.mov_tbl, 1)
         self.tabs.addTab(t4, "Movements")
 
@@ -245,7 +252,12 @@ class InventoryModule(QWidget):
         l5 = QVBoxLayout(t5)
         l5.setContentsMargins(14, 14, 14, 14)
         l5.setSpacing(10)
+        self.exp_tbl = make_table(
+            ["Product", "Batch / Barcode", "Source", "Qty", "Expiry Date", "Days Left", "Status"],
+            stretch_cols=[0],
+        )
         ef = QHBoxLayout()
+        ef.addWidget(make_table_search(self.exp_tbl, "Search product, batch, or barcode…"), 1)
         ef.addWidget(QLabel("Filter:"))
         self.exp_filter = QComboBox()
         self.exp_filter.addItems(["All with Expiry", "Expiring ≤ 30 Days", "Expired Only"])
@@ -253,10 +265,6 @@ class InventoryModule(QWidget):
         ef.addWidget(self.exp_filter)
         ef.addStretch()
         l5.addLayout(ef)
-        self.exp_tbl = make_table(
-            ["Product", "Batch / Barcode", "Source", "Qty", "Expiry Date", "Days Left", "Status"],
-            stretch_cols=[0],
-        )
         l5.addWidget(self.exp_tbl, 1)
         self.tabs.addTab(t5, "Expiry && Batches")
         self._batches_raw: list[dict] = []
@@ -266,11 +274,12 @@ class InventoryModule(QWidget):
         l6 = QVBoxLayout(t6)
         l6.setContentsMargins(14, 14, 14, 14)
         l6.setSpacing(8)
-        cc_bar = QHBoxLayout()
-        cc_bar.addWidget(make_btn("+ Start Stock Audit (Cycle Count)", "PrimaryBtn", self._start_cycle_count))
-        cc_bar.addStretch()
-        l6.addLayout(cc_bar)
         self.cc_tbl = make_table(["Audit ID", "Date", "Created By", "Status", "Notes"], stretch_cols=[4])
+        cc_bar = QHBoxLayout()
+        cc_bar.addWidget(make_table_search(self.cc_tbl, "Search audits…"), 1)
+        cc_bar.addStretch()
+        cc_bar.addWidget(make_btn("+ Start Stock Audit (Cycle Count)", "PrimaryBtn", self._start_cycle_count))
+        l6.addLayout(cc_bar)
         l6.addWidget(self.cc_tbl, 1)
         self.tabs.addTab(t6, "Cycle Count / Audit")
 

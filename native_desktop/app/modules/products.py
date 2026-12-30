@@ -7,12 +7,14 @@ Stock receiving, batches & expiry live in Inventory & GRN (never cluttering Prod
 """
 import csv
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFormLayout,
     QFileDialog,
+    QFrame,
     QGridLayout,
     QHBoxLayout,
     QInputDialog,
@@ -231,7 +233,10 @@ class ProductFormDialog(FreeDialog):
         self.ret_days_in.setValue(int(d.get("return_window_days") if d.get("return_window_days") is not None else 7))
         grid.addLayout(_field("HSN Code", self.hsn_in), 3, 0)
         grid.addLayout(_field("Return Window", self.ret_days_in), 3, 1)
+        self.kw_in = QLineEdit(str(d.get("search_keywords") or ""))
+        self.kw_in.setPlaceholderText("e.g. chawal, basmati, rice, biriyani (comma-separated)")
         grid.addLayout(_field("Unit", self.unit_in), 4, 0)
+        grid.addLayout(_field("Search Keywords (POS & Hinglish)", self.kw_in), 4, 1)
 
         lay.addLayout(grid)
 
@@ -285,6 +290,7 @@ class ProductFormDialog(FreeDialog):
             "mrp": mrp,
             "gst_rate": float(self.gst_in.value()),
             "hsn_code": self.hsn_in.text().strip(),
+            "search_keywords": self.kw_in.text().strip(),
             "is_loose_item": is_loose_val,
             "is_returnable": self.returnable_cb.isChecked(),
             "return_window_days": int(self.ret_days_in.value()) if self.returnable_cb.isChecked() else 0,
@@ -312,8 +318,58 @@ class ProductFormDialog(FreeDialog):
             )
 
 
+_EAN_L = ("0001101", "0011001", "0010011", "0111101", "0100011", "0110001", "0101111", "0111011", "0110111", "0001011")
+_EAN_G = ("0100111", "0110011", "0011011", "0100001", "0011101", "0111001", "0000101", "0010001", "0001001", "0010111")
+_EAN_R = ("1110010", "1100110", "1101100", "1000010", "1011100", "1001110", "1010000", "1000100", "1001000", "1110100")
+_EAN_PARITY = ("LLLLLL", "LLGLGG", "LLGGLG", "LLGGGL", "LGLLGG", "LGGLLG", "LGGGLL", "LGLGLG", "LGLGGL", "LGGLGL")
+
+
+class _Ean13BarcodeWidget(QWidget):
+    """True GS1 EAN-13 vector barcode preview (directly scannable on screen)."""
+    def __init__(self, height: int = 58, parent=None):
+        super().__init__(parent)
+        self._code = ""
+        self.setFixedHeight(height)
+        self.setMinimumWidth(220)
+
+    def set_code(self, code: str):
+        self._code = "".join(ch for ch in str(code or "") if ch.isdigit())
+        self.update()
+
+    def _encode_bits(self, code: str) -> str:
+        if len(code) != 13:
+            return ""
+        d = [int(c) for c in code]
+        parity = _EAN_PARITY[d[0]]
+        bits = ["101"]
+        for i in range(1, 7):
+            bits.append(_EAN_L[d[i]] if parity[i - 1] == "L" else _EAN_G[d[i]])
+        bits.append("01010")
+        for i in range(7, 13):
+            bits.append(_EAN_R[d[i]])
+        bits.append("101")
+        return "".join(bits)
+
+    def paintEvent(self, event):
+        bits = self._encode_bits(self._code)
+        if not bits:
+            return
+        p = QPainter(self)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#0F172A"))
+        n = len(bits)  # 95 modules
+        mod = max(1, min(3, int((self.width() - 24) / n)))
+        total_w = n * mod
+        x0 = (self.width() - total_w) // 2
+        h = self.height() - 4
+        for idx, b in enumerate(bits):
+            if b == "1":
+                guard = idx < 3 or (45 <= idx <= 49) or idx >= 92
+                p.drawRect(x0 + idx * mod, 2, mod, h if guard else max(10, h - 8))
+
+
 class WeightStickerDialog(FreeDialog):
-    """D-Mart style Loose/Bulk Weight Sticker Generator (GS1 EAN-13 Prefix 20 + PLU + grams/pcs)."""
+    """Pre-Packed Loose/Bulk Weight Sticker Generator (GS1 EAN-13 Prefix 20 + PLU + grams/pcs)."""
     def __init__(self, parent, item: dict):
         super().__init__(parent)
         self.item = item
@@ -356,20 +412,39 @@ class WeightStickerDialog(FreeDialog):
         form.addRow("Sticker Copies:", self.copies_in)
         lay.addLayout(form)
 
-        self.pv_lbl = QLabel("")
-        self.pv_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.pv_lbl.setWordWrap(True)
-        self.pv_lbl.setStyleSheet(
-            "background: #FFFFFF; color: #0F172A; border: 1.5px dashed #64748B; "
-            "border-radius: 8px; padding: 12px; font-family: 'Consolas', 'DejaVu Sans Mono', monospace; font-size: 12px; font-weight: 700;"
+        # Crisp White Sticker Card with REAL Scannable EAN-13 Barcode Preview
+        self.pv_card = QFrame()
+        self.pv_card.setStyleSheet(
+            "QFrame { background: #FFFFFF; border: 1.5px dashed #64748B; border-radius: 10px; }"
         )
-        lay.addWidget(self.pv_lbl)
+        pvl = QVBoxLayout(self.pv_card)
+        pvl.setContentsMargins(16, 12, 16, 12)
+        pvl.setSpacing(3)
+        self.pv_name_lbl = QLabel("")
+        self.pv_name_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.pv_name_lbl.setStyleSheet("font-size: 13px; font-weight: 800; color: #0F172A; border: none; background: transparent;")
+        self.pv_meta_lbl = QLabel("")
+        self.pv_meta_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.pv_meta_lbl.setStyleSheet("font-size: 10.5px; font-weight: 600; color: #475569; border: none; background: transparent;")
+        self.pv_bars = _Ean13BarcodeWidget(height=58)
+        self.pv_code_lbl = QLabel("")
+        self.pv_code_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.pv_code_lbl.setStyleSheet(
+            "font-family: 'Consolas', 'DejaVu Sans Mono', monospace; font-size: 12.5px; "
+            "font-weight: 700; color: #0F172A; letter-spacing: 2px; border: none; background: transparent;"
+        )
+        self.pv_price_lbl = QLabel("")
+        self.pv_price_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.pv_price_lbl.setStyleSheet("font-size: 15px; font-weight: 800; color: #15803D; border: none; background: transparent;")
+        for w in (self.pv_name_lbl, self.pv_meta_lbl, self.pv_bars, self.pv_code_lbl, self.pv_price_lbl):
+            pvl.addWidget(w)
+        lay.addWidget(self.pv_card)
         self._refresh_preview()
 
         btns = QHBoxLayout()
         btns.addStretch()
         btns.addWidget(make_btn("Cancel", "", self.reject))
-        btns.addWidget(make_btn("Print Weight Sticker", "SuccessBtn", self._print, icon_name="printer"))
+        btns.addWidget(make_btn("Print Weight Sticker", "PrimaryBtn", self._print, icon_name="printer"))
         lay.addLayout(btns)
 
     def _set_qty(self, q: float):
@@ -380,12 +455,11 @@ class WeightStickerDialog(FreeDialog):
         price = round(self.rate * q, 2)
         ean = build_weight_ean13(self.plu, q, unit=self.unit, prefix=self.prefix)
         wt_txt = format_preset_qty(q, self.unit)
-        self.pv_lbl.setText(
-            f"{str(self.item.get('name') or '')}\n"
-            f"Net Qty: {wt_txt}   |   Rate: {fmt_inr(self.rate)}/{self.unit}\n"
-            f"PRICE: {fmt_inr(price)}\n"
-            f"EAN-13: {ean}"
-        )
+        self.pv_name_lbl.setText(str(self.item.get("name") or ""))
+        self.pv_meta_lbl.setText(f"Net: {wt_txt}   ·   Rate: {fmt_inr(self.rate)}/{self.unit}")
+        self.pv_bars.set_code(ean)
+        self.pv_code_lbl.setText(f"{ean[0]}  {ean[1:7]}  {ean[7:13]}" if len(ean) == 13 else ean)
+        self.pv_price_lbl.setText(f"PRICE: {fmt_inr(price)}")
 
     def _print(self):
         q = float(self.qty_in.value())
@@ -575,12 +649,16 @@ class ProductsModule(QWidget):
         l4.setContentsMargins(10, 10, 10, 10)
         l4.setSpacing(8)
         lb = QHBoxLayout()
-        self.loose_mode_badge = QLabel("Changing the 1-unit rate updates all pack sizes (10g → 1kg / pcs) & scale barcodes automatically.")
-        self.loose_mode_badge.setStyleSheet("font-size: 11.5px; color: #4ADE80; font-weight: 600;")
-        lb.addWidget(self.loose_mode_badge, 1)
+        self.loose_search = QLineEdit()
+        self.loose_search.setPlaceholderText("Search loose items by name, PLU code, GTIN, SKU, category, or brand…")
+        self.loose_search.textChanged.connect(self._render_loose)
+        lb.addWidget(self.loose_search, 1)
         lb.addWidget(make_btn("Edit Base Rate", "", self._edit_loose_rate))
-        lb.addWidget(make_btn("Print Weight Sticker (20…)", "SuccessBtn", self._print_loose_sticker, icon_name="barcode"))
+        lb.addWidget(make_btn("Print Weight Sticker (20…)", "PrimaryBtn", self._print_loose_sticker, icon_name="barcode"))
         l4.addLayout(lb)
+        self.loose_mode_badge = QLabel("Editing the 1-unit rate updates all pack sizes (10g → 1kg / pcs) & scale barcodes automatically.")
+        self.loose_mode_badge.setStyleSheet("font-size: 11.5px; color: #4ADE80; font-weight: 500;")
+        l4.addWidget(self.loose_mode_badge)
         self.loose_tbl = make_table(
             ["Item Name", "PLU Code", "Unit", "1-Unit Rate", "Quick Pack Prices (Auto)", "Stock", "Base GTIN"],
             stretch_cols=[0, 4],
@@ -647,6 +725,7 @@ class ProductsModule(QWidget):
             or any(q in str(g).lower() for g in (it.get("extra_gtins") or []))
             or q in str(it.get("category_name") or "").lower()
             or q in str(it.get("brand_name") or "").lower()
+            or q in str(it.get("search_keywords") or "").lower()
         ]
         self.table.setRowCount(len(rows))
         for i, it in enumerate(rows):
@@ -663,14 +742,14 @@ class ProductsModule(QWidget):
             set_cell(self.table, i, 7, fmt_inr(it.get("mrp") or 0), align_right=True)
             set_cell(self.table, i, 8, f"{float(it.get('gst_rate') or 0):g}%", align_right=True)
             set_cell(self.table, i, 9, it.get("hsn_code") or "—")
-            set_cell(self.table, i, 10, ret_txt, color="#15803D" if ret else "#DC2626", bold=True)
+            set_cell(self.table, i, 10, ret_txt, color="#4ADE80" if ret else "#F87171", bold=True)
             set_cell(self.table, i, 11, "Yes" if it.get("is_loose_item") else "No")
 
     def _render_pricing(self):
         q = self.price_search.text().strip().lower()
         rows = [
             it for it in self.items
-            if not q or q in str(it.get("name") or "").lower() or q in str(it.get("barcode") or "").lower() or q in str(it.get("sku") or "").lower()
+            if not q or q in str(it.get("name") or "").lower() or q in str(it.get("barcode") or "").lower() or q in str(it.get("sku") or "").lower() or q in str(it.get("search_keywords") or "").lower()
         ]
         self.price_tbl.setRowCount(len(rows))
         for i, it in enumerate(rows):
@@ -679,7 +758,7 @@ class ProductsModule(QWidget):
             sell = float(it.get("selling_price") or 0)
             margin_rs = sell - cost
             margin_pct = (margin_rs / sell * 100.0) if sell > 0 else 0.0
-            mcol = "#DC2626" if (cost > 0 and sell < cost) else ("#15803D" if margin_pct >= 10 else "#D97706")
+            mcol = "#F87171" if (cost > 0 and sell < cost) else ("#4ADE80" if margin_pct >= 10 else "#FBBF24")
             set_cell(self.price_tbl, i, 0, it.get("name") or "—", bold=True, user_data=it)
             set_cell(self.price_tbl, i, 1, it.get("barcode") or "—")
             set_cell(self.price_tbl, i, 2, it.get("sku") or it.get("barcode") or "—")
@@ -694,12 +773,30 @@ class ProductsModule(QWidget):
     def _render_loose(self):
         if not hasattr(self, "loose_tbl"):
             return
-        loose_rows = [it for it in self.items if bool(it.get("is_loose_item"))]
+        q = self.loose_search.text().strip().lower() if hasattr(self, "loose_search") else ""
+        loose_rows = []
+        for it in self.items:
+            if not bool(it.get("is_loose_item")):
+                continue
+            if not q:
+                loose_rows.append(it)
+                continue
+            plu_str = f"{plu_for_item(it):05d}"
+            if (
+                q in str(it.get("name") or "").lower()
+                or q in str(it.get("barcode") or "").lower()
+                or q in str(it.get("sku") or "").lower()
+                or q in plu_str
+                or q in str(it.get("category_name") or "").lower()
+                or q in str(it.get("brand_name") or "").lower()
+                or q in str(it.get("search_keywords") or "").lower()
+            ):
+                loose_rows.append(it)
         self.loose_tbl.setRowCount(len(loose_rows))
         mode = str(load_config().get("loose_billing_mode") or "COUNTER_WEIGHT").upper()
         pref = str(load_config().get("weight_barcode_prefix") or "20")
         self.loose_mode_badge.setText(
-            f"Mode: {'D-Mart Pre-Packed Barcode (Prefix ' + pref + ')' if mode == 'PREPACK_BARCODE' else 'Counter Weight Popup'}  ·  "
+            f"Mode: {'Pre-Packed Weight Barcode (Prefix ' + pref + ')' if mode == 'PREPACK_BARCODE' else 'Counter Weight Popup'}  ·  "
             "Editing the 1-unit rate updates all pack sizes (10g→1kg / pcs) automatically."
         )
         for i, it in enumerate(loose_rows):

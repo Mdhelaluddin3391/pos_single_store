@@ -336,6 +336,195 @@ def build_barcode_labels(labels, protocol='auto', printer_name='', width_mm=50, 
     return build_escpos_labels(labels, paper_width=paper_width, store_name=store_name), 'escpos'
 
 
+def build_apparel_hangtag_tspl(tag, width_mm=50, height_mm=75, gap_mm=3):
+    """Native TSPL2 clothing/garment hang-tag (size grid, style, color, barcode, QR, MRP)."""
+    dots_w = int(round(width_mm * 8))
+    dots_h = int(round(height_mm * 8))
+    code = _clean_barcode(tag.get('barcode') or '8901234567890')
+    store = _clean_text(tag.get('store_name') or 'STORE', 24)
+    name = _clean_text(tag.get('name') or 'Garment Item', 24)
+    style = _clean_text(tag.get('style_code') or '', 22)
+    color = _clean_text(tag.get('color') or '', 18)
+    size = str(tag.get('size') or 'M').strip().upper()
+    fabric = _clean_text(tag.get('fabric') or '', 26)
+    wash = _clean_text(tag.get('wash_care') or '', 28)
+    net_qty = _clean_text(tag.get('net_qty') or '1 N', 16)
+    mrp = _clean_text(str(tag.get('mrp') or ''), 12)
+    copies = max(1, min(500, int(tag.get('copies') or 1)))
+    layout = str(tag.get('layout') or 'hangtag')
+
+    cmds = [
+        f'SIZE {width_mm} mm,{height_mm} mm',
+        f'GAP {gap_mm} mm,0 mm',
+        'DIRECTION 1',
+        'REFERENCE 0,0',
+        'CLS',
+    ]
+    y = 32
+    cmds.append(f'TEXT 24,{y},"3",0,1,1,"{store}"')
+    y += 32
+
+    if layout != 'washcare' and tag.get('show_size_grid', True):
+        sizes = ['S', 'M', 'L', 'XL']
+        if size not in sizes:
+            sizes = ['S', 'M', 'L', size[:4]]
+        box_w = max(58, (dots_w - 48) // len(sizes))
+        cmds.append(f'BOX 24,{y},{24 + box_w * len(sizes)},{y + 38},2')
+        for i, sz in enumerate(sizes):
+            bx = 24 + i * box_w
+            if i > 0:
+                cmds.append(f'BAR {bx},{y},2,38')
+            cmds.append(f'TEXT {bx + 18},{y + 10},"2",0,1,1,"{sz}"')
+            if sz == size:
+                cmds.append(f'REVERSE {bx + 2},{y + 2},{box_w - 4},34')
+        y += 50
+
+    if tag.get('show_style_color', True):
+        if style:
+            cmds.append(f'TEXT 24,{y},"2",0,1,1,"Style: {style}"')
+            y += 24
+        if color:
+            cmds.append(f'TEXT 24,{y},"2",0,1,1,"Color: {color}  Sz:{size}"')
+            y += 24
+
+    cmds.append(f'TEXT 24,{y},"2",0,1,1,"{name}"')
+    y += 26
+
+    if tag.get('show_net_qty', True) and net_qty:
+        cmds.append(f'TEXT 24,{y},"1",0,1,1,"Net Qty: {net_qty}"')
+        y += 20
+
+    if layout == 'washcare' or tag.get('show_wash_care', False):
+        if fabric:
+            cmds.append(f'TEXT 24,{y},"1",0,1,1,"Fabric: {fabric}"')
+            y += 18
+        if wash:
+            cmds.append(f'TEXT 24,{y},"1",0,1,1,"{wash}"')
+            y += 22
+
+    # Barcode + optional QR side-by-side
+    bc_type = 'EAN13' if _is_ean13(code) else '128'
+    if tag.get('show_qr', True) and width_mm >= 45:
+        cmds.append(f'QRCODE {dots_w - 118},{y},M,3,A,0,"{code}"')
+        cmds.append(f'BARCODE 24,{y + 8},"{bc_type}",64,1,0,2,2,"{code}"')
+        y += 102
+    else:
+        cmds.append(f'BARCODE 24,{y},"{bc_type}",68,1,0,2,2,"{code}"')
+        y += 98
+
+    if mrp and layout != 'washcare':
+        cmds.append(f'BAR 24,{y},{dots_w - 48},2')
+        y += 12
+        cmds.append(f'TEXT 24,{y},"3",0,1,1,"MRP Rs.{mrp}"')
+        y += 30
+        if tag.get('show_tax_note', True):
+            cmds.append(f'TEXT 24,{y},"1",0,1,1,"(Incl. of all taxes)"')
+
+    cmds.append(f'PRINT {copies},1')
+    return ('\r\n'.join(cmds) + '\r\n').encode('ascii', errors='replace')
+
+
+def build_apparel_hangtag_zpl(tag, width_mm=50, height_mm=75):
+    """Native ZPL II clothing/garment hang-tag for Zebra printers."""
+    dots_w = int(round(width_mm * 8))
+    dots_h = int(round(height_mm * 8))
+    code = _clean_barcode(tag.get('barcode') or '8901234567890')
+    store = _clean_text(tag.get('store_name') or 'STORE', 24)
+    name = _clean_text(tag.get('name') or 'Garment Item', 24)
+    style = _clean_text(tag.get('style_code') or '', 22)
+    color = _clean_text(tag.get('color') or '', 18)
+    size = str(tag.get('size') or 'M').strip().upper()
+    fabric = _clean_text(tag.get('fabric') or '', 26)
+    wash = _clean_text(tag.get('wash_care') or '', 28)
+    net_qty = _clean_text(tag.get('net_qty') or '1 N', 16)
+    mrp = _clean_text(str(tag.get('mrp') or ''), 12)
+    copies = max(1, min(500, int(tag.get('copies') or 1)))
+    layout = str(tag.get('layout') or 'hangtag')
+
+    zpl = ['^XA', f'^PW{dots_w}', f'^LL{dots_h}', '^LH0,0']
+    y = 26
+    zpl.append(f'^FO24,{y}^A0N,28,28^FD{store}^FS')
+    y += 38
+    if layout != 'washcare' and tag.get('show_size_grid', True):
+        sizes = ['S', 'M', 'L', 'XL']
+        if size not in sizes:
+            sizes = ['S', 'M', 'L', size[:4]]
+        bw = max(56, (dots_w - 48) // len(sizes))
+        for i, sz in enumerate(sizes):
+            bx = 24 + i * bw
+            if sz == size:
+                zpl.append(f'^FO{bx},{y}^GB{bw},36,36^FS')
+                zpl.append(f'^FO{bx + 16},{y + 8}^A0N,22,22^FR^FD{sz}^FS')
+            else:
+                zpl.append(f'^FO{bx},{y}^GB{bw},36,2^FS')
+                zpl.append(f'^FO{bx + 16},{y + 8}^A0N,22,22^FD{sz}^FS')
+        y += 48
+    if tag.get('show_style_color', True):
+        if style:
+            zpl.append(f'^FO24,{y}^A0N,20,20^FDStyle: {style}^FS')
+            y += 24
+        if color:
+            zpl.append(f'^FO24,{y}^A0N,20,20^FDColor: {color}  Size: {size}^FS')
+            y += 24
+    zpl.append(f'^FO24,{y}^A0N,22,22^FD{name}^FS')
+    y += 28
+    if tag.get('show_net_qty', True) and net_qty:
+        zpl.append(f'^FO24,{y}^A0N,18,18^FDNet Qty: {net_qty}^FS')
+        y += 22
+    if layout == 'washcare' or tag.get('show_wash_care', False):
+        if fabric:
+            zpl.append(f'^FO24,{y}^A0N,18,18^FDFabric: {fabric}^FS')
+            y += 20
+        if wash:
+            zpl.append(f'^FO24,{y}^A0N,18,18^FD{wash}^FS')
+            y += 24
+    bc_cmd = '^BEN,64,Y,N' if _is_ean13(code) else '^BCN,64,Y,N,N'
+    if tag.get('show_qr', True) and width_mm >= 45:
+        zpl.append(f'^FO{dots_w - 118},{y}^BQN,2,3^FDLA,{code}^FS')
+        zpl.append(f'^FO24,{y + 8}^BY2{bc_cmd}^FD{code}^FS')
+        y += 108
+    else:
+        zpl.append(f'^FO24,{y}^BY2{bc_cmd}^FD{code}^FS')
+        y += 102
+    if mrp and layout != 'washcare':
+        zpl.append(f'^FO24,{y}^GB{dots_w - 48},2,2^FS')
+        y += 12
+        zpl.append(f'^FO24,{y}^A0N,32,32^FDMRP Rs.{mrp}^FS')
+        y += 34
+        if tag.get('show_tax_note', True):
+            zpl.append(f'^FO24,{y}^A0N,16,16^FD(Incl. of all taxes)^FS')
+    zpl.append(f'^PQ{copies}')
+    zpl.append('^XZ')
+    return '\n'.join(zpl).encode('ascii', errors='replace')
+
+
+def build_apparel_hangtag(tag, protocol='auto', printer_name='', width_mm=50, height_mm=75, gap_mm=3, paper_width='58mm'):
+    """Unified apparel hang-tag generator returning (raw_bytes, resolved_protocol)."""
+    proto = str(protocol or 'auto').strip().lower()
+    if proto not in ('tspl', 'zpl', 'escpos'):
+        proto = detect_label_protocol(printer_name)
+    if proto == 'zpl':
+        return build_apparel_hangtag_zpl(tag, width_mm=width_mm, height_mm=height_mm), 'zpl'
+    if proto == 'tspl':
+        return build_apparel_hangtag_tspl(tag, width_mm=width_mm, height_mm=height_mm, gap_mm=gap_mm), 'tspl'
+    # ESC/POS fallback maps cleanly to structured receipt label
+    sub_parts = [f"Sz:{tag.get('size') or 'M'}"]
+    if tag.get('color'):
+        sub_parts.append(str(tag['color']))
+    if tag.get('style_code'):
+        sub_parts.append(str(tag['style_code']))
+    mapped = [{
+        'name': tag.get('name') or 'Garment Item',
+        'barcode': tag.get('barcode') or '8901234567890',
+        'subtitle': ' · '.join(sub_parts),
+        'mrp': tag.get('mrp') or '',
+        'price': tag.get('mrp') or '',
+        'qty': int(tag.get('copies') or 1),
+        'store_name': tag.get('store_name') or '',
+    }]
+    return build_escpos_labels(mapped, paper_width=paper_width, store_name=tag.get('store_name') or ''), 'escpos'
+
+
 def build_test_label(store_name='ExiDash Store', protocol='auto', printer_name='', width_mm=50, height_mm=25, paper_width='58mm'):
     sample = [{
         'name': 'Test Barcode Sticker',

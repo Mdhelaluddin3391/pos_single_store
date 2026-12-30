@@ -23,6 +23,7 @@ from ..widgets.common import (
     make_kpi_card,
     make_page_header,
     make_table,
+    make_table_search,
     set_cell,
     show_error,
     show_info,
@@ -284,6 +285,7 @@ class OffersModule(QWidget):
         l1.addLayout(mbar)
         self.mile_tbl = make_table(["Milestone Name", "Spend Goal", "Min Bill", "Profit Share %", "Max Cap", "Used", "Status"], stretch_cols=[0])
         self.mile_tbl.doubleClicked.connect(lambda _: self._edit_milestone())
+        mbar.addWidget(make_table_search(self.mile_tbl, "Search milestones…"))
         l1.addWidget(self.mile_tbl, 1)
         self.tabs.addTab(t1, "Loyalty Milestones")
 
@@ -298,6 +300,7 @@ class OffersModule(QWidget):
         l2.addLayout(dbar)
         self.tier_tbl = make_table(["Tier Name", "Min Bill", "Type", "Value", "Max Cap", "Status"], stretch_cols=[0])
         self.tier_tbl.doubleClicked.connect(lambda _: self._edit_tier())
+        dbar.addWidget(make_table_search(self.tier_tbl, "Search discount tiers…"))
         l2.addWidget(self.tier_tbl, 1)
         self.tabs.addTab(t2, "Discount Tiers")
 
@@ -312,6 +315,7 @@ class OffersModule(QWidget):
         l3.addLayout(gbar)
         self.gift_tbl = make_table(["Campaign", "Gift Item", "Min Bill", "Min Margin %", "Used / Cap", "Status"], stretch_cols=[0, 1])
         self.gift_tbl.doubleClicked.connect(lambda _: self._edit_gift())
+        gbar.addWidget(make_table_search(self.gift_tbl, "Search gift campaigns…"))
         l3.addWidget(self.gift_tbl, 1)
         self.tabs.addTab(t3, "Gift Campaigns")
 

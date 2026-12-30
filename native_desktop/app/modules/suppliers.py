@@ -25,6 +25,7 @@ from ..widgets.common import (
     make_kpi_card,
     make_page_header,
     make_table,
+    make_table_search,
     set_cell,
     show_error,
     show_info,
@@ -365,28 +366,30 @@ class SuppliersModule(QWidget):
         ab.addWidget(make_btn("Generate Auto POs", "PrimaryBtn", self._run_auto_po))
         la.addLayout(ab)
         self.auto_tbl = make_table(["Supplier", "Low Stock Items", "Out of Stock", "Suggested Action"], stretch_cols=[0, 3])
+        ab.addWidget(make_table_search(self.auto_tbl, "Search supplier…"))
         la.addWidget(self.auto_tbl, 1)
         self.tabs.addTab(t_auto, "Auto-Reorder")
 
         # Tab 4: Distributor Invoices & Payables
         t3 = QWidget(); l3 = QVBoxLayout(t3); l3.setContentsMargins(14, 14, 14, 14); l3.setSpacing(10)
+        self.inv_tbl = make_table(["Bill / Invoice", "Vendor", "Due Date", "Total", "Remaining Due", "Status"], stretch_cols=[1])
+        self.inv_tbl.doubleClicked.connect(lambda _: self._pay_vendor_inv())
         pr = QHBoxLayout()
+        pr.addWidget(make_table_search(self.inv_tbl, "Search invoice or vendor…"), 1)
         pr.addStretch()
         pr.addWidget(make_btn("Record Vendor Payment", "SuccessBtn", self._pay_vendor_inv, icon_name="cash"))
         l3.addLayout(pr)
-        self.inv_tbl = make_table(["Bill / Invoice", "Vendor", "Due Date", "Total", "Remaining Due", "Status"], stretch_cols=[1])
-        self.inv_tbl.doubleClicked.connect(lambda _: self._pay_vendor_inv())
         l3.addWidget(self.inv_tbl, 1)
         self.tabs.addTab(t3, "Payables && Invoices")
 
         # Tab 5: Supplier Returns & Debit Notes
         t_ret = QWidget(); lr = QVBoxLayout(t_ret); lr.setContentsMargins(14, 14, 14, 14); lr.setSpacing(8)
+        self.sret_tbl = make_table(["Debit Note #", "Date", "Supplier", "Item", "Qty", "Cost", "Total", "Reason"], stretch_cols=[3])
         rb = QHBoxLayout()
-        rb.addWidget(QLabel("Return damaged/expired stock back to suppliers and auto-post Debit Notes to Double-Entry Books."))
+        rb.addWidget(make_table_search(self.sret_tbl, "Search debit note, supplier, or item…"), 1)
         rb.addStretch()
         rb.addWidget(make_btn("+ New Debit Note", "DangerBtn", self._create_supplier_return))
         lr.addLayout(rb)
-        self.sret_tbl = make_table(["Debit Note #", "Date", "Supplier", "Item", "Qty", "Cost", "Total", "Reason"], stretch_cols=[3])
         lr.addWidget(self.sret_tbl, 1)
         self.tabs.addTab(t_ret, "Returns && Debit Notes")
 

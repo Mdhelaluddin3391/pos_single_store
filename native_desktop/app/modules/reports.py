@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QScrollArea,
     QSplitter,
     QTabWidget,
@@ -384,6 +385,12 @@ class ReportsModule(QWidget):
         self.period_cb.addItem("All Time", "all_time")
         self.period_cb.setCurrentIndex(2)
         self.period_cb.currentIndexChanged.connect(lambda _: self.on_show())
+        self.global_search_in = QLineEdit()
+        self.global_search_in.setPlaceholderText("Search active report tab…")
+        self.global_search_in.setClearButtonEnabled(True)
+        self.global_search_in.setFixedWidth(240)
+        self.global_search_in.textChanged.connect(self._filter_active_tables)
+        actions.addWidget(self.global_search_in)
         actions.addWidget(self.period_cb)
         actions.addWidget(make_btn("Export CSV…", "", self._export_active))
         actions.addWidget(make_btn("Refresh", "PrimaryBtn", self.on_show, icon_name="refresh"))
@@ -405,6 +412,7 @@ class ReportsModule(QWidget):
 
         # 8-Tab Enterprise Analytics Hub
         self.tabs = QTabWidget()
+        self.tabs.currentChanged.connect(lambda _: self._filter_active_tables())
         root.addWidget(self.tabs, 1)
 
         # 1. Graphical P&L Overview
@@ -871,6 +879,22 @@ class ReportsModule(QWidget):
             set_cell(self.acc_tbl, i, 0, cat, bold=True, color=col)
             set_cell(self.acc_tbl, i, 1, line, bold=True)
             set_cell(self.acc_tbl, i, 2, val, align_right=True, bold=True)
+
+    def _filter_active_tables(self, text: str = ""):
+        q = (text or self.global_search_in.text()).strip().lower()
+        cur = self.tabs.currentWidget()
+        if not cur:
+            return
+        for tbl in cur.findChildren(QTableWidget):
+            for r in range(tbl.rowCount()):
+                if not q:
+                    tbl.setRowHidden(r, False)
+                    continue
+                hit = any(
+                    (tbl.item(r, c) is not None and q in tbl.item(r, c).text().lower())
+                    for c in range(tbl.columnCount())
+                )
+                tbl.setRowHidden(r, not hit)
 
     def _export_active(self):
         idx = self.tabs.currentIndex()

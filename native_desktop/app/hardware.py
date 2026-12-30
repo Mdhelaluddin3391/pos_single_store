@@ -55,6 +55,106 @@ def list_printers() -> tuple[list[str], str | None]:
     return [], None
 
 
+def _has_linux_usb_printer() -> bool:
+    """Instant zero-root check for any physically attached USB Printer Class (0x07) device."""
+    import glob
+    if glob.glob("/dev/usb/lp*"):
+        return True
+    for p in glob.glob("/sys/bus/usb/devices/*/bInterfaceClass"):
+        try:
+            if open(p, "r", encoding="utf-8", errors="ignore").read().strip().lower() == "07":
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def get_printer_connection_status(printer_name: str | None) -> tuple[str, str]:
+    """Cross-platform check for whether a printer is ACTUALLY plugged in / reachable right now.
+    Returns (state, label):
+      state in {'connected', 'disconnected', 'not_selected'}
+    """
+    import socket
+    import subprocess
+    import sys
+
+    name = str(printer_name or "").strip()
+    if not name:
+        return "not_selected", "Not selected"
+
+    # Network / RAW TCP:9100 printer — real TCP handshake check
+    if name.lower().startswith("tcp://"):
+        raw = name[6:].strip().rstrip("/")
+        host, _, port_s = raw.partition(":")
+        port = int(port_s) if port_s.isdigit() else 9100
+        try:
+            with socket.create_connection((host, port), timeout=0.9):
+                return "connected", f"LAN Online ({host}:{port})"
+        except OSError:
+            return "disconnected", f"LAN Offline ({host}:{port})"
+
+    # Windows: PowerShell WorkOffline + PrinterStatus check (no console flash)
+    if sys.platform.startswith("win"):
+        try:
+            cf = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            ps = (
+                f"$p=Get-Printer -Name '{name.replace(chr(39), '')}' -ErrorAction SilentlyContinue; "
+                "if($p){Write-Output ($p.WorkOffline.ToString() + '|' + $p.PrinterStatus)}else{Write-Output 'MISSING'}"
+            )
+            out = subprocess.check_output(
+                ["powershell", "-NoProfile", "-Command", ps],
+                stderr=subprocess.DEVNULL,
+                timeout=3.0,
+                creationflags=cf,
+            ).decode("utf-8", errors="ignore").strip()
+            if out == "MISSING" or not out:
+                return "disconnected", "Not found"
+            work_off, _, status = out.partition("|")
+            if work_off.lower() == "true" or status.lower() in ("offline", "error", "notavailable"):
+                return "disconnected", "Installed, Offline / Unplugged"
+            return "connected", f"Connected ({name[:18]})"
+        except Exception:
+            return "disconnected", "Could not verify"
+
+    # Linux & macOS (CUPS): check real queue state + physical USB printer presence
+    try:
+        printers, _ = list_printers()
+        if printers and name not in printers:
+            return "disconnected", "Not installed"
+
+        p_out = subprocess.check_output(
+            ["lpstat", "-p", "-l", name],
+            stderr=subprocess.STDOUT,
+            timeout=2.0,
+        ).decode("utf-8", errors="ignore").lower()
+        offline_hints = (
+            "waiting for printer to become available",
+            "not connected",
+            "unplugged",
+            "unable to open",
+            "unable to locate",
+            "offline",
+            "disabled",
+        )
+        if any(h in p_out for h in offline_hints):
+            return "disconnected", "Installed, unplugged / offline"
+
+        v_out = subprocess.check_output(
+            ["lpstat", "-v", name],
+            stderr=subprocess.STDOUT,
+            timeout=2.0,
+        ).decode("utf-8", errors="ignore").lower()
+        if "usb://" in v_out and sys.platform.startswith("linux"):
+            if not _has_linux_usb_printer():
+                return "disconnected", "Installed, USB unplugged"
+
+        return "connected", f"Connected ({name[:18]})"
+    except Exception:
+        if sys.platform.startswith("linux") and not _has_linux_usb_printer():
+            return "disconnected", "USB unplugged"
+        return "disconnected", "Offline / Unreachable"
+
+
 def _dispatch_raw(raw_bytes: bytes, printer_name: str | None = None, label: str = "Job") -> tuple[bool, str]:
     if not thermal:
         return False, "Thermal hardware module unavailable."
@@ -179,6 +279,32 @@ def print_barcode_labels(
         return _dispatch_raw(raw, p_name, label=f"Barcode labels ({used_proto})")
     except Exception as exc:
         return False, str(exc)
+
+
+def print_apparel_hangtag(
+    tag: dict,
+    printer_name: str | None = None,
+    protocol: str | None = None,
+    width_mm: int = 50,
+    height_mm: int = 75,
+    gap_mm: int = 3,
+) -> tuple[bool, str]:
+    if not label_gen or not hasattr(label_gen, "build_apparel_hangtag"):
+        return False, "Apparel hang-tag module is not available."
+    cfg = load_config()
+    target = (printer_name or cfg.get("label_printer_name") or cfg.get("printer_name") or "").strip() or None
+    proto = protocol or cfg.get("label_protocol") or "auto"
+    raw, used = label_gen.build_apparel_hangtag(
+        tag,
+        protocol=proto,
+        printer_name=target or "",
+        width_mm=width_mm,
+        height_mm=height_mm,
+        gap_mm=gap_mm,
+        paper_width=cfg.get("paper_width") or "58mm",
+    )
+    ok, msg = _dispatch_raw(raw, printer_name=target, label=f"Apparel hang-tag ({used.upper()})")
+    return ok, msg
 
 
 def print_test_label(

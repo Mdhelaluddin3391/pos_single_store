@@ -30,6 +30,7 @@ from ..widgets.common import (
     make_kpi_card,
     make_page_header,
     make_table,
+    make_table_search,
     set_cell,
     show_error,
     show_info,
@@ -803,6 +804,7 @@ class FinanceModule(QWidget):
         t3_bar.addStretch()
         l3.addLayout(t3_bar)
         self.tx_tbl = make_table(["Date", "Type", "Account", "Payee", "Amount", "Ref #", "Notes"], stretch_cols=[1, 6])
+        t3_bar.addWidget(make_table_search(self.tx_tbl, "Search transfers…"))
         l3.addWidget(self.tx_tbl, 1)
         self.tabs.addTab(t3, "Cash && Bank Transfers")
 
@@ -810,7 +812,12 @@ class FinanceModule(QWidget):
         t4 = QWidget()
         l4 = QVBoxLayout(t4)
         l4.setContentsMargins(12, 12, 12, 12)
+        l4.setSpacing(8)
         self.pay_tbl = make_table(["Date", "Staff", "Type", "Month", "Gross", "Advance", "Net Paid", "Mode"], stretch_cols=[1])
+        p4_bar = QHBoxLayout()
+        p4_bar.addWidget(make_table_search(self.pay_tbl, "Search staff, month, or mode…"), 1)
+        p4_bar.addStretch()
+        l4.addLayout(p4_bar)
         l4.addWidget(self.pay_tbl, 1)
         self.tabs.addTab(t4, "Staff Payroll")
 
@@ -949,6 +956,7 @@ class FinanceModule(QWidget):
         self.acc_subtabs.addTab(self.pl_tbl, "Profit && Loss")
         self.bs_tbl = make_table(["Section", "Code", "Account", "Amount"], stretch_cols=[2], row_height=32)
         self.acc_subtabs.addTab(self.bs_tbl, "Balance Sheet")
+        ab.addWidget(make_table_search([self.tb_tbl, self.jv_tbl, self.pl_tbl, self.bs_tbl], "Search accounts / vouchers…"))
         l6.addWidget(self.acc_subtabs, 1)
         self.tabs.addTab(t6, "Double-Entry Books")
         self._coa_list: list[dict] = []
