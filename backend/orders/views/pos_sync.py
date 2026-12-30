@@ -30,29 +30,21 @@ class POSRemoteScanView(APIView):
         return s[:40]
 
     def get(self, request):
-        """Fail-safe endpoint for fetching recent remote scans (scoped per store & optional counter_name)."""
+        """Fetch recent remote scans strictly scoped per store & counter_name (zero cross-counter leaks)."""
         from core.utils.stores import resolve_authorized_store_id
         sid, err = resolve_authorized_store_id(request)
         if err:
             return err
         c_slug = self._counter_slug(request.query_params.get('counter_name') or request.query_params.get('counter'))
-        store_scans = cache.get(f'pos_recent_scans_{sid}', [])
         if c_slug:
             counter_scans = cache.get(f'pos_recent_scans_{sid}_{c_slug}', [])
-            # Merge counter-dedicated scans with untargeted legacy scans (no counter_name set)
-            untargeted = [s for s in (store_scans if isinstance(store_scans, list) else []) if not s.get('counter_slug')]
-            seen = set()
-            merged = []
-            for s in (list(counter_scans) + untargeted):
-                k = s.get('scan_id')
-                if k and k in seen:
-                    continue
-                if k:
-                    seen.add(k)
-                merged.append(s)
-            merged.sort(key=lambda x: float(x.get('timestamp') or 0), reverse=True)
-            return Response({"scans": merged[:15], "counter": c_slug})
-        return Response({"scans": store_scans})
+            if not isinstance(counter_scans, list):
+                counter_scans = []
+            return Response({"scans": counter_scans[:15], "counter": c_slug})
+        store_scans = cache.get(f'pos_recent_scans_{sid}', [])
+        if not isinstance(store_scans, list):
+            store_scans = []
+        return Response({"scans": store_scans[:15]})
 
     def post(self, request):
         raw_barcode = request.data.get('barcode')
@@ -77,7 +69,7 @@ class POSRemoteScanView(APIView):
 
         # Do not broadcast if it's just a connection verification ping
         if barcode == 'PING':
-            return Response({"status": "ok"})
+            return Response({"status": "ok", "counter": c_slug, "counter_name": str(raw_counter).strip()[:40]})
 
         # Resilient multi-candidate product resolution (checks lean PosItem first, then Online Product)
         product = None

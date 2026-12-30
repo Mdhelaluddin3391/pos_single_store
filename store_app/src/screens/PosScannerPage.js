@@ -47,6 +47,11 @@ export default function PosScannerPage({ navigation }) {
   const setGlobalScannerMode = useSettingsStore(state => state.setScannerMode);
   const globalScanMethod = useSettingsStore(state => state.scanMethod);
   const setGlobalScanMethod = useSettingsStore(state => state.setScanMethod);
+  const counterName = useSettingsStore(state => state.counterName) || 'Counter 1';
+  const setCounterName = useSettingsStore(state => state.setCounterName);
+  const counterNameRef = useRef(counterName);
+  counterNameRef.current = counterName;
+  const COUNTER_CHOICES = ['Counter 1', 'Counter 2', 'Counter 3', 'Counter 4'];
   const isGlobalServerOffline = useServerStatusStore(state => state.isServerOffline);
   const isQrModalVisible = usePosDisplayStore(state => state.isModalVisible);
 
@@ -197,7 +202,11 @@ export default function PosScannerPage({ navigation }) {
     
     // Test backend connection on entry
     const userStore = getActiveStoreId();
-    storeApi.post('/orders/pos_remote_scan/', { barcode: 'PING', store_id: userStore }, { timeout: 8000, validateStatus: () => true })
+    storeApi.post('/orders/pos_remote_scan/', {
+      barcode: 'PING',
+      store_id: userStore,
+      counter_name: counterNameRef.current,
+    }, { timeout: 8000, validateStatus: () => true })
       .then((res) => {
         if (isMountedRef.current) {
           const ok = res.status < 500;
@@ -323,7 +332,8 @@ export default function PosScannerPage({ navigation }) {
       // Fast 3500ms timeout prevents network hitches from freezing the scanner
       storeApi.post('/orders/pos_remote_scan/', {
         barcode: nextBarcode,
-        store_id: userStore
+        store_id: userStore,
+        counter_name: counterNameRef.current,
       }, { timeout: 3500 })
         .then(() => {
           if (!isMountedRef.current) return;
@@ -458,6 +468,32 @@ export default function PosScannerPage({ navigation }) {
             <Camera size={16} color="#00E676" style={{ marginRight: 5 }} />
             <Text style={styles.modeToggleText}>Camera</Text>
           </TouchableOpacity>
+        </View>
+
+        {/* Paired POS Counter Selector (isolates multi-counter stores) */}
+        <View style={{ flexDirection: 'row', justifyContent: 'center', gap: 8, paddingHorizontal: 14, paddingBottom: 10 }}>
+          {COUNTER_CHOICES.map((cname) => {
+            const active = counterName === cname;
+            return (
+              <TouchableOpacity
+                key={cname}
+                onPress={() => setCounterName(cname)}
+                activeOpacity={0.8}
+                style={{
+                  paddingHorizontal: 10,
+                  paddingVertical: 5,
+                  borderRadius: 12,
+                  backgroundColor: active ? '#064E3B' : '#1F2937',
+                  borderWidth: 1,
+                  borderColor: active ? '#10B981' : '#374151',
+                }}
+              >
+                <Text style={{ fontSize: 11, fontWeight: '700', color: active ? '#A7F3D0' : '#9CA3AF' }}>
+                  {cname}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
         </View>
 
         {/* Center Scanner Body */}
@@ -694,6 +730,30 @@ export default function PosScannerPage({ navigation }) {
                 <SwitchCamera size={20} color="#FFF" />
               </TouchableOpacity>
             </View>
+          </View>
+          <View pointerEvents="box-none" style={{ flexDirection: 'row', justifyContent: 'center', gap: 6, marginTop: 8, paddingHorizontal: 12 }}>
+            {COUNTER_CHOICES.map((cname) => {
+              const active = counterName === cname;
+              return (
+                <TouchableOpacity
+                  key={cname}
+                  onPress={() => setCounterName(cname)}
+                  activeOpacity={0.8}
+                  style={{
+                    paddingHorizontal: 10,
+                    paddingVertical: 4,
+                    borderRadius: 12,
+                    backgroundColor: active ? 'rgba(6, 78, 59, 0.92)' : 'rgba(17, 24, 39, 0.78)',
+                    borderWidth: 1,
+                    borderColor: active ? '#10B981' : 'rgba(255,255,255,0.22)',
+                  }}
+                >
+                  <Text style={{ fontSize: 10.5, fontWeight: '700', color: active ? '#A7F3D0' : '#E5E7EB' }}>
+                    {cname}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
           </View>
         </SafeAreaView>
 

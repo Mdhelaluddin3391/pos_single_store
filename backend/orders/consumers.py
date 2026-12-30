@@ -255,6 +255,8 @@ class POSScannerConsumer(AsyncWebsocketConsumer):
             'scan_id': event.get('scan_id'),
             'timestamp': event.get('timestamp'),
             'store_id': event.get('store_id'),
+            'counter_name': event.get('counter_name') or '',
+            'counter_slug': event.get('counter_slug') or '',
             'error': event.get('error')
         }
         await self.send(text_data=json.dumps(payload))

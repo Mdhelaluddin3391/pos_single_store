@@ -1,9 +1,11 @@
 import { create } from 'zustand';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { usePosDisplayStore } from './usePosDisplayStore';
 
 export const useSettingsStore = create((set) => ({
   scannerMode: 'CAMERA', // 'CAMERA' | 'LASER'
   scanMethod: 'TRIGGER', // 'TRIGGER' (button click / tap to scan) by default | 'AUTO' (continuous)
+  counterName: 'Counter 1', // Paired POS terminal name (matches Desktop Settings -> Counter Name)
   isFlashlightEnabled: false,
   isBeepEnabled: true,
   isLoaded: false,
@@ -15,17 +17,25 @@ export const useSettingsStore = create((set) => ({
         'scanMethod',
         'isFlashlightEnabled',
         'isBeepEnabled',
+        'counterName',
       ]);
       const storedMode = pairs[0]?.[1];
       const storedScanMethod = pairs[1]?.[1];
       const storedFlashlight = pairs[2]?.[1];
       const storedBeep = pairs[3]?.[1];
+      const storedCounter = pairs[4]?.[1];
       
       const updates = {};
       if (storedMode) updates.scannerMode = storedMode;
       if (storedScanMethod) updates.scanMethod = storedScanMethod;
       if (storedFlashlight !== null) updates.isFlashlightEnabled = storedFlashlight === 'true';
       if (storedBeep !== null) updates.isBeepEnabled = storedBeep === 'true';
+      if (storedCounter && storedCounter.trim()) {
+        updates.counterName = storedCounter.trim();
+        usePosDisplayStore.getState().setPairedCounterName(storedCounter.trim());
+      } else {
+        usePosDisplayStore.getState().setPairedCounterName('Counter 1');
+      }
       
       if (Object.keys(updates).length > 0) {
         set(updates);
@@ -34,6 +44,17 @@ export const useSettingsStore = create((set) => ({
       console.error('Failed to load settings', e);
     } finally {
       set({ isLoaded: true });
+    }
+  },
+
+  setCounterName: async (name) => {
+    const clean = String(name || 'Counter 1').trim() || 'Counter 1';
+    set({ counterName: clean });
+    usePosDisplayStore.getState().setPairedCounterName(clean);
+    try {
+      await AsyncStorage.setItem('counterName', clean);
+    } catch (e) {
+      console.error('Failed to save counter name', e);
     }
   },
 
