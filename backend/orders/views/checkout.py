@@ -1488,8 +1488,33 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.Li
             norm_p = normalize_phone(customer_phone)
             final_order_phone = norm_p or customer_phone or (customer_check.phone if customer_check else None)
 
-            from ..models import POSShift
+            from ..models import POSShift, PosTerminal
             raw_counter = str(request.data.get('counter_name') or request.data.get('terminal_name') or '').strip()[:50]
+            raw_tid = str(request.data.get('terminal_id') or '').strip().upper()
+            term_obj = None
+            if raw_tid:
+                term_obj = PosTerminal.objects.filter(store=store, terminal_id__iexact=raw_tid).first()
+            if term_obj is None and raw_counter:
+                term_obj = PosTerminal.objects.filter(store=store, name__iexact=raw_counter).first()
+            if term_obj is not None:
+                if not term_obj.is_active:
+                    return Response(
+                        {'error': f'Counter "{term_obj.name}" ({term_obj.terminal_id}) is disabled by Admin.'},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
+                if (
+                    term_obj.lock_to_assigned_cashier
+                    and term_obj.assigned_cashier_id
+                    and not getattr(request.user, 'is_superuser', False)
+                    and str(getattr(request.user, 'role', '')).upper() not in ('ADMIN', 'CEO', 'MANAGER', 'STORE_SUPERVISOR')
+                    and request.user.id != term_obj.assigned_cashier_id
+                ):
+                    return Response(
+                        {'error': f'Counter "{term_obj.name}" is locked to another cashier.'},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
+                if not raw_counter:
+                    raw_counter = term_obj.name
             active_shift = None
             if raw_counter:
                 active_shift = (
@@ -1504,6 +1529,8 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.Li
                     .first()
                 )
             eff_counter = raw_counter or (active_shift.counter_name if active_shift else '')
+            if term_obj and term_obj.invoice_prefix_override and not passed_inv:
+                invoice_number = f"{term_obj.invoice_prefix_override}-{today.strftime('%Y%m%d')}-{uid_short}"
 
             order = Order.objects.create(
                 user=None,

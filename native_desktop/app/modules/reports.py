@@ -588,6 +588,35 @@ class ReportsModule(QWidget):
         idx = self.tabs.addTab(ac_w, "Double-Entry Snapshot")
         self._tab_primary_table[idx] = self.acc_tbl
 
+        # 9. Counters & Cashiers Performance
+        cc_w = QWidget()
+        cc_l = QVBoxLayout(cc_w)
+        cc_l.setContentsMargins(10, 10, 10, 10)
+        cc_l.setSpacing(10)
+        self.cc_sum_lbl = QLabel("Counter-wise & Cashier-wise Sales, Returns & Payment Split")
+        self.cc_sum_lbl.setWordWrap(True)
+        cc_l.addWidget(self.cc_sum_lbl)
+        lbl_ctr = QLabel("By POS Counter / Terminal")
+        lbl_ctr.setStyleSheet("font-size: 12.5px; font-weight: 700; color: #E2E8F0;")
+        cc_l.addWidget(lbl_ctr)
+        self.ctr_rep_tbl = make_table(
+            ["Terminal ID", "Counter", "Bills", "Returns", "Cash", "UPI / Card", "Pay Later", "Split", "Avg Bill", "Gross Sales"],
+            stretch_cols=[1],
+            row_height=32,
+        )
+        cc_l.addWidget(self.ctr_rep_tbl, 1)
+        lbl_cash = QLabel("By Cashier / Staff")
+        lbl_cash.setStyleSheet("font-size: 12.5px; font-weight: 700; color: #E2E8F0;")
+        cc_l.addWidget(lbl_cash)
+        self.cash_rep_tbl = make_table(
+            ["Cashier", "Role", "Bills", "Returns", "Cash", "UPI / Card", "Pay Later", "Split", "Avg Bill", "Gross Sales"],
+            stretch_cols=[0],
+            row_height=32,
+        )
+        cc_l.addWidget(self.cash_rep_tbl, 1)
+        idx = self.tabs.addTab(cc_w, "Counters && Cashiers")
+        self._tab_primary_table[idx] = self.ctr_rep_tbl
+
     def on_show(self):
         flt = self.period_cb.currentData() or "30d"
         sid = load_config().get("active_store_id")
@@ -602,6 +631,18 @@ class ReportsModule(QWidget):
                     out[ep] = api.get(f"/admin/analytics/{ep}/", params=params, timeout=10.0)
                 except Exception:
                     out[ep] = {}
+            # Counter-wise & Cashier-wise report (date range derived from period filter)
+            from datetime import date, timedelta
+            end_d = date.today()
+            days_map = {"today": 0, "7d": 6, "30d": 29, "90d": 89, "365d": 364, "all": 3650}
+            span = days_map.get(str(flt).lower(), 29)
+            t_params = {"start_date": (end_d - timedelta(days=span)).isoformat(), "end_date": end_d.isoformat()}
+            if sid:
+                t_params["store_id"] = sid
+            try:
+                out["terminals_report"] = api.get("/orders/terminals/report/", params=t_params, timeout=10.0)
+            except Exception:
+                out["terminals_report"] = {}
             return out
 
         run_async(
@@ -619,7 +660,7 @@ class ReportsModule(QWidget):
             else "font-size: 12px; font-weight: 700; color: #172B4D; padding: 7px 10px; "
             "background: #F1F5F9; border: 1px solid #E2E8F0; border-radius: 7px;"
         )
-        for lbl in (self.gst_sum_lbl, self.cu_sum_lbl, self.inv_sum_lbl):
+        for lbl in (self.gst_sum_lbl, self.cu_sum_lbl, self.inv_sum_lbl, self.cc_sum_lbl):
             lbl.setStyleSheet(banner_css)
 
         ov_wrap = data.get("overview") or {}
@@ -879,6 +920,41 @@ class ReportsModule(QWidget):
             set_cell(self.acc_tbl, i, 0, cat, bold=True, color=col)
             set_cell(self.acc_tbl, i, 1, line, bold=True)
             set_cell(self.acc_tbl, i, 2, val, align_right=True, bold=True)
+
+        # 9. Counters & Cashiers Performance
+        tr = data.get("terminals_report") or {}
+        by_c = tr.get("by_counter") or []
+        by_u = tr.get("by_cashier") or []
+        if tr.get("start_date") and tr.get("end_date"):
+            self.cc_sum_lbl.setText(
+                f"Period: {tr.get('start_date')} to {tr.get('end_date')}  ·  "
+                f"{len(by_c)} counter(s) active  ·  {len(by_u)} cashier(s) billed"
+            )
+        self.ctr_rep_tbl.setRowCount(len(by_c))
+        for i, r in enumerate(by_c):
+            set_cell(self.ctr_rep_tbl, i, 0, str(r.get("terminal_id") or "—"), bold=True, color="#93C5FD")
+            set_cell(self.ctr_rep_tbl, i, 1, str(r.get("label") or "—"), bold=True)
+            set_cell(self.ctr_rep_tbl, i, 2, str(int(r.get("bills") or 0)), align_right=True)
+            set_cell(self.ctr_rep_tbl, i, 3, str(int(r.get("returns") or 0)), align_right=True, color=red if r.get("returns") else None)
+            set_cell(self.ctr_rep_tbl, i, 4, fmt_inr(r.get("cash") or 0), align_right=True)
+            set_cell(self.ctr_rep_tbl, i, 5, fmt_inr(r.get("upi_card") or 0), align_right=True)
+            set_cell(self.ctr_rep_tbl, i, 6, fmt_inr(r.get("pay_later") or 0), align_right=True)
+            set_cell(self.ctr_rep_tbl, i, 7, fmt_inr(r.get("split") or 0), align_right=True)
+            set_cell(self.ctr_rep_tbl, i, 8, fmt_inr(r.get("avg_bill") or 0), align_right=True)
+            set_cell(self.ctr_rep_tbl, i, 9, fmt_inr(r.get("gross_sales") or 0), align_right=True, bold=True, color=green)
+
+        self.cash_rep_tbl.setRowCount(len(by_u))
+        for i, r in enumerate(by_u):
+            set_cell(self.cash_rep_tbl, i, 0, str(r.get("label") or "—"), bold=True)
+            set_cell(self.cash_rep_tbl, i, 1, str(r.get("role") or "—"))
+            set_cell(self.cash_rep_tbl, i, 2, str(int(r.get("bills") or 0)), align_right=True)
+            set_cell(self.cash_rep_tbl, i, 3, str(int(r.get("returns") or 0)), align_right=True, color=red if r.get("returns") else None)
+            set_cell(self.cash_rep_tbl, i, 4, fmt_inr(r.get("cash") or 0), align_right=True)
+            set_cell(self.cash_rep_tbl, i, 5, fmt_inr(r.get("upi_card") or 0), align_right=True)
+            set_cell(self.cash_rep_tbl, i, 6, fmt_inr(r.get("pay_later") or 0), align_right=True)
+            set_cell(self.cash_rep_tbl, i, 7, fmt_inr(r.get("split") or 0), align_right=True)
+            set_cell(self.cash_rep_tbl, i, 8, fmt_inr(r.get("avg_bill") or 0), align_right=True)
+            set_cell(self.cash_rep_tbl, i, 9, fmt_inr(r.get("gross_sales") or 0), align_right=True, bold=True, color=green)
 
     def _filter_active_tables(self, text: str = ""):
         q = (text or self.global_search_in.text()).strip().lower()

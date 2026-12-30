@@ -40,7 +40,22 @@ def _is_pair_manager(user) -> bool:
 
 
 def _store_counters(store) -> list[str]:
-    """Return dynamic store counter list from terminal_config['counters'] (default ['Counter 1'])."""
+    """Return dynamic active store counter names from PosTerminal (fallback to terminal_config['counters'])."""
+    if store is None:
+        return ['Counter 1']
+    try:
+        from orders.views.terminals import ensure_default_terminal
+        from orders.models import PosTerminal
+        ensure_default_terminal(store)
+        names = list(
+            PosTerminal.objects.filter(store=store, is_active=True)
+            .order_by('terminal_id', 'id')
+            .values_list('name', flat=True)
+        )
+        if names:
+            return names[:50]
+    except Exception:
+        pass
     tcfg = store.terminal_config if isinstance(getattr(store, 'terminal_config', None), dict) else {}
     raw = tcfg.get('counters')
     out: list[str] = []

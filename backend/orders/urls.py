@@ -2,11 +2,13 @@ from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 from .views import (
     OrderViewSet, PickTaskViewSet, PackageViewSet, CartViewSet, CouponViewSet, 
-    POSRemoteScanView, POSDisplaySyncView, STORECustomerReturnLookupView, STORECustomerReturnProcessView
+    POSRemoteScanView, POSDisplaySyncView, STORECustomerReturnLookupView, STORECustomerReturnProcessView,
+    PosTerminalViewSet,
 )
 from .returns_views import ReturnTaskViewSet
 
 router = DefaultRouter()
+router.register(r'terminals', PosTerminalViewSet, basename='pos-terminal')
 router.register(r'coupons', CouponViewSet, basename='coupon')
 router.register(r'returns', ReturnTaskViewSet, basename='return')
 router.register(r'picktasks', PickTaskViewSet, basename='picktask')

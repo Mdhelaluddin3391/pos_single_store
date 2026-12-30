@@ -50,6 +50,7 @@ from ..theme import build_qss
 from ..widgets.common import make_btn, make_kpi_card, make_page_header, make_table, set_cell, show_error, show_info
 from ..widgets.customer_display import open_customer_display_window
 from ..widgets.mobile_pairing_dialog import MobilePairingDialog
+from ..widgets.terminal_manager import TerminalManagerWidget
 from ..widgets.receipt_dialog import ThermalReceiptPreview
 from ..workers import run_async
 
@@ -208,7 +209,7 @@ class _SettingsSidebarTabs(QWidget):
     """Linear / macOS System Settings style left navigation + borderless right page stack.
     Drop-in compatible with QTabWidget's addTab / setCurrentIndex / currentIndex / widget API.
     """
-    _ICONS = ("printer", "home", "receipt", "bell", "shield", "card")
+    _ICONS = ("printer", "home", "receipt", "bell", "shield", "card", "pos")
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -857,6 +858,16 @@ class SettingsModule(QWidget):
         self.inv_tbl = make_table(["Invoice No.", "Date", "Cycle", "Gateway", "Period End", "Amount", "Status"], stretch_cols=[0])
         b_lay.addWidget(self.inv_tbl, 1)
         self.tabs.addTab(bill_tab, "Plan && Billing")
+
+        # ── Tab 7: Counter & Terminal Management (1 to 50+ Billing Counters) ─
+        self.terminal_mgr = TerminalManagerWidget(
+            self,
+            on_bound_callback=lambda t: (
+                self.terminal_in.setText(str(t.get("name") or "Counter 1")),
+                self._update_pair_badge(),
+            ),
+        )
+        self.tabs.addTab(self.terminal_mgr, "Counters && Terminals")
         self.tabs.finish_nav()
 
     def open_billing_tab(self):
@@ -900,6 +911,8 @@ class SettingsModule(QWidget):
         )
         self._load_store()
         self._load_subscription()
+        if hasattr(self, "terminal_mgr"):
+            self.terminal_mgr.load()
 
     def _load_store(self):
         sid = load_config().get("active_store_id")

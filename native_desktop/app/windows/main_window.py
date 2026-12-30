@@ -882,6 +882,22 @@ class MainWindow(QMainWindow):
 
     def _check_system_health(self):
         run_async(self._probe_system_health, on_success=self._apply_health_badge, on_error=lambda _e: None)
+        cfg = load_config()
+        sid = cfg.get("active_store_id")
+        if sid and cfg.get("access_token"):
+            import socket
+            run_async(
+                api.post,
+                on_success=lambda _r: None,
+                on_error=lambda _e: None,
+                path="/orders/terminals/heartbeat/",
+                json_body={
+                    "store_id": sid,
+                    "terminal_id": cfg.get("terminal_id") or "",
+                    "counter_name": cfg.get("terminal_name") or "Counter 1",
+                    "device_fingerprint": socket.gethostname(),
+                },
+            )
 
     def _open_health_dialog(self):
         dlg = _SystemHealthDialog(self, self._probe_system_health, last_report=self._last_health)

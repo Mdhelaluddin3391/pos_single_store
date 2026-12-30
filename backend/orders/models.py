@@ -663,3 +663,54 @@ class PromotionalGiftCampaign(models.Model):
         return f"{self.name} ({self.gift_quantity}x {self.gift_product.name}, Min Margin {self.target_profit_margin_pct}%)"
 
 
+class PosTerminal(models.Model):
+    """
+    Registered POS Counter / Billing Terminal inside a Store.
+    Every store starts with 1 default terminal (POS-001 / Counter 1).
+    Admins can add 1 to 50+ counters as needed while sharing the same database & inventory.
+    """
+    store = models.ForeignKey('warehouse.Store', on_delete=models.CASCADE, related_name='pos_terminals')
+    terminal_id = models.CharField(max_length=24, db_index=True, help_text="Unique terminal code per store (e.g. POS-001)")
+    code = models.CharField(max_length=12, blank=True, default='', help_text="Short counter code (e.g. C01)")
+    name = models.CharField(max_length=50, help_text="Display name (e.g. Counter 1, Express Till)")
+    register_label = models.CharField(max_length=50, blank=True, default='', help_text="Optional register label (e.g. Register 01)")
+    assigned_cashier = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='assigned_pos_terminals',
+        help_text="Optional default or locked cashier for this counter",
+    )
+    lock_to_assigned_cashier = models.BooleanField(
+        default=False,
+        help_text="If enabled, only assigned cashier (or Admin/Manager) can bill on this counter",
+    )
+    invoice_prefix_override = models.CharField(
+        max_length=24,
+        blank=True,
+        default='',
+        help_text="Optional invoice prefix override (e.g. BR-C01)",
+    )
+    is_active = models.BooleanField(default=True, db_index=True)
+    device_fingerprint = models.CharField(max_length=120, blank=True, default='')
+    last_seen_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'orders_posterminal'
+        ordering = ['terminal_id', 'id']
+        constraints = [
+            models.UniqueConstraint(fields=['store', 'terminal_id'], name='uniq_store_terminal_id'),
+            models.UniqueConstraint(fields=['store', 'name'], name='uniq_store_terminal_name'),
+        ]
+        indexes = [
+            models.Index(fields=['store', 'is_active'], name='posterm_store_active_idx'),
+        ]
+
+    def __str__(self):
+        return f"{self.terminal_id} · {self.name} ({self.store_id})"
+
+
+

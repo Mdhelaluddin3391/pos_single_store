@@ -20,6 +20,7 @@ from .returns import (
     STORECustomerReturnProcessView,
 )
 from .pos_customers import PosCustomerViewSet
+from .terminals import PosTerminalViewSet
 
 __all__ = [
     '_to_finite_decimal',
@@ -40,4 +41,5 @@ __all__ = [
     'STORECustomerReturnLookupView',
     'STORECustomerReturnProcessView',
     'PosCustomerViewSet',
+    'PosTerminalViewSet',
 ]

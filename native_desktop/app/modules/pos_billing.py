@@ -2670,6 +2670,7 @@ class PosBillingModule(QWidget):
             ],
             "payment_method": method,
             "counter_name": str(load_config().get("terminal_name") or "Counter 1").strip(),
+            "terminal_id": str(load_config().get("terminal_id") or "").strip(),
             "customer_name": name,
             "customer_phone": phone,
             "discount_amount": float(self.bill_disc.value()),
