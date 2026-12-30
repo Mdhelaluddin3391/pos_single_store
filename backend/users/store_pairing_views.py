@@ -1,0 +1,300 @@
+"""Zero-SMS Store App Pairing Auth: Desktop-Generated 6-Digit Single-Use OTP + Employee Email."""
+import datetime
+import re
+import secrets
+import time
+import uuid
+
+from django.contrib.auth import get_user_model
+from django.core.cache import cache
+from django.utils import timezone
+from rest_framework import status
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
+from rest_framework_simplejwt.tokens import RefreshToken
+
+from core.utils.stores import resolve_authorized_store_id
+
+ALLOWED_STORE_APP_ROLES = {
+    'ADMIN',
+    'CEO',
+    'MANAGER',
+    'STORE_SUPERVISOR',
+    'INVENTORY_MANAGER',
+    'CASHIER',
+    'EMPLOYEE',
+}
+PAIR_MANAGER_ROLES = {'ADMIN', 'CEO', 'MANAGER', 'STORE_SUPERVISOR'}
+
+
+def _counter_slug(raw):
+    s = re.sub(r'[^a-z0-9]+', '_', str(raw or '').strip().lower()).strip('_')
+    return s[:40] or 'counter_1'
+
+
+def _is_pair_manager(user) -> bool:
+    if not user or not user.is_authenticated:
+        return False
+    return bool(getattr(user, 'is_superuser', False) or str(getattr(user, 'role', '')).upper() in PAIR_MANAGER_ROLES)
+
+
+def _store_features_payload(store) -> dict:
+    tcfg = store.terminal_config if isinstance(getattr(store, 'terminal_config', None), dict) else {}
+    return {
+        'business_profile': getattr(store, 'business_profile', 'GENERAL_GROCERY') or 'GENERAL_GROCERY',
+        'bin_tracking_enabled': bool(getattr(store, 'bin_tracking_enabled', False)),
+        'pos_loyalty_enabled': bool(getattr(store, 'pos_loyalty_enabled', True)),
+        'features': tcfg.get('features') if isinstance(tcfg.get('features'), dict) else {},
+        'loose_items_enabled': bool(tcfg.get('loose_items_enabled', False)),
+        'weight_barcode_prefix': str(tcfg.get('weight_barcode_prefix') or '20'),
+    }
+
+
+def _client_ip(request) -> str:
+    xff = request.META.get('HTTP_X_FORWARDED_FOR')
+    if xff:
+        return xff.split(',')[0].strip()
+    return str(request.META.get('REMOTE_ADDR') or 'unknown')
+
+
+class GenerateStorePairingOTPView(APIView):
+    """Desktop POS (Admin/Manager) generates a single-use 6-digit OTP bound to (store, counter_name)."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        if not _is_pair_manager(request.user):
+            return Response(
+                {'error': 'Only Admin, Manager, or Supervisor can generate mobile pairing OTPs.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        from warehouse.models import Store
+
+        store_id, err = resolve_authorized_store_id(request, raw_store_id=request.data.get('store_id'))
+        if err:
+            return err
+        store = Store.objects.filter(id=store_id).first()
+        if not store:
+            return Response({'error': 'Store not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+        counter_name = str(request.data.get('counter_name') or 'Counter 1').strip()[:50] or 'Counter 1'
+        try:
+            ttl_minutes = int(request.data.get('ttl_minutes') or 10)
+        except (TypeError, ValueError):
+            ttl_minutes = 10
+        ttl_minutes = max(1, min(60, ttl_minutes))
+        ttl_seconds = ttl_minutes * 60
+
+        # Ensure unique unused 6-digit OTP
+        otp_code = None
+        for _ in range(12):
+            candidate = f"{secrets.randbelow(1000000):06d}"
+            if cache.get(f'store_pair_otp:{candidate}') is None:
+                otp_code = candidate
+                break
+        if not otp_code:
+            otp_code = f"{secrets.randbelow(1000000):06d}"
+
+        now_ts = time.time()
+        expires_at = now_ts + ttl_seconds
+        payload = {
+            'otp': otp_code,
+            'store_id': store.id,
+            'store_name': store.pos_display_name or store.name,
+            'counter_name': counter_name,
+            'counter_slug': _counter_slug(counter_name),
+            'created_by_id': request.user.id,
+            'created_by_name': getattr(request.user, 'name', '') or getattr(request.user, 'email', ''),
+            'created_at': now_ts,
+            'expires_at': expires_at,
+            'attempts': 0,
+        }
+        cache.set(f'store_pair_otp:{otp_code}', payload, timeout=ttl_seconds)
+
+        return Response({
+            'otp': otp_code,
+            'store_id': store.id,
+            'store_name': payload['store_name'],
+            'counter_name': counter_name,
+            'counter_slug': payload['counter_slug'],
+            'ttl_seconds': ttl_seconds,
+            'expires_at': datetime.datetime.fromtimestamp(expires_at, tz=datetime.timezone.utc).isoformat(),
+        })
+
+
+class StoreAppPairLoginView(APIView):
+    """Store App login via Employee Email + single-use 6-digit Desktop Pairing OTP."""
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        ip = _client_ip(request)
+        rate_key = f'store_pair_rl:{ip}'
+        tries = int(cache.get(rate_key) or 0)
+        if tries >= 20:
+            return Response(
+                {'error': 'Too many failed pairing attempts. Please wait a few minutes and try again.'},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+
+        email = str(request.data.get('email') or '').strip().lower()
+        otp_raw = re.sub(r'\D+', '', str(request.data.get('otp') or ''))
+        device_name = str(request.data.get('device_name') or 'Store Mobile').strip()[:80]
+
+        if not email or '@' not in email:
+            return Response({'error': 'Enter a valid employee email address.'}, status=status.HTTP_400_BAD_REQUEST)
+        if len(otp_raw) != 6:
+            return Response({'error': 'Enter the 6-digit pairing OTP shown on your store POS PC.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        otp_key = f'store_pair_otp:{otp_raw}'
+        record = cache.get(otp_key)
+        if not isinstance(record, dict):
+            cache.set(rate_key, tries + 1, timeout=300)
+            return Response(
+                {'error': 'Invalid or expired pairing OTP. Generate a fresh code on your POS PC.'},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+
+        attempts = int(record.get('attempts') or 0) + 1
+        if attempts > 5:
+            cache.delete(otp_key)
+            return Response(
+                {'error': 'This OTP has been invalidated after too many attempts. Generate a new code.'},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+
+        from warehouse.models import Store
+        User = get_user_model()
+        store = Store.objects.filter(id=record.get('store_id')).first()
+        if not store:
+            cache.delete(otp_key)
+            return Response({'error': 'Paired store no longer exists.'}, status=status.HTTP_404_NOT_FOUND)
+
+        user = User.objects.filter(email__iexact=email, is_active=True).first()
+        if not user:
+            record['attempts'] = attempts
+            rem = max(30, int(float(record.get('expires_at') or time.time()) - time.time()))
+            cache.set(otp_key, record, timeout=rem)
+            cache.set(rate_key, tries + 1, timeout=300)
+            return Response(
+                {'error': 'No active employee account found with this email. Add them in Team & Roles on your POS PC.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        role = str(getattr(user, 'role', '') or '').upper()
+        if not getattr(user, 'is_superuser', False) and role not in ALLOWED_STORE_APP_ROLES:
+            return Response(
+                {'error': f'Role "{role or "UNKNOWN"}" is not authorized to sign in to the Store App.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        # Ensure employee belongs to this store or tenant
+        same_tenant = bool(getattr(user, 'tenant_id', None) and user.tenant_id == store.tenant_id)
+        assigned_store = (
+            getattr(user, 'store_id', None) == store.id
+            or (hasattr(user, 'registered_stores') and user.registered_stores.filter(id=store.id).exists())
+        )
+        if not (getattr(user, 'is_superuser', False) or assigned_store or (role in ('ADMIN', 'CEO') and same_tenant)):
+            return Response(
+                {'error': f'This employee is not assigned to "{store.name}".'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        # Single-use OTP: consume immediately upon verified pairing
+        cache.delete(otp_key)
+        cache.delete(rate_key)
+
+        counter_name = str(record.get('counter_name') or 'Counter 1').strip()
+        counter_slug = _counter_slug(counter_name)
+        device_id = str(uuid.uuid4())
+
+        # Record paired device in Redis list (max 40 devices per store)
+        dev_key = f'store_paired_devices:{store.id}'
+        devices = cache.get(dev_key)
+        if not isinstance(devices, list):
+            devices = []
+        dev_entry = {
+            'device_id': device_id,
+            'device_name': device_name,
+            'user_id': user.id,
+            'email': user.email,
+            'name': getattr(user, 'name', '') or user.email,
+            'role': role,
+            'counter_name': counter_name,
+            'counter_slug': counter_slug,
+            'paired_at': timezone.now().isoformat(),
+        }
+        devices = [d for d in devices if not (d.get('email') == user.email and d.get('device_name') == device_name)]
+        devices.insert(0, dev_entry)
+        cache.set(dev_key, devices[:40], timeout=30 * 24 * 3600)
+
+        # Make sure user's active store matches paired store
+        if getattr(user, 'store_id', None) != store.id:
+            user.store = store
+            user.save(update_fields=['store'])
+
+        refresh = RefreshToken.for_user(user)
+        refresh['role'] = user.role
+        refresh['designation'] = getattr(user, 'designation', '') or ''
+        refresh['paired_counter'] = counter_name
+        refresh['device_id'] = device_id
+
+        from .serializers import UserSerializer
+        user_data = UserSerializer(user).data
+
+        return Response({
+            'message': 'Store App paired successfully.',
+            'token': str(refresh.access_token),
+            'access': str(refresh.access_token),
+            'refresh': str(refresh),
+            'device_id': device_id,
+            'counter_name': counter_name,
+            'counter_slug': counter_slug,
+            'store': {
+                'id': store.id,
+                'name': store.pos_display_name or store.name,
+                'short_code': store.short_code or '',
+                'store_type': store.store_type,
+                'upi_id': store.upi_id or '',
+                **_store_features_payload(store),
+            },
+            'user': user_data,
+        })
+
+
+class PairedDevicesListView(APIView):
+    """List paired Store App phones for a store (Admin / Manager / Supervisor)."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        if not _is_pair_manager(request.user):
+            return Response({'error': 'Permission denied.'}, status=status.HTTP_403_FORBIDDEN)
+        store_id, err = resolve_authorized_store_id(request)
+        if err:
+            return err
+        devices = cache.get(f'store_paired_devices:{store_id}')
+        if not isinstance(devices, list):
+            devices = []
+        return Response({'devices': devices})
+
+
+class RevokePairedDeviceView(APIView):
+    """Revoke a paired Store App device entry."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        if not _is_pair_manager(request.user):
+            return Response({'error': 'Permission denied.'}, status=status.HTTP_403_FORBIDDEN)
+        store_id, err = resolve_authorized_store_id(request, raw_store_id=request.data.get('store_id'))
+        if err:
+            return err
+        device_id = str(request.data.get('device_id') or '').strip()
+        if not device_id:
+            return Response({'error': 'device_id is required.'}, status=status.HTTP_400_BAD_REQUEST)
+        dev_key = f'store_paired_devices:{store_id}'
+        devices = cache.get(dev_key)
+        if not isinstance(devices, list):
+            devices = []
+        kept = [d for d in devices if str(d.get('device_id')) != device_id]
+        cache.set(dev_key, kept, timeout=30 * 24 * 3600)
+        cache.set(f'revoked_pair_device:{device_id}', True, timeout=30 * 24 * 3600)
+        return Response({'status': 'revoked', 'device_id': device_id, 'remaining': len(kept)})

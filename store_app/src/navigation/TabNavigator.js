@@ -1,7 +1,7 @@
 /** @jsxImportSource react */
 import React from 'react';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
-import { LayoutDashboard, PackageSearch, PlusSquare, ScanBarcode, Camera, QrCode, RefreshCcw } from 'lucide-react-native';
+import { LayoutDashboard, ScanBarcode, PlusSquare, Camera, QrCode, Wallet, PackagePlus } from 'lucide-react-native';
 import { useAuthStore } from '../store/useAuthStore';
 import { resolveStoreAppAccess } from '../config/rbac';
 import { withStoreAccessGuard } from '../components/RoleRestrictedScreen';
@@ -10,47 +10,41 @@ import DashboardPage from '../screens/DashboardPage';
 
 const Tab = createBottomTabNavigator();
 
-const GuardedPickTaskTab = withStoreAccessGuard(
-  () => require('../screens/PickTaskPage').default,
-  'canPickAndPack',
-  'Pick & Pack Restricted',
-  'Pick & Pack is restricted to Online Dark Store fulfillment staff (Picker & Packer, Associate, Supervisor, or Manager).'
-);
 const GuardedInboundTab = withStoreAccessGuard(
   () => require('../screens/InboundPage').default,
   'canInbound',
   'Inbound Restricted',
-  'Inbound & Put-Away is restricted to Inventory, Fulfillment, Supervisor, or Manager staff.'
+  'Inbound & GRN Receiving requires Inventory Manager, Associate, Supervisor, or Manager access.'
 );
 const GuardedInventoryTab = withStoreAccessGuard(
   () => require('../screens/InventoryPricingPage').default,
   'canInventoryAudit',
   'Inventory Restricted',
-  'Inventory & Bin Audits are restricted to Inventory, Fulfillment, Supervisor, or Manager staff.'
+  'Inventory & Cycle Counts require Inventory Manager, Associate, Supervisor, or Manager access.'
 );
 const GuardedPosScannerTab = withStoreAccessGuard(
   () => require('../screens/PosScannerPage').default,
   'canPosScan',
   'POS Scanner Restricted',
-  'Live POS Scanner is available only on Walk-in Super Stores for POS staff.'
+  'Live POS Scanner requires Cashier or Store Staff access.'
 );
 const GuardedPosQuickTab = withStoreAccessGuard(
   () => require('../screens/PosQuickCatalogPage').default,
   'canPosItems',
-  'POS Items Restricted',
-  'POS Quick Catalog is available only on Walk-in Super Stores.'
+  'Products Restricted',
+  'Product & Pricing editing requires Inventory Manager, Supervisor, or Manager access.'
 );
 const GuardedPosQrTab = withStoreAccessGuard(
   () => require('../screens/PosQrDisplayPage').default,
   'canPosQrDisplay',
   'Counter QR Restricted',
-  'Counter UPI QR Display is available only on Walk-in Super Stores.'
+  'Counter UPI QR Display requires Cashier, Supervisor, or Manager access.'
 );
-const GuardedRtoReturnsTab = withStoreAccessGuard(
-  () => require('../screens/ReturnTaskPage').default,
-  'canRtoPutaway',
-  'RTO Putaway Restricted',
-  'RTO Putaway is restricted to Online Dark Store fulfillment & inventory staff.'
+const GuardedShiftTab = withStoreAccessGuard(
+  () => require('../screens/ShiftAuditPage').default,
+  'canShiftAudit',
+  'Shift Audit Restricted',
+  'Cash Drawer & Shift Audit requires Cashier, Supervisor, or Manager access.'
 );
 
 export default function TabNavigator() {
@@ -59,18 +53,18 @@ export default function TabNavigator() {
 
   return (
     <Tab.Navigator
-      key={`${access.storeType}-${access.role}`}
+      key={`single-${access.role}`}
       screenOptions={{
         headerShown: false,
         tabBarStyle: {
-          backgroundColor: '#1E1E1E',
-          borderTopColor: '#333',
-          height: 65,
-          paddingBottom: 10,
+          backgroundColor: '#11151C',
+          borderTopColor: '#232936',
+          height: 64,
+          paddingBottom: 9,
           paddingTop: 5,
         },
-        tabBarActiveTintColor: '#00E676',
-        tabBarInactiveTintColor: '#666',
+        tabBarActiveTintColor: '#4ADE80',
+        tabBarInactiveTintColor: '#64748B',
         tabBarLabelStyle: {
           fontSize: 10,
           fontWeight: '600',
@@ -85,53 +79,13 @@ export default function TabNavigator() {
           tabBarIcon: ({ color, size }) => <LayoutDashboard color={color} size={size} />,
         }}
       />
-      {access.canPickAndPack && (
-        <Tab.Screen
-          name="Picks"
-          component={GuardedPickTaskTab}
-          options={{
-            tabBarLabel: 'Pick & Pack',
-            tabBarIcon: ({ color, size }) => <PackageSearch color={color} size={size} />,
-          }}
-        />
-      )}
-      {access.canInbound && (
-        <Tab.Screen
-          name="Inbound"
-          component={GuardedInboundTab}
-          options={{
-            tabBarLabel: 'Inbound',
-            tabBarIcon: ({ color, size }) => <PlusSquare color={color} size={size} />,
-          }}
-        />
-      )}
-      {access.canInventoryAudit && (
-        <Tab.Screen
-          name="Inventory"
-          component={GuardedInventoryTab}
-          options={{
-            tabBarLabel: 'Inventory',
-            tabBarIcon: ({ color, size }) => <ScanBarcode color={color} size={size} />,
-          }}
-        />
-      )}
       {access.canPosScan && (
         <Tab.Screen
           name="PosScannerTab"
           component={GuardedPosScannerTab}
           options={{
-            tabBarLabel: 'POS Scan',
+            tabBarLabel: 'Scan',
             tabBarIcon: ({ color, size }) => <Camera color={color} size={size} />,
-          }}
-        />
-      )}
-      {access.canPosItems && (
-        <Tab.Screen
-          name="PosQuickTab"
-          component={GuardedPosQuickTab}
-          options={{
-            tabBarLabel: 'POS Items',
-            tabBarIcon: ({ color, size }) => <PlusSquare color={color} size={size} />,
           }}
         />
       )}
@@ -140,18 +94,48 @@ export default function TabNavigator() {
           name="QRCode"
           component={GuardedPosQrTab}
           options={{
-            tabBarLabel: 'QR Code',
+            tabBarLabel: 'QR Pay',
             tabBarIcon: ({ color, size }) => <QrCode color={color} size={size} />,
           }}
         />
       )}
-      {access.canRtoPutaway && (
+      {access.canShiftAudit && (
         <Tab.Screen
-          name="Returns"
-          component={GuardedRtoReturnsTab}
+          name="ShiftAuditTab"
+          component={GuardedShiftTab}
           options={{
-            tabBarLabel: 'Returns',
-            tabBarIcon: ({ color, size }) => <RefreshCcw color={color} size={size} />,
+            tabBarLabel: 'Shift Cash',
+            tabBarIcon: ({ color, size }) => <Wallet color={color} size={size} />,
+          }}
+        />
+      )}
+      {access.canPosItems && (
+        <Tab.Screen
+          name="PosQuickTab"
+          component={GuardedPosQuickTab}
+          options={{
+            tabBarLabel: 'Products',
+            tabBarIcon: ({ color, size }) => <PlusSquare color={color} size={size} />,
+          }}
+        />
+      )}
+      {access.canInbound && (
+        <Tab.Screen
+          name="Inbound"
+          component={GuardedInboundTab}
+          options={{
+            tabBarLabel: 'GRN',
+            tabBarIcon: ({ color, size }) => <PackagePlus color={color} size={size} />,
+          }}
+        />
+      )}
+      {access.canInventoryAudit && (
+        <Tab.Screen
+          name="Inventory"
+          component={GuardedInventoryTab}
+          options={{
+            tabBarLabel: 'Stock',
+            tabBarIcon: ({ color, size }) => <ScanBarcode color={color} size={size} />,
           }}
         />
       )}

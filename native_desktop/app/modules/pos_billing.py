@@ -28,6 +28,7 @@ from ..feature_flags import (
     unsubscribe_settings_change,
 )
 from ..widgets.customer_display import get_customer_display_window, open_customer_display_window
+from ..widgets.mobile_pairing_dialog import MobilePairingDialog
 from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
 from PySide6.QtGui import QColor, QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
@@ -683,6 +684,13 @@ class PosBillingModule(QWidget):
         self.store_app_pill.setToolTip("ExiDash Store App remote scanner status (click to configure)")
         self.store_app_pill.clicked.connect(self._open_scanner_dialog)
         top.addWidget(self.store_app_pill)
+
+        self.pair_btn = make_btn("Pair Phone", "", lambda: MobilePairingDialog(self).exec())
+        self.pair_btn.setFixedHeight(32)
+        self.pair_btn.setToolTip("Generate a single-use 6-digit OTP to pair an employee's Store App with this counter")
+        user_role = str((load_config().get("user") or {}).get("role") or "").upper()
+        self.pair_btn.setVisible(user_role in ("ADMIN", "CEO", "MANAGER", "STORE_SUPERVISOR"))
+        top.addWidget(self.pair_btn)
 
         self.gun_pill = QPushButton("○ Gun: …")
         self.gun_pill.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -2635,6 +2643,7 @@ class PosBillingModule(QWidget):
                 for it in self.cart
             ],
             "payment_method": method,
+            "counter_name": str(load_config().get("terminal_name") or "Counter 1").strip(),
             "customer_name": name,
             "customer_phone": phone,
             "discount_amount": float(self.bill_disc.value()),

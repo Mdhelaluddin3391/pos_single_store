@@ -48,46 +48,61 @@ class POSShiftSerializer(serializers.ModelSerializer):
 
     def get_live_metrics(self, obj):
         from decimal import Decimal
-        from django.db.models import Sum
+        from django.db.models import Q, Sum
         from django.utils import timezone
         from orders.models import Order, OrderPayment
 
         start = obj.opening_time
         end = obj.closing_time or timezone.now()
 
-        # Inflow strictly from POS (OFFLINE) orders paid in Cash during this shift.
-        # Online COD rider settlements are recorded via ShiftTransaction(CASH_IN) in settle_cash()
-        # and must NOT also be summed from OrderPayment (prevents 2x double counting & online leakage).
-        order_payments = OrderPayment.objects.filter(
-            order__store=obj.store,
-            order__order_type='OFFLINE',
-            order__status='DELIVERED',
-            order__created_at__gte=start,
-            order__created_at__lte=end,
-            payment_method='CASH'
-        )
-        if obj.cashier:
-            order_payments = order_payments.filter(order__cashier=obj.cashier)
-
-        paid_order_ids = set(order_payments.values_list('order_id', flat=True))
-        direct_cash_orders = Order.objects.filter(
+        # Match orders linked directly to this exact POS shift drawer first,
+        # falling back gracefully for pre-migration legacy orders without pos_shift.
+        base_orders = Order.objects.filter(
             store=obj.store,
             order_type='OFFLINE',
             status='DELIVERED',
-            created_at__gte=start,
-            created_at__lte=end,
-            payment_method='CASH'
+        ).filter(
+            Q(pos_shift=obj)
+            | (
+                Q(pos_shift__isnull=True, created_at__gte=start, created_at__lte=end)
+                & (Q(cashier=obj.cashier) if obj.cashier else Q())
+            )
         )
-        if obj.cashier:
-            direct_cash_orders = direct_cash_orders.filter(cashier=obj.cashier)
-        direct_cash_orders = direct_cash_orders.exclude(id__in=paid_order_ids)
+        base_order_ids = list(base_orders.values_list('id', flat=True))
 
-        payments_sum = order_payments.aggregate(s=Sum('amount'))['s'] or Decimal('0.00')
-        direct_sum = direct_cash_orders.aggregate(s=Sum('total_amount'))['s'] or Decimal('0.00')
-        total_cash_sales = payments_sum + direct_sum
+        # Breakdown by payment method from OrderPayment rows
+        pay_rows = (
+            OrderPayment.objects.filter(order_id__in=base_order_ids)
+            .values('payment_method')
+            .annotate(total=Sum('amount'))
+        ) if base_order_ids else []
+        by_method = {str(r['payment_method'] or '').upper(): Decimal(str(r['total'] or 0)) for r in pay_rows}
+        paid_order_ids = set(
+            OrderPayment.objects.filter(order_id__in=base_order_ids).values_list('order_id', flat=True)
+        ) if base_order_ids else set()
+
+        # Legacy direct orders with no OrderPayment child rows
+        for meth, tot in (
+            base_orders.exclude(id__in=paid_order_ids)
+            .values('payment_method')
+            .annotate(total=Sum('total_amount'))
+            .values_list('payment_method', 'total')
+        ):
+            m = str(meth or 'CASH').upper()
+            by_method[m] = by_method.get(m, Decimal('0.00')) + Decimal(str(tot or 0))
+
+        total_cash_sales = by_method.get('CASH', Decimal('0.00'))
+        upi_sales = by_method.get('UPI', Decimal('0.00'))
+        card_sales = by_method.get('CARD', Decimal('0.00'))
+        cheque_sales = by_method.get('CHEQUE', Decimal('0.00'))
+        pay_later_sales = by_method.get('PAY_LATER', Decimal('0.00'))
+        total_sales = sum(by_method.values(), Decimal('0.00'))
 
         tx_in = obj.transactions.filter(transaction_type='CASH_IN').aggregate(s=Sum('amount'))['s'] or Decimal('0.00')
         tx_out = obj.transactions.filter(transaction_type='CASH_OUT').aggregate(s=Sum('amount'))['s'] or Decimal('0.00')
+        cash_refunds = obj.transactions.filter(
+            transaction_type='CASH_OUT', reason__icontains='refund'
+        ).aggregate(s=Sum('amount'))['s'] or Decimal('0.00')
 
         opening_float = Decimal(str(obj.opening_float or 0))
         computed_expected = opening_float + total_cash_sales + tx_in - tx_out
@@ -100,13 +115,25 @@ class POSShiftSerializer(serializers.ModelSerializer):
         actual_cash = Decimal(str(obj.actual_closing_cash)) if obj.actual_closing_cash is not None else None
         variance = (actual_cash - expected_cash) if actual_cash is not None else None
 
+        cash_orders_count = (
+            OrderPayment.objects.filter(order_id__in=base_order_ids, payment_method='CASH').values('order_id').distinct().count()
+            + base_orders.exclude(id__in=paid_order_ids).filter(payment_method='CASH').count()
+        ) if base_order_ids else 0
+
         return {
             'opening_float': float(opening_float),
             'cash_sales': float(total_cash_sales),
+            'upi_sales': float(upi_sales),
+            'card_sales': float(card_sales),
+            'cheque_sales': float(cheque_sales),
+            'pay_later_sales': float(pay_later_sales),
+            'total_sales': float(total_sales),
+            'cash_refunds': float(cash_refunds),
             'cash_in': float(tx_in),
             'cash_out': float(tx_out),
             'expected_closing_cash': float(expected_cash),
             'actual_closing_cash': float(actual_cash) if actual_cash is not None else None,
             'variance': float(variance) if variance is not None else None,
-            'cash_orders_count': order_payments.count() + direct_cash_orders.count()
+            'cash_orders_count': cash_orders_count,
+            'total_bills': len(base_order_ids),
         }

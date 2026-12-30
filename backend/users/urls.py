@@ -8,6 +8,12 @@ from .views import (
     ForgotPasswordRequestView, ForgotPasswordConfirmView,
     CustomerWalletView, WalletTopupInitiateView, WalletTopupVerifyView,
 )
+from .store_pairing_views import (
+    GenerateStorePairingOTPView,
+    StoreAppPairLoginView,
+    PairedDevicesListView,
+    RevokePairedDeviceView,
+)
 from rest_framework.routers import DefaultRouter
 
 router = DefaultRouter()
@@ -36,5 +42,9 @@ urlpatterns = [
     path('wallet/', CustomerWalletView.as_view(), name='customer-wallet'),
     path('wallet/topup/initiate/', WalletTopupInitiateView.as_view(), name='customer-wallet-topup-initiate'),
     path('wallet/topup/verify/', WalletTopupVerifyView.as_view(), name='customer-wallet-topup-verify'),
+    path('store-app/generate-pairing-otp/', GenerateStorePairingOTPView.as_view(), name='store-app-generate-pairing-otp'),
+    path('store-app/pair-login/', StoreAppPairLoginView.as_view(), name='store-app-pair-login'),
+    path('store-app/paired-devices/', PairedDevicesListView.as_view(), name='store-app-paired-devices'),
+    path('store-app/revoke-device/', RevokePairedDeviceView.as_view(), name='store-app-revoke-device'),
     path('', include(router.urls)),
 ]

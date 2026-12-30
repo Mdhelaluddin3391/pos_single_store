@@ -49,7 +49,13 @@ const GuardedPosQrDisplay = withStoreAccessGuard(
   () => require('./src/screens/PosQrDisplayPage').default,
   'canPosQrDisplay',
   'Counter QR Display Restricted',
-  'Counter UPI QR Display is available only to POS Cashiers, Supervisors, and Managers on Super Stores.'
+  'Counter UPI QR Display requires Cashier, Supervisor, or Manager access.'
+);
+const GuardedShiftAudit = withStoreAccessGuard(
+  () => require('./src/screens/ShiftAuditPage').default,
+  'canShiftAudit',
+  'Shift Audit Restricted',
+  'Cash Drawer & Shift Audit requires Cashier, Supervisor, or Manager access.'
 );
 
 function RootNavigator({ user }) {
@@ -66,6 +72,7 @@ function RootNavigator({ user }) {
           <Stack.Screen name="PosQuickCatalog" component={GuardedPosQuickCatalog} />
           <Stack.Screen name="CustomerReturn" component={GuardedCustomerReturn} />
           <Stack.Screen name="PosQrDisplay" component={GuardedPosQrDisplay} />
+          <Stack.Screen name="ShiftAudit" component={GuardedShiftAudit} />
         </>
       ) : (
         <Stack.Screen name="Login" component={LoginPage} />

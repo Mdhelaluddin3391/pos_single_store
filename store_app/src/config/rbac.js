@@ -1,10 +1,10 @@
 /**
- * Industry-Standard Store App RBAC & Facility-Type Isolation
- * Enforces strict separation between:
- *  - SUPER_STORE (Walk-in POS Store: POS Scan, POS Items & Loose Studio, Live QR, Returns, Store Inventory/Inward)
- *  - DARK_STORE  (Online Fulfillment Store: Pick & Pack, Box Inward & Putaway, Inventory & Bins, RTO Putaway, Returns)
- *  - MEGA_STORE  (Regional Hub: PO Dock Receiving, Hub Inventory & Bins, Box Dispatch)
- * Combined with role permissions (CASHIER, PICKER_PACKER, INVENTORY_MANAGER, STORE_SUPERVISOR, EMPLOYEE, MANAGER, ADMIN, CEO).
+ * Clean Single-Store RBAC for ExiDash Store Companion App.
+ * Roles:
+ *  - CASHIER            : Paired-counter POS Scan, Live UPI QR, Own Shift & Cash Drawer, Returns Lookup
+ *  - INVENTORY_MANAGER  : Products, Pricing, Inbound GRN, Inventory & Cycle Count, POS Scan
+ *  - EMPLOYEE           : POS Scan, Inbound GRN, Inventory, Returns Lookup
+ *  - STORE_SUPERVISOR / MANAGER / ADMIN / CEO : Full Store Management + All-Counters EOD Cash Audit + Switch Counter
  */
 
 export const STORE_APP_ALLOWED_ROLES = [
@@ -13,7 +13,6 @@ export const STORE_APP_ALLOWED_ROLES = [
   'MANAGER',
   'STORE_SUPERVISOR',
   'INVENTORY_MANAGER',
-  'PICKER_PACKER',
   'CASHIER',
   'EMPLOYEE',
 ];
@@ -26,11 +25,10 @@ export const ROLE_META = {
   MANAGER: { label: 'Store Manager', color: '#93C5FD', bg: 'rgba(59,130,246,0.18)' },
   STORE_SUPERVISOR: { label: 'Floor Supervisor', color: '#7DD3FC', bg: 'rgba(14,165,233,0.18)' },
   INVENTORY_MANAGER: { label: 'Inventory Mgr', color: '#67E8F9', bg: 'rgba(6,182,212,0.18)' },
-  PICKER_PACKER: { label: 'Picker & Packer', color: '#A5B4FC', bg: 'rgba(99,102,241,0.18)' },
   CASHIER: { label: 'POS Cashier', color: '#FCD34D', bg: 'rgba(245,158,11,0.18)' },
   EMPLOYEE: { label: 'Store Associate', color: '#6EE7B7', bg: 'rgba(16,185,129,0.18)' },
-  ACCOUNTANT: { label: 'Accountant (Web Only)', color: '#C4B5FD', bg: 'rgba(139,92,246,0.18)' },
-  CATALOG_MANAGER: { label: 'Catalog Mgr (Web Only)', color: '#5EEAD4', bg: 'rgba(20,184,166,0.18)' },
+  ACCOUNTANT: { label: 'Accountant (Desktop Only)', color: '#C4B5FD', bg: 'rgba(139,92,246,0.18)' },
+  CATALOG_MANAGER: { label: 'Catalog Mgr (Desktop Only)', color: '#5EEAD4', bg: 'rgba(20,184,166,0.18)' },
 };
 
 export function getStoreAppRoleMeta(role) {
@@ -48,13 +46,7 @@ export function isUserAllowedStoreApp(user) {
 
 export function resolveStoreAppAccess(user) {
   const stores = Array.isArray(user?.registered_stores_details) ? user.registered_stores_details : [];
-  const activeStore = stores.find((w) => Number(w.id) === Number(user?.store)) || null;
-  const rawType = (activeStore?.store_type || '').toUpperCase();
-
-  const isMegaStore = rawType === 'MEGA_STORE';
-  const isSuperStore = rawType === 'SUPER_STORE' || rawType === 'RETAIL_STORE';
-  const isDarkStore = Boolean(activeStore && !isMegaStore && !isSuperStore);
-  const storeType = isMegaStore ? 'MEGA_STORE' : isSuperStore ? 'SUPER_STORE' : isDarkStore ? 'DARK_STORE' : 'UNASSIGNED';
+  const activeStore = stores.find((w) => Number(w.id) === Number(user?.store)) || stores[0] || null;
 
   const role = (user?.role || '').toUpperCase();
   const isSuperAdmin = Boolean(user?.is_superuser || role === 'ADMIN' || role === 'CEO');
@@ -62,91 +54,59 @@ export function resolveStoreAppAccess(user) {
   const isSupervisorOrAbove = Boolean(isManagerOrAdmin || role === 'STORE_SUPERVISOR');
 
   const isPosCashier = Boolean(isSupervisorOrAbove || role === 'CASHIER');
-  const isWarehouseFloor = Boolean(isSupervisorOrAbove || role === 'EMPLOYEE');
   const isInventoryOp = Boolean(isSupervisorOrAbove || role === 'INVENTORY_MANAGER' || role === 'EMPLOYEE');
-  const isFulfillmentOp = Boolean(isSupervisorOrAbove || role === 'PICKER_PACKER' || role === 'EMPLOYEE');
 
-  const hasMegaHub = Boolean(
-    user?.system_has_mega_store ?? stores.some((w) => w.store_type === 'MEGA_STORE')
-  );
-
-  // SaaS plan entitlements (if present on user profile)
   const sub = user?.subscription || null;
   const subSuspended = sub?.status === 'SUSPENDED';
-  const planAllowsPos = sub ? sub.allow_pos !== false : true;
-  const planAllowsOnline = sub ? sub.allow_online !== false : true;
 
-  const canPickAndPack = Boolean(!subSuspended && planAllowsOnline && isDarkStore && isFulfillmentOp);
-  const canRtoPutaway = Boolean(!subSuspended && planAllowsOnline && isDarkStore && (isFulfillmentOp || role === 'INVENTORY_MANAGER'));
-  const canInbound = Boolean(!subSuspended && (isInventoryOp || role === 'PICKER_PACKER'));
-  const canInventoryAudit = Boolean(!subSuspended && (isInventoryOp || role === 'PICKER_PACKER'));
-  const canPosScan = Boolean(!subSuspended && planAllowsPos && isSuperStore && (isPosCashier || role === 'EMPLOYEE'));
-  const canPosItems = Boolean(!subSuspended && planAllowsPos && isSuperStore && (isPosCashier || role === 'INVENTORY_MANAGER' || role === 'EMPLOYEE'));
-  const canPosQrDisplay = Boolean(!subSuspended && planAllowsPos && isSuperStore && isPosCashier);
-  const canCustomerReturn = Boolean(!subSuspended && !isMegaStore && (isPosCashier || role === 'EMPLOYEE'));
-  const canHandleVendorPO = Boolean(!subSuspended && (isMegaStore || !hasMegaHub) && isInventoryOp);
+  const canInbound = Boolean(!subSuspended && isInventoryOp);
+  const canInventoryAudit = Boolean(!subSuspended && isInventoryOp);
+  const canPosScan = Boolean(!subSuspended && (isPosCashier || role === 'INVENTORY_MANAGER' || role === 'EMPLOYEE'));
+  const canPosItems = Boolean(!subSuspended && (isSupervisorOrAbove || role === 'INVENTORY_MANAGER' || role === 'EMPLOYEE'));
+  const canPosQrDisplay = Boolean(!subSuspended && isPosCashier);
+  const canCustomerReturn = Boolean(!subSuspended && (isPosCashier || role === 'EMPLOYEE'));
+  const canShiftAudit = Boolean(!subSuspended && (isPosCashier || isSupervisorOrAbove));
+  const canViewAllCounters = Boolean(!subSuspended && isSupervisorOrAbove);
+  const canSwitchCounter = Boolean(!subSuspended && isSupervisorOrAbove);
+  const canHandleVendorPO = Boolean(!subSuspended && isInventoryOp);
 
-  // Taxonomy (Category & Brand) RBAC — prefers server-computed flags when present
-  const centralCatalogAllowed = !hasMegaHub || isMegaStore || isSuperAdmin;
-  const fallbackCreateTaxonomy = Boolean(
-    isSuperAdmin || (centralCatalogAllowed && ['MANAGER', 'STORE_SUPERVISOR', 'INVENTORY_MANAGER', 'EMPLOYEE'].includes(role))
-  );
-  const fallbackManageTaxonomy = Boolean(
-    isSuperAdmin || (centralCatalogAllowed && ['MANAGER', 'STORE_SUPERVISOR'].includes(role))
-  );
-  const canCreateTaxonomy =
-    typeof user?.can_create_taxonomy === 'boolean' ? user.can_create_taxonomy : fallbackCreateTaxonomy;
-  const canManageTaxonomy =
-    typeof user?.can_manage_taxonomy === 'boolean' ? user.can_manage_taxonomy : fallbackManageTaxonomy;
-  const canDeleteTaxonomy =
-    typeof user?.can_delete_taxonomy === 'boolean' ? user.can_delete_taxonomy : isSuperAdmin;
-
-  // Detect any facility mismatch (e.g., CASHIER assigned to DARK_STORE or PICKER_PACKER on SUPER_STORE)
-  let facilityMismatchReason = null;
-  if (subSuspended) {
-    facilityMismatchReason = 'Your company subscription is currently suspended. Please contact your administrator.';
-  } else if (activeStore) {
-    if (role === 'CASHIER' && !isSuperStore) {
-      facilityMismatchReason = 'POS Cashier accounts only operate on Walk-in Super Store (POS) facilities.';
-    } else if (role === 'PICKER_PACKER' && isSuperStore) {
-      facilityMismatchReason = 'Picker & Packer accounts only operate on Online Dark Stores or Mega Hubs.';
-    } else if (isSuperStore && !planAllowsPos) {
-      facilityMismatchReason = 'Your current plan does not include Walk-in POS features.';
-    } else if (isDarkStore && !planAllowsOnline) {
-      facilityMismatchReason = 'Your current plan does not include Online Dark Store delivery features.';
-    }
-  }
+  const canCreateTaxonomy = Boolean(isSuperAdmin || isSupervisorOrAbove || role === 'INVENTORY_MANAGER');
+  const canManageTaxonomy = Boolean(isSuperAdmin || isSupervisorOrAbove);
+  const canDeleteTaxonomy = Boolean(isSuperAdmin);
 
   return {
     role,
     roleMeta: getStoreAppRoleMeta(role),
     activeStore,
     stores,
-    storeType,
-    isMegaStore,
-    isSuperStore,
-    isDarkStore,
-    hasMegaHub,
+    storeType: 'SUPER_STORE',
+    isMegaStore: false,
+    isSuperStore: true,
+    isDarkStore: false,
+    hasMegaHub: false,
     isSuperAdmin,
     isManagerOrAdmin,
     isSupervisorOrAbove,
     isPosCashier,
-    isWarehouseFloor,
     isInventoryOp,
-    isFulfillmentOp,
-    canPickAndPack,
-    canRtoPutaway,
+    canPickAndPack: false,
+    canRtoPutaway: false,
     canInbound,
     canInventoryAudit,
     canPosScan,
     canPosItems,
     canPosQrDisplay,
     canCustomerReturn,
+    canShiftAudit,
+    canViewAllCounters,
+    canSwitchCounter,
     canHandleVendorPO,
     canCreateTaxonomy,
     canManageTaxonomy,
     canDeleteTaxonomy,
-    facilityMismatchReason,
+    facilityMismatchReason: subSuspended
+      ? 'Your store subscription is currently suspended. Contact your administrator.'
+      : null,
     isAllowedStoreApp: isUserAllowedStoreApp(user),
   };
 }

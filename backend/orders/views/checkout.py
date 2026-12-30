@@ -1488,10 +1488,29 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.Li
             norm_p = normalize_phone(customer_phone)
             final_order_phone = norm_p or customer_phone or (customer_check.phone if customer_check else None)
 
+            from ..models import POSShift
+            raw_counter = str(request.data.get('counter_name') or request.data.get('terminal_name') or '').strip()[:50]
+            active_shift = None
+            if raw_counter:
+                active_shift = (
+                    POSShift.objects.filter(store=store, status='OPEN', counter_name__iexact=raw_counter)
+                    .order_by('-opening_time')
+                    .first()
+                )
+            if active_shift is None and getattr(request.user, 'is_authenticated', False):
+                active_shift = (
+                    POSShift.objects.filter(store=store, status='OPEN', cashier=request.user)
+                    .order_by('-opening_time')
+                    .first()
+                )
+            eff_counter = raw_counter or (active_shift.counter_name if active_shift else '')
+
             order = Order.objects.create(
                 user=None,
                 cashier=request.user,
                 store=store,
+                counter_name=eff_counter,
+                pos_shift=active_shift,
                 order_type='OFFLINE',
                 customer_name=final_order_name,
                 customer_phone=final_order_phone,

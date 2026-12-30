@@ -126,6 +126,8 @@ class Order(models.Model):
     order_id = models.CharField(max_length=20, unique=True, null=True, blank=True)
     client_bill_id = models.CharField(max_length=80, null=True, blank=True, db_index=True, help_text="Client-generated UUID for idempotent offline POS bill sync")
     terminal_code = models.CharField(max_length=40, blank=True, default='', help_text="POS terminal identifier e.g. POS1")
+    counter_name = models.CharField(max_length=50, blank=True, default='', db_index=True, help_text="Exact POS counter label at sale time (e.g. Counter 1)")
+    pos_shift = models.ForeignKey('POSShift', on_delete=models.SET_NULL, null=True, blank=True, related_name='orders', help_text="Active cash drawer shift when this POS bill was completed")
     synced_from_offline = models.BooleanField(default=False, db_index=True, help_text="True if created offline on Desktop POS and later synced")
     
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='PENDING', db_index=True)

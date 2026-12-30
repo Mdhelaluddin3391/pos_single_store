@@ -788,6 +788,23 @@ class FinanceModule(QWidget):
         l2.addWidget(self.shift_denom_lbl)
         self.shift_tx_tbl = make_table(["Time", "Type", "Purpose", "Payee", "Amount", "Reason"], stretch_cols=[5], row_height=30)
         l2.addWidget(self.shift_tx_tbl, 1)
+
+        eod_hdr_row = QHBoxLayout()
+        self.eod_lbl = QLabel("End-of-Day Counter Cash Audit (Today)")
+        self.eod_lbl.setStyleSheet("font-size: 12.5px; font-weight: 700; color: #E2E8F0; margin-top: 4px;")
+        eod_hdr_row.addWidget(self.eod_lbl)
+        eod_hdr_row.addStretch()
+        self.eod_total_lbl = QLabel("")
+        self.eod_total_lbl.setStyleSheet("font-size: 11.5px; font-weight: 700; color: #4ADE80;")
+        eod_hdr_row.addWidget(self.eod_total_lbl)
+        l2.addLayout(eod_hdr_row)
+        self.eod_tbl = make_table(
+            ["Counter", "Cashier", "Status", "Bills", "Opening", "Cash Sales", "UPI / Card", "Refunds", "In / Out", "Expected", "Actual", "Variance"],
+            stretch_cols=[1],
+            row_height=28,
+        )
+        self.eod_tbl.setMinimumHeight(110)
+        l2.addWidget(self.eod_tbl, 1)
         self.tabs.addTab(t2, "POS Shifts && Register")
 
         # Tab 3: Cash & Bank Transfers (Contra / Safe Drop / Drawings / Capital)
@@ -971,11 +988,47 @@ class FinanceModule(QWidget):
         run_async(api.get, on_success=self._on_exp_cats, on_error=lambda _: None, path="/admin/expense-categories/")
         run_async(api.get, on_success=lambda d: setattr(self, "_staff", unwrap_list(d)), on_error=lambda _: None, path="/admin/users/", params={"page_size": 150})
         run_async(api.get, on_success=self._on_shifts, on_error=lambda _: None, path="/admin/pos-shifts/", params={"page_size": 50})
-        run_async(api.get, on_success=self._on_cur_shift, on_error=lambda _: None, path="/admin/pos-shifts/current_shift/", params=sp)
+        run_async(api.get, on_success=self._on_cur_shift, on_error=lambda _: None, path="/admin/pos-shifts/current_shift/", params={"counter_name": load_config().get("terminal_name") or "Counter 1", **(sp or {})})
+        run_async(api.get, on_success=self._on_daily_audit, on_error=lambda _: None, path="/admin/pos-shifts/daily_audit/", params=sp)
         run_async(api.get, on_success=self._on_transfers, on_error=lambda _: None, path="/admin/cash-transfers/", params={"page_size": 100})
         run_async(api.get, on_success=self._on_payroll, on_error=lambda _: None, path="/admin/staff-payroll/", params={"page_size": 100})
         run_async(api.get, on_success=self._on_statements, on_error=lambda _: None, path="/accounting/statements/", params=sp)
         run_async(api.get, on_success=self._on_journals, on_error=lambda _: None, path="/accounting/journals/", params=sp)
+
+    def _on_daily_audit(self, data):
+        if not isinstance(data, dict) or not hasattr(self, "eod_tbl"):
+            return
+        dt = data.get("date") or "Today"
+        rows = data.get("counters") or []
+        tot = data.get("totals") or {}
+        self.eod_lbl.setText(f"End-of-Day Counter Cash Audit ({dt})")
+        v_tot = float(tot.get("variance") or 0)
+        self.eod_total_lbl.setText(
+            f"All Counters → Expected Drawer: {fmt_inr(tot.get('expected_closing_cash') or 0)}  ·  "
+            f"Cash Sales: {fmt_inr(tot.get('cash_sales') or 0)}  ·  "
+            f"UPI/Card: {fmt_inr(float(tot.get('upi_sales') or 0) + float(tot.get('card_sales') or 0))}  ·  "
+            f"Variance: {v_tot:+.2f}"
+        )
+        self.eod_tbl.setRowCount(len(rows))
+        for i, r in enumerate(rows):
+            st = str(r.get("status") or "")
+            var = r.get("variance")
+            v_str = f"{float(var):+.2f}" if var is not None else "—"
+            v_col = "#4ADE80" if (var is not None and abs(float(var)) < 0.01) else ("#F87171" if (var is not None and float(var) < 0) else ("#FBBF24" if var is not None else "#94A3B8"))
+            digi = float(r.get("upi_sales") or 0) + float(r.get("card_sales") or 0)
+            in_out = f"+{float(r.get('cash_in') or 0):g} / -{float(r.get('cash_out') or 0):g}"
+            set_cell(self.eod_tbl, i, 0, str(r.get("counter_name") or "Counter 1"), bold=True)
+            set_cell(self.eod_tbl, i, 1, str(r.get("cashier_name") or "—"))
+            set_cell(self.eod_tbl, i, 2, st, color="#4ADE80" if st == "OPEN" else "#94A3B8", bold=True)
+            set_cell(self.eod_tbl, i, 3, str(int(r.get("total_bills") or 0)), align_right=True)
+            set_cell(self.eod_tbl, i, 4, fmt_inr(r.get("opening_float") or 0), align_right=True)
+            set_cell(self.eod_tbl, i, 5, fmt_inr(r.get("cash_sales") or 0), align_right=True)
+            set_cell(self.eod_tbl, i, 6, fmt_inr(digi), align_right=True)
+            set_cell(self.eod_tbl, i, 7, fmt_inr(r.get("cash_refunds") or 0), align_right=True)
+            set_cell(self.eod_tbl, i, 8, in_out, align_right=True)
+            set_cell(self.eod_tbl, i, 9, fmt_inr(r.get("expected_closing_cash") or 0), align_right=True, bold=True)
+            set_cell(self.eod_tbl, i, 10, fmt_inr(r["actual_closing_cash"]) if r.get("actual_closing_cash") is not None else "—", align_right=True)
+            set_cell(self.eod_tbl, i, 11, v_str, align_right=True, bold=True, color=v_col)
 
     def _on_statements(self, data):
         if not isinstance(data, dict):

@@ -1727,11 +1727,14 @@ class AdminPOSShiftViewSet(viewsets.ModelViewSet):
         if store_id:
             shift_qs = shift_qs.filter(store_id=store_id)
 
-        # Multi-Counter: If a specific cashier is logged in or queried, prioritize their own shift
+        # Multi-Counter: filter by counter_name first, then cashier_id / cashier role
+        counter_param = (request.query_params.get('counter_name') or '').strip()
+        if counter_param:
+            shift_qs = shift_qs.filter(counter_name__iexact=counter_param)
         cashier_param = request.query_params.get('cashier_id')
         if cashier_param:
             shift_qs = shift_qs.filter(cashier_id=cashier_param)
-        elif getattr(request.user, 'is_authenticated', False) and getattr(request.user, 'role', None) in ['CASHIER', 'EMPLOYEE']:
+        elif not counter_param and getattr(request.user, 'is_authenticated', False) and getattr(request.user, 'role', None) in ['CASHIER', 'EMPLOYEE']:
             shift_qs = shift_qs.filter(cashier=request.user)
 
         shift = shift_qs.order_by('-opening_time').first()
@@ -1759,15 +1762,17 @@ class AdminPOSShiftViewSet(viewsets.ModelViewSet):
         if not store:
             return Response({'error': 'Store not found.'}, status=status.HTTP_404_NOT_FOUND)
 
-        # Check if already open shift exists for this cashier/counter (Multi-Counter Support)
-        if getattr(request.user, 'is_authenticated', False) and getattr(request.user, 'role', None) in ['CASHIER', 'EMPLOYEE']:
-            active_shift = POSShift.objects.filter(store=store, cashier=request.user, status='OPEN').first()
-        else:
-            active_shift = POSShift.objects.filter(store=store, cashier=request.user, status='OPEN').first() if getattr(request.user, 'is_authenticated', False) else POSShift.objects.filter(store=store, status='OPEN').first()
+        counter_name = (request.data.get('counter_name') or 'Counter 1').strip()[:50] or 'Counter 1'
+        opening_notes = (request.data.get('notes') or request.data.get('opening_notes') or '').strip()
 
+        # Multi-Counter: enforce ONE open shift per (store, counter_name),
+        # so Counter 1 and Counter 2 can run independent open shifts simultaneously even under the same Admin user!
+        active_shift = POSShift.objects.filter(
+            store=store, counter_name__iexact=counter_name, status='OPEN'
+        ).first()
         if active_shift:
             return Response({
-                'error': f'Shift #{active_shift.id} is already OPEN for this counter/cashier. Please close it before opening a new shift.',
+                'error': f'Shift #{active_shift.id} is already OPEN for {counter_name}. Please close it before opening a new shift.',
                 'active_shift': POSShiftSerializer(active_shift, context={'request': request}).data
             }, status=status.HTTP_400_BAD_REQUEST)
 
@@ -1775,9 +1780,6 @@ class AdminPOSShiftViewSet(viewsets.ModelViewSet):
         if opening_float < Decimal('0.00'):
             return Response({'error': 'Opening float cannot be negative.'}, status=status.HTTP_400_BAD_REQUEST)
         _ensure_month_unlocked(store, timezone.localtime(timezone.now()).strftime('%Y-%m'), "open a POS shift", channel='POS')
-
-        counter_name = (request.data.get('counter_name') or 'Counter 1').strip()[:50] or 'Counter 1'
-        opening_notes = (request.data.get('notes') or request.data.get('opening_notes') or '').strip()
 
         shift = POSShift.objects.create(
             cashier=request.user if getattr(request.user, 'is_authenticated', False) else None,
@@ -2004,6 +2006,83 @@ class AdminPOSShiftViewSet(viewsets.ModelViewSet):
             'total_expected_cash': float(total_expected),
             'total_actual_cash': float(total_actual),
             'total_variance': float(total_actual - total_expected) if closed_shifts > 0 else 0.0
+        })
+
+    @action(detail=False, methods=['get'])
+    def daily_audit(self, request):
+        """End-of-Day Counter-wise Cash Drawer Consolidation & Variance Audit."""
+        from orders.models import POSShift
+        from orders.serializers import POSShiftSerializer
+
+        store_id, err = resolve_authorized_store_id(request, allow_global_for_admin=True, allow_mega_cross_store=True)
+        if err:
+            return err
+
+        local_today = timezone.localtime(timezone.now()).date()
+        date_str = request.query_params.get('date')
+        if date_str:
+            try:
+                local_today = datetime.strptime(date_str, '%Y-%m-%d').date()
+            except Exception:
+                pass
+
+        qs = POSShift.objects.select_related('cashier', 'store').filter(
+            opening_time__date=local_today
+        ).order_by('counter_name', 'opening_time')
+        if store_id:
+            qs = qs.filter(store_id=store_id)
+        if getattr(request.user, 'role', '') == 'CASHIER':
+            qs = qs.filter(cashier=request.user)
+
+        counters = []
+        totals = {
+            'opening_float': Decimal('0.00'),
+            'cash_sales': Decimal('0.00'),
+            'upi_sales': Decimal('0.00'),
+            'card_sales': Decimal('0.00'),
+            'cheque_sales': Decimal('0.00'),
+            'pay_later_sales': Decimal('0.00'),
+            'total_sales': Decimal('0.00'),
+            'cash_refunds': Decimal('0.00'),
+            'cash_in': Decimal('0.00'),
+            'cash_out': Decimal('0.00'),
+            'expected_closing_cash': Decimal('0.00'),
+            'actual_closing_cash': Decimal('0.00'),
+            'variance': Decimal('0.00'),
+            'total_bills': 0,
+            'open_shifts': 0,
+            'closed_shifts': 0,
+        }
+
+        ser = POSShiftSerializer()
+        for s in qs:
+            m = ser.get_live_metrics(s)
+            row = {
+                'shift_id': s.id,
+                'counter_name': s.counter_name or 'Counter 1',
+                'cashier_name': (getattr(s.cashier, 'name', '') or getattr(s.cashier, 'email', '') or 'Unassigned') if s.cashier else 'Unassigned',
+                'status': s.status,
+                'opening_time': s.opening_time.isoformat() if s.opening_time else None,
+                'closing_time': s.closing_time.isoformat() if s.closing_time else None,
+                **m,
+            }
+            counters.append(row)
+            for k in ('opening_float', 'cash_sales', 'upi_sales', 'card_sales', 'cheque_sales', 'pay_later_sales', 'total_sales', 'cash_refunds', 'cash_in', 'cash_out', 'expected_closing_cash'):
+                totals[k] += Decimal(str(m.get(k) or 0))
+            if m.get('actual_closing_cash') is not None:
+                totals['actual_closing_cash'] += Decimal(str(m['actual_closing_cash']))
+                totals['variance'] += Decimal(str(m.get('variance') or 0))
+            totals['total_bills'] += int(m.get('total_bills') or 0)
+            if s.status == 'OPEN':
+                totals['open_shifts'] += 1
+            else:
+                totals['closed_shifts'] += 1
+
+        return Response({
+            'date': local_today.strftime('%Y-%m-%d'),
+            'store_id': store_id,
+            'counters': counters,
+            'totals': {k: (int(v) if isinstance(v, int) else float(v)) for k, v in totals.items()},
         })
 
 

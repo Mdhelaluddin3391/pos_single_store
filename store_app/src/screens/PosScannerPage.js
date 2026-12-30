@@ -30,6 +30,8 @@ import {
 import { storeApi, getActiveStoreId } from '../api/client';
 import { useAuthStore } from '../store/useAuthStore';
 import { useSettingsStore } from '../store/useSettingsStore';
+import { useAuthStore } from '../store/useAuthStore';
+import { resolveStoreAppAccess } from '../config/rbac';
 import { useServerStatusStore } from '../store/useServerStatusStore';
 import { usePosDisplayStore } from '../store/usePosDisplayStore';
 import CameraZoomBar from '../components/CameraZoomBar';
@@ -49,6 +51,8 @@ export default function PosScannerPage({ navigation }) {
   const setGlobalScanMethod = useSettingsStore(state => state.setScanMethod);
   const counterName = useSettingsStore(state => state.counterName) || 'Counter 1';
   const setCounterName = useSettingsStore(state => state.setCounterName);
+  const authUser = useAuthStore(state => state.user);
+  const canSwitchCounter = resolveStoreAppAccess(authUser).canSwitchCounter;
   const counterNameRef = useRef(counterName);
   counterNameRef.current = counterName;
   const COUNTER_CHOICES = ['Counter 1', 'Counter 2', 'Counter 3', 'Counter 4'];
@@ -470,9 +474,9 @@ export default function PosScannerPage({ navigation }) {
           </TouchableOpacity>
         </View>
 
-        {/* Paired POS Counter Selector (isolates multi-counter stores) */}
+        {/* Paired POS Counter Selector (locked for Cashier; switchable for Manager/Admin) */}
         <View style={{ flexDirection: 'row', justifyContent: 'center', gap: 8, paddingHorizontal: 14, paddingBottom: 10 }}>
-          {COUNTER_CHOICES.map((cname) => {
+          {canSwitchCounter ? COUNTER_CHOICES.map((cname) => {
             const active = counterName === cname;
             return (
               <TouchableOpacity
@@ -493,7 +497,13 @@ export default function PosScannerPage({ navigation }) {
                 </Text>
               </TouchableOpacity>
             );
-          })}
+          }) : (
+            <View style={{ paddingHorizontal: 12, paddingVertical: 5, borderRadius: 12, backgroundColor: '#064E3B', borderWidth: 1, borderColor: '#10B981' }}>
+              <Text style={{ fontSize: 11, fontWeight: '700', color: '#A7F3D0' }}>
+                Locked to {counterName}
+              </Text>
+            </View>
+          )}
         </View>
 
         {/* Center Scanner Body */}
@@ -732,7 +742,7 @@ export default function PosScannerPage({ navigation }) {
             </View>
           </View>
           <View pointerEvents="box-none" style={{ flexDirection: 'row', justifyContent: 'center', gap: 6, marginTop: 8, paddingHorizontal: 12 }}>
-            {COUNTER_CHOICES.map((cname) => {
+            {canSwitchCounter ? COUNTER_CHOICES.map((cname) => {
               const active = counterName === cname;
               return (
                 <TouchableOpacity
@@ -753,7 +763,13 @@ export default function PosScannerPage({ navigation }) {
                   </Text>
                 </TouchableOpacity>
               );
-            })}
+            }) : (
+              <View style={{ paddingHorizontal: 12, paddingVertical: 4, borderRadius: 12, backgroundColor: 'rgba(6, 78, 59, 0.92)', borderWidth: 1, borderColor: '#10B981' }}>
+                <Text style={{ fontSize: 10.5, fontWeight: '700', color: '#A7F3D0' }}>
+                  Locked to {counterName}
+                </Text>
+              </View>
+            )}
           </View>
         </SafeAreaView>
 

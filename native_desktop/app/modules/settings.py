@@ -49,6 +49,7 @@ from ..hardware import get_offline_stats, get_printer_connection_status, list_pr
 from ..theme import build_qss
 from ..widgets.common import make_btn, make_kpi_card, make_page_header, make_table, set_cell, show_error, show_info
 from ..widgets.customer_display import open_customer_display_window
+from ..widgets.mobile_pairing_dialog import MobilePairingDialog
 from ..widgets.receipt_dialog import ThermalReceiptPreview
 from ..workers import run_async
 
@@ -325,6 +326,10 @@ class SettingsModule(QWidget):
         self.terminal_in.textChanged.connect(lambda _: self._update_pair_badge())
         f_ui.addRow("Counter Name:", self.terminal_in)
         f_ui.addRow("Store App Pairing:", self.pair_badge)
+        pair_btn_row = QHBoxLayout()
+        pair_btn_row.addWidget(make_btn("Pair Store App (6-Digit OTP)", "PrimaryBtn", lambda: MobilePairingDialog(self, default_counter=self.terminal_in.text().strip() or "Counter 1").exec()))
+        pair_btn_row.addStretch()
+        f_ui.addRow("Mobile Login:", pair_btn_row)
 
         def _status_pill() -> QLabel:
             lbl = QLabel("Not checked")

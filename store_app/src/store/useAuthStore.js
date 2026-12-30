@@ -5,20 +5,37 @@ import { setCachedToken, clearCachedToken } from '../api/tokenManager';
 export const useAuthStore = create((set) => ({
   user: null,
   token: null,
+  pairedStore: null,
+  deviceId: null,
   isCatalogUnlocked: false,
   isLoaded: false,
 
   init: async () => {
     try {
-      const pairs = await AsyncStorage.multiGet(['store_token', 'store_user']);
+      const pairs = await AsyncStorage.multiGet([
+        'store_token',
+        'store_user',
+        'store_paired_meta',
+        'store_device_id',
+      ]);
       const token = pairs[0]?.[1] ?? null;
       const userStr = pairs[1]?.[1] ?? null;
+      const pairedStr = pairs[2]?.[1] ?? null;
+      const deviceId = pairs[3]?.[1] ?? null;
       let user = null;
+      let pairedStore = null;
       if (userStr) {
         try {
           user = JSON.parse(userStr);
         } catch {
           await AsyncStorage.multiRemove(['store_user', 'store_token']);
+        }
+      }
+      if (pairedStr) {
+        try {
+          pairedStore = JSON.parse(pairedStr);
+        } catch {
+          pairedStore = null;
         }
       }
       const activeToken = user ? token : null;
@@ -27,10 +44,12 @@ export const useAuthStore = create((set) => ({
       } else {
         clearCachedToken();
       }
-      set({ 
-        token: activeToken, 
+      set({
+        token: activeToken,
         user,
-        isLoaded: true
+        pairedStore,
+        deviceId,
+        isLoaded: true,
       });
     } catch (e) {
       clearCachedToken();
@@ -38,12 +57,19 @@ export const useAuthStore = create((set) => ({
     }
   },
 
-  login: async (user, token, refreshToken = null) => {
+  login: async (user, token, refreshToken = null, pairedStore = null, deviceId = null) => {
     await AsyncStorage.setItem('store_token', token);
     if (refreshToken) await AsyncStorage.setItem('store_refresh_token', refreshToken);
     await AsyncStorage.setItem('store_user', JSON.stringify(user));
+    if (pairedStore) await AsyncStorage.setItem('store_paired_meta', JSON.stringify(pairedStore));
+    if (deviceId) await AsyncStorage.setItem('store_device_id', String(deviceId));
     setCachedToken(token);
-    set({ user, token });
+    set({
+      user,
+      token,
+      ...(pairedStore ? { pairedStore } : {}),
+      ...(deviceId ? { deviceId: String(deviceId) } : {}),
+    });
   },
 
   updateUser: async (freshUser) => {
@@ -54,8 +80,14 @@ export const useAuthStore = create((set) => ({
 
   logout: async () => {
     clearCachedToken();
-    set({ user: null, token: null, isCatalogUnlocked: false });
-    await AsyncStorage.multiRemove(['store_token', 'store_refresh_token', 'store_user']);
+    set({ user: null, token: null, pairedStore: null, deviceId: null, isCatalogUnlocked: false });
+    await AsyncStorage.multiRemove([
+      'store_token',
+      'store_refresh_token',
+      'store_user',
+      'store_paired_meta',
+      'store_device_id',
+    ]);
   },
 
   unlockCatalog: () => {
@@ -64,5 +96,5 @@ export const useAuthStore = create((set) => ({
 
   lockCatalog: () => {
     set({ isCatalogUnlocked: false });
-  }
+  },
 }));
