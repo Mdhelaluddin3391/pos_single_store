@@ -41,17 +41,13 @@ def find_pos_item_by_barcode(store, raw_barcode):
     return None
 
 
-def serialize_pos_item_for_billing(item):
-    """Return a lightweight POS catalog/scanner dict compatible with PosPage & Store App."""
-    eff_mrp = float(item.mrp if item.mrp and item.mrp > 0 else item.selling_price)
-    eff_sp = float(item.selling_price)
-    eff_cost = float(item.purchase_cost or Decimal('0.00'))
-    batches = [
+def _build_batch_dicts(batches_iterable, eff_mrp: float, eff_sp: float) -> list[dict]:
+    return [
         {
             'batch_id': b.id,
             'batch_number': b.batch_number,
             'vendor_id': b.vendor_id,
-            'vendor_name': b.vendor.name if b.vendor_id else '',
+            'vendor_name': b.vendor.name if b.vendor_id and getattr(b, 'vendor', None) else '',
             'invoice_number': b.invoice_number or '',
             'cost_pending': b.cost_pending,
             'purchase_price': float(b.purchase_cost),
@@ -60,17 +56,35 @@ def serialize_pos_item_for_billing(item):
             'expiry_date': str(b.expiry_date) if b.expiry_date else None,
             'available': float(b.quantity),
         }
-        for b in item.batches.filter(quantity__gt=0).select_related('vendor').order_by('expiry_date', 'created_at')
+        for b in batches_iterable
     ]
-    extra_gtins = []
-    try:
-        from accounting.models import ProductBarcode
-        extra_gtins = list(
-            ProductBarcode.objects.filter(pos_item=item, is_active=True)
-            .values_list('barcode', flat=True)
-        )
-    except Exception:
-        extra_gtins = []
+
+
+def serialize_pos_item_for_billing(item, batches_override=None, extra_gtins_override=None):
+    """Return a lightweight POS catalog/scanner dict compatible with PosPage & Store App.
+
+    Pass `batches_override` and `extra_gtins_override` (via `serialize_pos_items_bulk`)
+    to eliminate N+1 queries when serializing catalogs.
+    """
+    eff_mrp = float(item.mrp if item.mrp and item.mrp > 0 else item.selling_price)
+    eff_sp = float(item.selling_price)
+    eff_cost = float(item.purchase_cost or Decimal('0.00'))
+    if batches_override is not None:
+        batches = _build_batch_dicts(batches_override, eff_mrp, eff_sp)
+    else:
+        qs_b = item.batches.filter(quantity__gt=0).select_related('vendor').order_by('expiry_date', 'created_at')
+        batches = _build_batch_dicts(qs_b, eff_mrp, eff_sp)
+    if extra_gtins_override is not None:
+        extra_gtins = list(extra_gtins_override)
+    else:
+        try:
+            from accounting.models import ProductBarcode
+            extra_gtins = list(
+                ProductBarcode.objects.filter(pos_item=item, is_active=True)
+                .values_list('barcode', flat=True)
+            )
+        except Exception:
+            extra_gtins = []
     return {
         'id': f"pos_{item.id}",
         'pos_item_id': item.id,
@@ -106,6 +120,43 @@ def serialize_pos_item_for_billing(item):
         'has_variants': False,
         'variants': [],
     }
+
+
+def serialize_pos_items_bulk(items) -> list[dict]:
+    """O(1)-query bulk serializer for PosItem catalogs (zero N+1 regardless of catalog size)."""
+    item_list = list(items)
+    if not item_list:
+        return []
+    item_ids = [it.id for it in item_list]
+
+    batches_by_item: dict[int, list] = {iid: [] for iid in item_ids}
+    for b in (
+        PosItemBatch.objects.filter(pos_item_id__in=item_ids, quantity__gt=0)
+        .select_related('vendor')
+        .order_by('expiry_date', 'created_at')
+    ):
+        batches_by_item.setdefault(b.pos_item_id, []).append(b)
+
+    gtins_by_item: dict[int, list[str]] = {iid: [] for iid in item_ids}
+    try:
+        from accounting.models import ProductBarcode
+        for pid, code in (
+            ProductBarcode.objects.filter(pos_item_id__in=item_ids, is_active=True)
+            .values_list('pos_item_id', 'barcode')
+        ):
+            if pid is not None and code:
+                gtins_by_item.setdefault(pid, []).append(code)
+    except Exception:
+        pass
+
+    return [
+        serialize_pos_item_for_billing(
+            it,
+            batches_override=batches_by_item.get(it.id, []),
+            extra_gtins_override=gtins_by_item.get(it.id, []),
+        )
+        for it in item_list
+    ]
 
 
 def _resolve_pos_vendor(data):

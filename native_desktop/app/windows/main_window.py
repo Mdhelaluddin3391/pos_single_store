@@ -742,35 +742,50 @@ class MainWindow(QMainWindow):
         self.clock_lbl.setText(datetime.now().strftime("%H:%M  ·  %d %b"))
 
     def _update_printer_tray(self):
-        printers, default_p = list_printers()
-        off = get_offline_stats()
-        pend = int(off.get("pending_bills") or 0)
-        pname = (load_config().get("printer_name") or default_p or (printers[0] if printers else "")).strip()
-        p_state, _p_msg = get_printer_connection_status(pname)
-        q_sfx = f" · {pend}Q" if pend else ""
-        if p_state == "connected":
-            short = pname[:14]
-            self.printer_btn.setText(f"  {short}{q_sfx}")
-            self.printer_btn.setIcon(svg_icon("printer", "#34D399", 14))
-            self.printer_btn.setStyleSheet(
-                "QPushButton { background: #10241A; color: #86EFAC; border: 1px solid #1E4D31; "
-                "border-radius: 7px; padding: 0 10px; font-size: 11px; font-weight: 500; }"
-            )
-        elif p_state == "disconnected" and pname:
-            short = pname[:12]
-            self.printer_btn.setText(f"  {short} (Offline){q_sfx}")
-            self.printer_btn.setIcon(svg_icon("printer", "#FBBF24", 14))
-            self.printer_btn.setStyleSheet(
-                "QPushButton { background: #281D0D; color: #FDE68A; border: 1px solid #593E12; "
-                "border-radius: 7px; padding: 0 10px; font-size: 11px; font-weight: 500; }"
-            )
-        else:
-            self.printer_btn.setText(f"  No Printer{q_sfx}")
-            self.printer_btn.setIcon(svg_icon("printer", "#FBBF24", 14))
-            self.printer_btn.setStyleSheet(
-                "QPushButton { background: #281D0D; color: #FDE68A; border: 1px solid #593E12; "
-                "border-radius: 7px; padding: 0 10px; font-size: 11px; font-weight: 500; }"
-            )
+        if getattr(self, "_printer_probe_busy", False):
+            return
+        self._printer_probe_busy = True
+
+        def _probe():
+            printers, default_p = list_printers()
+            off = get_offline_stats()
+            pend = int(off.get("pending_bills") or 0)
+            pname = (load_config().get("printer_name") or default_p or (printers[0] if printers else "")).strip()
+            p_state, _p_msg = get_printer_connection_status(pname)
+            return pname, p_state, pend
+
+        def _apply(res):
+            pname, p_state, pend = res
+            q_sfx = f" · {pend}Q" if pend else ""
+            if p_state == "connected":
+                short = pname[:14]
+                self.printer_btn.setText(f"  {short}{q_sfx}")
+                self.printer_btn.setIcon(svg_icon("printer", "#34D399", 14))
+                self.printer_btn.setStyleSheet(
+                    "QPushButton { background: #10241A; color: #86EFAC; border: 1px solid #1E4D31; "
+                    "border-radius: 7px; padding: 0 10px; font-size: 11px; font-weight: 500; }"
+                )
+            elif p_state == "disconnected" and pname:
+                short = pname[:12]
+                self.printer_btn.setText(f"  {short} (Offline){q_sfx}")
+                self.printer_btn.setIcon(svg_icon("printer", "#FBBF24", 14))
+                self.printer_btn.setStyleSheet(
+                    "QPushButton { background: #281D0D; color: #FDE68A; border: 1px solid #593E12; "
+                    "border-radius: 7px; padding: 0 10px; font-size: 11px; font-weight: 500; }"
+                )
+            else:
+                self.printer_btn.setText(f"  No Printer{q_sfx}")
+                self.printer_btn.setIcon(svg_icon("printer", "#FBBF24", 14))
+                self.printer_btn.setStyleSheet(
+                    "QPushButton { background: #281D0D; color: #FDE68A; border: 1px solid #593E12; "
+                    "border-radius: 7px; padding: 0 10px; font-size: 11px; font-weight: 500; }"
+                )
+
+        run_async(
+            _probe,
+            on_success=_apply,
+            on_finished=lambda: setattr(self, "_printer_probe_busy", False),
+        )
 
     def _probe_system_health(self) -> dict:
         checks: list[tuple[str, str, str]] = []
@@ -1135,6 +1150,11 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         self._auto_hold_pos_bill("Auto-saved when app closed")
+        try:
+            from ..api_client import api
+            api.close()
+        except Exception:
+            pass
         super().closeEvent(event)
 
     def _sign_out(self):

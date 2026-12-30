@@ -395,7 +395,6 @@ class SuppliersModule(QWidget):
         self.tabs.addTab(t_ret, "Returns && Debit Notes")
         self._apply_feature_flags()
         subscribe_settings_change(self._apply_feature_flags)
-        self.destroyed.connect(lambda: unsubscribe_settings_change(self._apply_feature_flags))
 
     def _apply_feature_flags(self):
         feats = resolve_features()

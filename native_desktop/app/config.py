@@ -4,8 +4,15 @@ import json
 import os
 import platform
 import sys
+import threading
 import uuid
 from pathlib import Path
+
+_cfg_lock = threading.Lock()
+_cfg_cache: dict | None = None
+_cfg_mtime: float = -1.0
+_cfg_cached_path: str = ""
+_defaults_cache: dict | None = None
 
 DEFAULT_SERVER_URL = os.environ.get(
     "EXIDASH_SERVER_URL",
@@ -79,28 +86,52 @@ def _default_config() -> dict:
 
 
 def load_config() -> dict:
-    cfg = _default_config()
+    global _cfg_cache, _cfg_mtime, _cfg_cached_path, _defaults_cache
     path = get_config_path()
-    if path.exists():
+    path_s = str(path)
+    with _cfg_lock:
         try:
-            stored = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(stored, dict):
-                cfg.update(stored)
-        except Exception:
-            pass
-    return cfg
+            mtime = path.stat().st_mtime if path.exists() else 0.0
+        except OSError:
+            mtime = 0.0
+        if _cfg_cache is not None and _cfg_cached_path == path_s and _cfg_mtime == mtime:
+            return dict(_cfg_cache)
+        if _defaults_cache is None:
+            _defaults_cache = _default_config()
+        cfg = dict(_defaults_cache)
+        if mtime > 0.0:
+            try:
+                stored = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(stored, dict):
+                    cfg.update(stored)
+            except Exception:
+                pass
+        _cfg_cache = dict(cfg)
+        _cfg_mtime = mtime
+        _cfg_cached_path = path_s
+        return dict(cfg)
 
 
 def save_config(updates: dict) -> dict:
+    global _cfg_cache, _cfg_mtime, _cfg_cached_path
     cfg = load_config()
     cfg.update(updates)
     path = get_config_path()
-    path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
-    try:
-        os.chmod(path, 0o600)
-    except Exception:
-        pass
-    return cfg
+    with _cfg_lock:
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+        try:
+            os.chmod(path, 0o600)
+        except Exception:
+            pass
+        _cfg_cache = dict(cfg)
+        _cfg_cached_path = str(path)
+        try:
+            _cfg_mtime = path.stat().st_mtime
+        except OSError:
+            _cfg_mtime = -1.0
+    return dict(cfg)
 
 
 def clear_session() -> None:

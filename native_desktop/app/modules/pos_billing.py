@@ -1095,6 +1095,14 @@ class PosBillingModule(QWidget):
         self._display_sync_timer = QTimer(self)
         self._display_sync_timer.setSingleShot(True)
         self._display_sync_timer.timeout.connect(self._broadcast_display_sync)
+        self._draft_save_timer = QTimer(self)
+        self._draft_save_timer.setSingleShot(True)
+        self._draft_save_timer.timeout.connect(self._flush_active_draft)
+        self._by_barcode: dict[str, dict] = {}
+        self._by_sku: dict[str, dict] = {}
+        self._by_extra_gtin: dict[str, dict] = {}
+        self._by_plu: dict[str, dict] = {}
+        self._scanner_probe_busy = False
         self._last_disp_sig = None
         self.cust_phone.textChanged.connect(lambda _: self._reward_timer.start(450))
         self.scan_input.textChanged.connect(self._track_keystroke_speed)
@@ -1107,7 +1115,6 @@ class PosBillingModule(QWidget):
         self._update_scanner_pills()
         self._apply_feature_flags()
         subscribe_settings_change(self._apply_feature_flags)
-        self.destroyed.connect(lambda: unsubscribe_settings_change(self._apply_feature_flags))
         self._ui_ready = True
         self._recover_pending_draft()
 
@@ -1470,11 +1477,20 @@ class PosBillingModule(QWidget):
         self.scan_input.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _refresh_scanner_devices(self):
-        try:
-            self._usb_dedicated, self._usb_hid = _detect_scanner_devices()
-        except Exception:
-            self._usb_dedicated, self._usb_hid = [], []
-        self._update_scanner_pills()
+        if getattr(self, "_scanner_probe_busy", False):
+            return
+        self._scanner_probe_busy = True
+
+        def _apply(res):
+            self._usb_dedicated, self._usb_hid = res
+            self._update_scanner_pills()
+
+        run_async(
+            _detect_scanner_devices,
+            on_success=_apply,
+            on_error=lambda _: None,
+            on_finished=lambda: setattr(self, "_scanner_probe_busy", False),
+        )
 
     def _update_scanner_pills(self):
         def _pill_css(bg: str, fg: str, border: str) -> str:
@@ -1549,7 +1565,7 @@ class PosBillingModule(QWidget):
         sid = load_config().get("active_store_id")
         if sid:
             run_async(api.get, on_success=self._on_store_loaded, on_error=lambda _: None, path=f"/admin/stores/{sid}/")
-            run_async(self._fetch_catalog, on_success=lambda items: setattr(self, "catalog", items), on_error=self._load_offline_cache, store_id=sid)
+            run_async(self._fetch_catalog, on_success=self._set_catalog, on_error=self._load_offline_cache, store_id=sid)
             run_async(self._sync_offline_cache, on_success=lambda _: self._refresh_sync_badge(), on_error=lambda _: None, store_id=sid)
         if self._mobile_scan_enabled and not self._scan_timer.isActive():
             self._scan_timer.start(2200)
@@ -1579,7 +1595,7 @@ class PosBillingModule(QWidget):
     def _load_offline_cache(self, _err):
         rows = lookup_offline_catalog("", limit=200)
         if rows:
-            self.catalog = [_norm_item(r) for r in rows]
+            self._set_catalog([_norm_item(r) for r in rows])
 
     def _set_mobile_scan(self, on: bool):
         self._mobile_scan_enabled = bool(on)
@@ -1626,6 +1642,8 @@ class PosBillingModule(QWidget):
             if key in self._seen_scan_ids:
                 continue
             self._seen_scan_ids.add(key)
+            if len(self._seen_scan_ids) > 500:
+                self._seen_scan_ids = set(list(self._seen_scan_ids)[-200:])
             self._last_remote_scan_ts = time.monotonic()
             self._record_scan_source("Store App")
             prod = sc.get("product")
@@ -1756,7 +1774,7 @@ class PosBillingModule(QWidget):
         self._record_scan_source(src)
         self.suggest_list.hide()
 
-        # 1. GS1 Variable-Weight EAN-13 Auto-Decode (e.g. 20 00125 00750 8 -> 0.750 kg)
+        # 1. GS1 Variable-Weight EAN-13 Auto-Decode (O(1) PLU lookup)
         cfg = load_config()
         feats = getattr(self, "_features", None) or resolve_features(self.active_store, cfg=cfg)
         if bool(feats.get("loose_items", False)) and bool(feats.get("weighing_scale_prefix", False)):
@@ -1764,10 +1782,7 @@ class PosBillingModule(QWidget):
             parsed = parse_weight_ean13(code, prefix=pref)
             if parsed is not None:
                 plu_val, encoded = parsed
-                match = next(
-                    (it for it in self.catalog if bool(it.get("is_loose")) and plu_for_item(it) == plu_val),
-                    None,
-                )
+                match = self._by_plu.get(plu_val)
                 if match is not None:
                     qty = float(encoded) if is_piece_unit(match.get("unit")) else round(encoded / 1000.0, 3)
                     self._add_to_cart(match, forced_qty=qty)
@@ -1777,13 +1792,7 @@ class PosBillingModule(QWidget):
                     )
                     return
 
-        def _exact_match(it: dict) -> bool:
-            c_low = code.lower()
-            if it["barcode"] == code or str(it.get("sku") or "").lower() == c_low:
-                return True
-            return any(str(g).strip() == code for g in (it.get("extra_gtins") or []))
-
-        exact = next((it for it in self.catalog if _exact_match(it)), None)
+        exact = self._find_exact_item(code)
         if exact:
             self._handle_item_picked(exact)
             self.scan_input.clear()
@@ -2421,7 +2430,52 @@ class PosBillingModule(QWidget):
         self._update_phone_validation()
         self._render_cart()
 
+    def _set_catalog(self, items: list[dict]):
+        self.catalog = list(items or [])
+        by_bc: dict[str, dict] = {}
+        by_sku: dict[str, dict] = {}
+        by_eg: dict[str, dict] = {}
+        by_plu: dict[str, dict] = {}
+        for it in self.catalog:
+            bc = str(it.get("barcode") or "").strip()
+            if bc and bc not in by_bc:
+                by_bc[bc] = it
+            sk = str(it.get("sku") or "").strip().lower()
+            if sk and sk not in by_sku:
+                by_sku[sk] = it
+            for g in (it.get("extra_gtins") or []):
+                gs = str(g).strip()
+                if gs and gs not in by_eg:
+                    by_eg[gs] = it
+            if bool(it.get("is_loose")):
+                try:
+                    by_plu[plu_for_item(it)] = it
+                except Exception:
+                    pass
+        self._by_barcode = by_bc
+        self._by_sku = by_sku
+        self._by_extra_gtin = by_eg
+        self._by_plu = by_plu
+
+    def _find_exact_item(self, code: str) -> dict | None:
+        c = str(code or "").strip()
+        if not c:
+            return None
+        return (
+            self._by_barcode.get(c)
+            or self._by_sku.get(c.lower())
+            or self._by_extra_gtin.get(c)
+        )
+
     def _persist_active_draft(self):
+        if not getattr(self, "_ui_ready", False):
+            return
+        if hasattr(self, "_draft_save_timer"):
+            self._draft_save_timer.start(350)
+        else:
+            self._flush_active_draft()
+
+    def _flush_active_draft(self):
         if not getattr(self, "_ui_ready", False):
             return
         if self.cart:
@@ -2444,8 +2498,12 @@ class PosBillingModule(QWidget):
     def auto_hold_if_needed(self, reason: str = "Auto-saved on close") -> bool:
         """Idempotently push any active non-empty bill into Held Bills before close/sign-out/crash."""
         if not self.cart:
+            if hasattr(self, "_draft_save_timer"):
+                self._draft_save_timer.stop()
             _clear_active_draft()
             return False
+        if hasattr(self, "_draft_save_timer"):
+            self._draft_save_timer.stop()
         bills = _load_held()
         bills.insert(0, self._serialize_active_bill(auto_saved=True, reason=reason))
         _save_held(bills)
@@ -2482,6 +2540,8 @@ class PosBillingModule(QWidget):
         finally:
             self._ui_ready = True
         if clear_draft:
+            if hasattr(self, "_draft_save_timer"):
+                self._draft_save_timer.stop()
             _clear_active_draft()
         self._update_phone_validation()
         self._render_cart()

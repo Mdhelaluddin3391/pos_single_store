@@ -4,6 +4,7 @@ Single source of truth for enabling/disabling modules, tabs, POS payment options
 product fields, and label studios based on the store's Business Type preset —
 with per-feature manual overrides stored in Store.terminal_config["features"].
 """
+import weakref
 from typing import Callable
 
 BUSINESS_PROFILES: tuple[tuple[str, str], ...] = (
@@ -202,23 +203,54 @@ def persist_store_features_locally(store_data: dict) -> dict[str, bool]:
     return feats
 
 
-# Lightweight pub/sub so already-open windows update live when Settings saves Store Profile / QR rules
-_listeners: list[Callable[[], None]] = []
+# Leak-free WeakMethod pub/sub so closed Qt widgets are garbage-collected immediately
+# while already-open windows update live when Settings saves Store Profile / QR rules.
+_listeners: list = []
+
+
+def _wrap_listener(cb: Callable[[], None]):
+    if getattr(cb, "__self__", None) is not None:
+        return weakref.WeakMethod(cb)
+    return weakref.ref(cb)
+
+
+def _resolve_listener(ref):
+    return ref() if isinstance(ref, weakref.ReferenceType) else ref
 
 
 def subscribe_settings_change(cb: Callable[[], None]):
-    if cb not in _listeners:
+    for ref in list(_listeners):
+        target = _resolve_listener(ref)
+        if target is None:
+            _listeners.remove(ref)
+        elif target == cb:
+            return
+    try:
+        _listeners.append(_wrap_listener(cb))
+    except TypeError:
         _listeners.append(cb)
 
 
 def unsubscribe_settings_change(cb: Callable[[], None]):
-    if cb in _listeners:
-        _listeners.remove(cb)
+    for ref in list(_listeners):
+        target = _resolve_listener(ref)
+        if target is None or target == cb:
+            _listeners.remove(ref)
 
 
 def notify_settings_changed():
-    for cb in list(_listeners):
+    dead = []
+    for ref in list(_listeners):
+        target = _resolve_listener(ref)
+        if target is None:
+            dead.append(ref)
+            continue
         try:
-            cb()
+            target()
+        except RuntimeError:
+            dead.append(ref)
         except Exception:
             pass
+    for ref in dead:
+        if ref in _listeners:
+            _listeners.remove(ref)

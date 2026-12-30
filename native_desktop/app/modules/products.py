@@ -685,7 +685,6 @@ class ProductsModule(QWidget):
         self.tabs.addTab(t4, "Loose && Bulk Items")
         self._apply_feature_flags()
         subscribe_settings_change(self._apply_feature_flags)
-        self.destroyed.connect(lambda: unsubscribe_settings_change(self._apply_feature_flags))
 
     def _apply_feature_flags(self, store_data: dict | None = None):
         feats = resolve_features(store_data)

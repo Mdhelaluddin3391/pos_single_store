@@ -532,7 +532,6 @@ class BarcodesModule(QWidget):
         # Hide optional tabs based on active Store-Type Feature Matrix
         self._apply_feature_flags()
         subscribe_settings_change(self._apply_feature_flags)
-        self.destroyed.connect(lambda: unsubscribe_settings_change(self._apply_feature_flags))
 
     def _apply_feature_flags(self, store_data: dict | None = None):
         feats = resolve_features(store_data)

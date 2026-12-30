@@ -34,17 +34,23 @@ def _q2(val) -> Decimal:
 
 
 def ensure_default_coa(tenant, store=None) -> dict[str, Account]:
-    """Ensure standard Indian retail Chart of Accounts exists for (tenant, store)."""
-    mapping: dict[str, Account] = {}
-    for code, name, atype, is_sys in DEFAULT_COA:
-        acc, _ = Account.objects.get_or_create(
-            tenant=tenant,
-            store=store,
-            code=code,
-            defaults={'name': name, 'account_type': atype, 'is_system': is_sys},
-        )
-        mapping[code] = acc
-    return mapping
+    """Ensure standard Indian retail Chart of Accounts exists for (tenant, store) in 1-2 SQL queries."""
+    existing = {
+        a.code: a
+        for a in Account.objects.filter(tenant=tenant, store=store, code__in=[c for c, *_ in DEFAULT_COA])
+    }
+    missing = [
+        Account(tenant=tenant, store=store, code=code, name=name, account_type=atype, is_system=is_sys)
+        for code, name, atype, is_sys in DEFAULT_COA
+        if code not in existing
+    ]
+    if missing:
+        Account.objects.bulk_create(missing, ignore_conflicts=True)
+        existing = {
+            a.code: a
+            for a in Account.objects.filter(tenant=tenant, store=store, code__in=[c for c, *_ in DEFAULT_COA])
+        }
+    return existing
 
 
 def _next_entry_number(tenant, store=None) -> str:
@@ -306,16 +312,24 @@ def sync_operations_to_ledger(tenant, store=None, user=None) -> dict:
 
 def compute_trial_balance(tenant, store=None) -> dict:
     ensure_default_coa(tenant, store)
-    accounts = Account.objects.filter(tenant=tenant, store=store, is_active=True).order_by('code')
+    accounts = list(Account.objects.filter(tenant=tenant, store=store, is_active=True).order_by('code'))
+    # Single grouped SQL aggregate across all accounts (zero N+1!)
+    agg_rows = (
+        JournalLine.objects.filter(
+            journal__tenant=tenant, journal__store=store, journal__is_posted=True
+        )
+        .values('account_id')
+        .annotate(dr=Sum('debit'), cr=Sum('credit'))
+    )
+    totals_by_acc = {r['account_id']: (r['dr'], r['cr']) for r in agg_rows}
+
     rows = []
     tot_dr = Decimal('0.00')
     tot_cr = Decimal('0.00')
     for acc in accounts:
-        agg = JournalLine.objects.filter(
-            journal__tenant=tenant, journal__store=store, journal__is_posted=True, account=acc
-        ).aggregate(dr=Sum('debit'), cr=Sum('credit'))
-        dr = _q2(agg['dr'])
-        cr = _q2(agg['cr'])
+        raw_dr, raw_cr = totals_by_acc.get(acc.id, (None, None))
+        dr = _q2(raw_dr)
+        cr = _q2(raw_cr)
         opening = _q2(acc.opening_balance)
         # Debit-normal accounts: ASSET, EXPENSE, 3100 Drawings
         is_debit_normal = acc.account_type in ('ASSET', 'EXPENSE') or acc.code == '3100'

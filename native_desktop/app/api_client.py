@@ -29,8 +29,29 @@ def _extract_error(data, fallback: str) -> str:
 class ExiDashApiClient:
     def __init__(self):
         self._lock = threading.Lock()
+        self._http_lock = threading.Lock()
+        self._http: httpx.Client | None = None
         self._online = True
         self._on_unauthorized = None
+
+    def _client(self) -> httpx.Client:
+        with self._http_lock:
+            if self._http is None or self._http.is_closed:
+                self._http = httpx.Client(
+                    limits=httpx.Limits(max_connections=24, max_keepalive_connections=12, keepalive_expiry=30.0),
+                    timeout=15.0,
+                    follow_redirects=False,
+                )
+            return self._http
+
+    def close(self):
+        with self._http_lock:
+            if self._http is not None and not self._http.is_closed:
+                try:
+                    self._http.close()
+                except Exception:
+                    pass
+                self._http = None
 
     def set_unauthorized_handler(self, handler):
         self._on_unauthorized = handler
@@ -60,11 +81,11 @@ class ExiDashApiClient:
             if not refresh:
                 return False
             try:
-                with httpx.Client(timeout=10.0) as client:
-                    res = client.post(
-                        f"{self.base_url()}/admin/token/refresh/",
-                        json={"refresh": refresh},
-                    )
+                res = self._client().post(
+                    f"{self.base_url()}/admin/token/refresh/",
+                    json={"refresh": refresh},
+                    timeout=10.0,
+                )
                 if res.status_code == 200:
                     body = res.json()
                     new_access = body.get("access")
@@ -80,8 +101,7 @@ class ExiDashApiClient:
         url = f"{self.base_url()}/{path.lstrip('/')}"
         headers = self._headers() if auth else {"Accept": "application/json"}
         try:
-            with httpx.Client(timeout=timeout) as client:
-                resp = client.request(method.upper(), url, params=params, json=json_body, headers=headers)
+            resp = self._client().request(method.upper(), url, params=params, json=json_body, headers=headers, timeout=timeout)
             self._online = True
         except httpx.RequestError as exc:
             self._online = False
@@ -134,8 +154,7 @@ class ExiDashApiClient:
         if tok:
             headers["Authorization"] = f"Bearer {tok}"
         try:
-            with httpx.Client(timeout=timeout, follow_redirects=True) as client:
-                resp = client.get(url, params=params, headers=headers)
+            resp = self._client().get(url, params=params, headers=headers, timeout=timeout, follow_redirects=True)
         except Exception as exc:
             raise ApiError(f"Download failed: {exc}", offline=True) from exc
         if resp.status_code == 401 and not _retry:

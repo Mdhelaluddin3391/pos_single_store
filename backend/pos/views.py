@@ -25,6 +25,7 @@ from .services import (
     inbound_pos_item,
     promote_pos_item_to_online,
     serialize_pos_item_for_billing,
+    serialize_pos_items_bulk,
 )
 
 
@@ -226,13 +227,11 @@ class PosUnifiedCatalogView(APIView):
         if store_err:
             return store_err
 
-        # 1. Lean POS Items
-        pos_items_qs = (
-            PosItem.objects.filter(store=store, is_active=True, linked_online_product__isnull=True)
-            .select_related('category', 'brand', 'vendor')
-            .prefetch_related('batches', 'batches__vendor')
-        )
-        pos_items_data = [serialize_pos_item_for_billing(it) for it in pos_items_qs]
+        # 1. Lean POS Items (O(1) bulk queries)
+        pos_items_qs = PosItem.objects.filter(
+            store=store, is_active=True, linked_online_product__isnull=True
+        ).select_related('category', 'brand', 'vendor')
+        pos_items_data = serialize_pos_items_bulk(pos_items_qs)
 
         # 2. Online Catalog SKUs active in this store (reuse existing PosCatalogMixin logic)
         from catalog.models import StoreProduct

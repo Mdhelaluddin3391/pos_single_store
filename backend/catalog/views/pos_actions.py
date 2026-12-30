@@ -294,17 +294,15 @@ class PosCatalogMixin:
                 'variants': variants_data,
             })
 
-        # Include lean POS-only items from the dedicated pos.PosItem table
+        # Include lean POS-only items from the dedicated pos.PosItem table (O(1) bulk queries)
         if store_obj:
             from pos.models import PosItem
-            from pos.services import serialize_pos_item_for_billing
+            from pos.services import serialize_pos_items_bulk
             pos_only_items = (
                 PosItem.objects.filter(store=store_obj, is_active=True, linked_online_product__isnull=True)
-                .select_related('category', 'brand')
-                .prefetch_related('batches')
+                .select_related('category', 'brand', 'vendor')
             )
-            for pit in pos_only_items:
-                products_data.append(serialize_pos_item_for_billing(pit))
+            products_data.extend(serialize_pos_items_bulk(pos_only_items))
 
         return Response({
             'success': True,
