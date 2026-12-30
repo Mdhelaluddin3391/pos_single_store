@@ -342,7 +342,7 @@ export default function PosScannerPage({ navigation, route }) {
 
           const executePairing = async () => {
             setScanStatus('pending');
-            setLastScanned(`Pairing ${pairData.counter || 'Counter'}…`);
+            setLastScanned('Connecting to POS…');
             try {
               if (pairData.url) {
                 await updateApiUrl(pairData.url);
@@ -367,41 +367,19 @@ export default function PosScannerPage({ navigation, route }) {
               setScannedCount(0);
               playScanBeep();
               setScanStatus('success');
-              setLastScanned(`Paired: ${lockedCtr} (${d.terminal_id || pairData.terminal_id || 'POS-001'})`);
+              setLastScanned('Connected to Store POS');
               setErrorMessage('');
-              useToastStore.getState().showToast(`Phone paired with ${lockedCtr}`, 'success');
+              useToastStore.getState().showToast('Scanner connected to POS', 'success');
             } catch (e) {
               playScanError();
-              const msg = e.response?.data?.error || 'Pairing QR invalid or expired.';
+              const msg = e.response?.data?.error || 'QR invalid or expired. Generate a new QR on POS PC.';
               setScanStatus('error');
               setErrorMessage(msg);
               useToastStore.getState().showToast(msg, 'error');
             }
           };
 
-          // Wrong-counter safety confirmation if already paired to a different counter / terminal
-          const curSess = useAuthStore.getState().pairingSession;
-          const targetCtr = String(pairData.counter || 'Counter 1').trim();
-          const targetTid = String(pairData.terminal_id || '').trim().toUpperCase();
-          const alreadyOther = Boolean(
-            useAuthStore.getState().deviceId &&
-            (
-              (targetTid && curSess?.terminal_id && targetTid !== String(curSess.terminal_id).toUpperCase()) ||
-              (targetCtr.toLowerCase() !== String(counterNameRef.current || '').trim().toLowerCase())
-            )
-          );
-          if (alreadyOther) {
-            Alert.alert(
-              'Switch POS Counter?',
-              `This phone is currently paired to ${counterNameRef.current}${curSess?.terminal_id ? ` (${curSess.terminal_id})` : ''}.\n\nMove this scanner to ${targetCtr}${targetTid ? ` (${targetTid})` : ''}?`,
-              [
-                { text: 'Keep Current', style: 'cancel' },
-                { text: 'Switch Counter', onPress: executePairing },
-              ]
-            );
-          } else {
-            executePairing();
-          }
+          executePairing();
           return;
         }
       } catch (_) {}
@@ -600,42 +578,21 @@ export default function PosScannerPage({ navigation, route }) {
           </TouchableOpacity>
         </View>
 
-        {/* Paired POS Counter Selector (dynamic from Store Settings) */}
-        <View style={{ flexDirection: 'row', justifyContent: 'center', flexWrap: 'wrap', gap: 8, paddingHorizontal: 14, paddingBottom: 10 }}>
+        {/* Simple Single-Store Connection Status */}
+        <View style={{ flexDirection: 'row', justifyContent: 'center', paddingHorizontal: 14, paddingBottom: 10 }}>
           {!isPaired ? (
             <TouchableOpacity
               onPress={() => handleSwitchMode('CAMERA')}
               style={{ paddingHorizontal: 12, paddingVertical: 5, borderRadius: 12, backgroundColor: '#451A03', borderWidth: 1, borderColor: '#F59E0B' }}
             >
               <Text style={{ fontSize: 11, fontWeight: '700', color: '#FDE68A' }}>
-                Not Paired — Switch to Camera to Scan Pairing QR
+                Not Connected — Switch to Camera to Scan POS QR
               </Text>
             </TouchableOpacity>
-          ) : canSwitchCounter && COUNTER_CHOICES.length > 1 ? COUNTER_CHOICES.map((cname) => {
-            const active = counterName === cname;
-            return (
-              <TouchableOpacity
-                key={cname}
-                onPress={() => setCounterName(cname)}
-                activeOpacity={0.8}
-                style={{
-                  paddingHorizontal: 10,
-                  paddingVertical: 5,
-                  borderRadius: 12,
-                  backgroundColor: active ? '#064E3B' : '#1F2937',
-                  borderWidth: 1,
-                  borderColor: active ? '#10B981' : '#374151',
-                }}
-              >
-                <Text style={{ fontSize: 11, fontWeight: '700', color: active ? '#A7F3D0' : '#9CA3AF' }}>
-                  {cname}
-                </Text>
-              </TouchableOpacity>
-            );
-          }) : (
+          ) : (
             <View style={{ paddingHorizontal: 12, paddingVertical: 5, borderRadius: 12, backgroundColor: '#064E3B', borderWidth: 1, borderColor: '#10B981' }}>
               <Text style={{ fontSize: 11, fontWeight: '700', color: '#A7F3D0' }}>
-                Locked to {counterName}
+                ● Connected to Store POS  ·  {scannedCount} scanned
               </Text>
             </View>
           )}
@@ -876,55 +833,26 @@ export default function PosScannerPage({ navigation, route }) {
               </TouchableOpacity>
             </View>
           </View>
-          <View pointerEvents="box-none" style={{ flexDirection: 'row', justifyContent: 'center', flexWrap: 'wrap', gap: 6, marginTop: 8, paddingHorizontal: 12 }}>
-            {!isPaired ? (
+          {!isPaired && (
+            <View pointerEvents="box-none" style={{ flexDirection: 'row', justifyContent: 'center', marginTop: 8, paddingHorizontal: 12 }}>
               <View style={{ paddingHorizontal: 12, paddingVertical: 5, borderRadius: 12, backgroundColor: 'rgba(120, 53, 15, 0.92)', borderWidth: 1, borderColor: '#F59E0B' }}>
                 <Text style={{ fontSize: 11, fontWeight: '800', color: '#FDE68A' }}>
-                  {isPairMode ? 'Aim at Desktop Pairing QR to Lock Counter' : 'Not Paired — Scan Pairing QR from PC'}
+                  Point Camera at QR on POS PC to Connect
                 </Text>
               </View>
-            ) : canSwitchCounter && COUNTER_CHOICES.length > 1 ? COUNTER_CHOICES.map((cname) => {
-              const active = counterName === cname;
-              return (
-                <TouchableOpacity
-                  key={cname}
-                  onPress={() => setCounterName(cname)}
-                  activeOpacity={0.8}
-                  style={{
-                    paddingHorizontal: 10,
-                    paddingVertical: 4,
-                    borderRadius: 12,
-                    backgroundColor: active ? 'rgba(6, 78, 59, 0.92)' : 'rgba(17, 24, 39, 0.78)',
-                    borderWidth: 1,
-                    borderColor: active ? '#10B981' : 'rgba(255,255,255,0.22)',
-                  }}
-                >
-                  <Text style={{ fontSize: 10.5, fontWeight: '700', color: active ? '#A7F3D0' : '#E5E7EB' }}>
-                    {cname}
-                  </Text>
-                </TouchableOpacity>
-              );
-            }) : (
-              <View style={{ paddingHorizontal: 12, paddingVertical: 4, borderRadius: 12, backgroundColor: 'rgba(6, 78, 59, 0.92)', borderWidth: 1, borderColor: '#10B981' }}>
-                <Text style={{ fontSize: 10.5, fontWeight: '700', color: '#A7F3D0' }}>
-                  Locked to {counterName}
-                </Text>
-              </View>
-            )}
-          </View>
+            </View>
+          )}
         </SafeAreaView>
 
         {/* BOTTOM FLOATING CONTROLS OVERLAY */}
         <SafeAreaView edges={['bottom']} pointerEvents="box-none" style={styles.bottomSafeArea}>
           <View pointerEvents="box-none" style={styles.bottomContainer}>
-            {/* Live HUD Pill (Terminal ID · Cashier · Scanned Count) */}
+            {/* Simple Live Connected Pill */}
             {isPaired && (
               <View style={{ backgroundColor: 'rgba(15, 23, 42, 0.85)', borderWidth: 1, borderColor: 'rgba(74,222,128,0.45)', borderRadius: 16, paddingHorizontal: 14, paddingVertical: 6, flexDirection: 'row', alignItems: 'center', gap: 10 }}>
                 <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: isServerOnline ? '#4ADE80' : '#F59E0B' }} />
                 <Text style={{ color: '#F8FAFC', fontSize: 11.5, fontWeight: '700' }}>
-                  {counterName}
-                  {pairingSession?.terminal_id ? ` · ${pairingSession.terminal_id}` : ''}
-                  {pairingSession?.cashier_name ? ` · ${pairingSession.cashier_name}` : ''}
+                  {isServerOnline ? 'Connected to POS' : 'Offline — Reconnecting'}
                 </Text>
                 <View style={{ backgroundColor: 'rgba(74,222,128,0.18)', borderRadius: 8, paddingHorizontal: 7, paddingVertical: 2 }}>
                   <Text style={{ color: '#86EFAC', fontSize: 10.5, fontWeight: '800' }}>

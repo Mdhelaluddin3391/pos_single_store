@@ -142,13 +142,14 @@ def _client_ip(request) -> str:
 
 
 class GenerateStorePairingOTPView(APIView):
-    """Desktop POS (Admin/Manager) generates a single-use 6-digit OTP bound to (store, counter_name)."""
+    """Desktop POS generates a single-use 6-digit OTP + Pairing QR for the store's wireless mobile scanner."""
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
-        if not _is_pair_manager(request.user):
+        role = str(getattr(request.user, 'role', '') or '').upper()
+        if not getattr(request.user, 'is_superuser', False) and role not in ALLOWED_STORE_APP_ROLES:
             return Response(
-                {'error': 'Only Admin, Manager, or Supervisor can generate mobile pairing OTPs.'},
+                {'error': 'Your account is not authorized to pair a mobile scanner.'},
                 status=status.HTTP_403_FORBIDDEN,
             )
         from warehouse.models import Store

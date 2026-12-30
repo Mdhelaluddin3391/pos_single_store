@@ -232,11 +232,8 @@ class _DesktopCanvas(QWidget):
             ("Receive GRN", "inventory"),
             ("Add Product", "products"),
             ("Cash Shift", "finance"),
-            ("Counters", "_terminals"),
         ):
-            if target not in ("_pair", "_terminals") and target not in allowed_ids:
-                continue
-            if target == "_terminals" and "settings" not in allowed_ids:
+            if target != "_pair" and target not in allowed_ids:
                 continue
             b = QPushButton(label)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -250,15 +247,6 @@ class _DesktopCanvas(QWidget):
                     from ..widgets.mobile_pairing_dialog import MobilePairingDialog
                     MobilePairingDialog(self.window()).exec()
                 b.clicked.connect(_open_pair)
-            elif target == "_terminals":
-                def _open_terms():
-                    mw = self.window()
-                    if hasattr(mw, "open_app"):
-                        mw.open_app("settings")
-                        win = getattr(mw, "_windows", {}).get("settings")
-                        if win and hasattr(win.widget(), "tabs"):
-                            win.widget().tabs.setCurrentIndex(6)
-                b.clicked.connect(_open_terms)
             else:
                 b.clicked.connect(lambda _=False, aid=target: self.app_clicked.emit(aid))
             qa_lay.addWidget(b)

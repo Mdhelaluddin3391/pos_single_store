@@ -133,23 +133,23 @@ export default function SettingsPage({ navigation }) {
       </View>
 
       <ScrollView className="flex-1 p-4" showsVerticalScrollIndicator={false}>
-        {/* POS Counter Pairing */}
-        <Text className="text-lg font-bold mb-2 text-gray-300">POS Counter Pairing</Text>
+        {/* Mobile Scanner Pairing */}
+        <Text className="text-lg font-bold mb-2 text-gray-300">Mobile Barcode Scanner</Text>
         <View className={`p-4 rounded-xl border mb-6 ${isPaired ? 'border-emerald-500/40 bg-emerald-950/30' : 'border-amber-500/40 bg-amber-950/20'}`}>
           <Text className="text-white font-bold text-base mb-1">
-            {isPaired ? `Locked to ${counterName}` : 'Not Paired to Any POS Counter'}
+            {isPaired ? 'Connected to Store POS' : 'Not Connected Yet'}
           </Text>
           <Text className="text-gray-400 text-xs mb-3">
             {isPaired
-              ? 'Scans from this phone go strictly to your assigned counter PC. Re-scan Pairing QR to move.'
-              : 'Open Desktop Settings → Printers & Counter → Pair Store App and scan the Pairing QR.'}
+              ? 'Ready to scan products straight into your POS billing screen.'
+              : 'Click "Mobile Scanner" on your POS PC and scan the QR code here.'}
           </Text>
           <TouchableOpacity
             onPress={() => navigation.navigate('PosScanner', { pairMode: true })}
             className="bg-emerald-600 py-3 rounded-xl items-center"
           >
             <Text className="text-white font-bold text-sm">
-              {isPaired ? 'Re-scan Pairing QR' : 'Scan Pairing QR Now'}
+              {isPaired ? 'Re-scan QR Code' : 'Scan QR to Connect'}
             </Text>
           </TouchableOpacity>
         </View>

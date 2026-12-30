@@ -165,7 +165,7 @@ export default function DashboardPage({ navigation }) {
             </View>
           </View>
           <Text style={{ color: isPaired ? '#4ADE80' : '#FBBF24', fontSize: 11.5, fontWeight: '700', marginTop: 4 }} numberOfLines={1}>
-            {storeName} · {isPaired ? `Paired: ${counterName}` : 'Counter Not Paired'}
+            {storeName} · {isPaired ? 'Scanner Connected' : 'Scanner Not Connected'}
           </Text>
         </View>
         <View style={{ flexDirection: 'row', gap: 8 }}>
@@ -202,12 +202,12 @@ export default function DashboardPage({ navigation }) {
               </View>
               <View style={{ flex: 1 }}>
                 <Text style={{ color: isPaired ? '#BBF7D0' : '#FDE68A', fontSize: 13.5, fontWeight: '800' }}>
-                  {isPaired ? `Locked to ${counterName}` : 'Pair Phone with POS Counter'}
+                  {isPaired ? 'Mobile Scanner Connected' : 'Connect Mobile Scanner'}
                 </Text>
                 <Text style={{ color: '#94A3B8', fontSize: 11.5, marginTop: 2 }}>
                   {isPaired
-                    ? 'Tap to re-scan Pairing QR from another counter PC'
-                    : 'Scan the Pairing QR shown in Desktop Settings → Pair Store App'}
+                    ? 'Ready — tap Scan to POS to beam barcodes straight to billing PC'
+                    : 'Tap Scan QR and point at the QR shown on your POS PC'}
                 </Text>
               </View>
             </View>
