@@ -105,7 +105,7 @@ class ThermalReceiptPreview(QFrame):
         short_code: str = "",
         invoice_prefix: str = "",
         logo_path: str = "",
-        footer: str = "Thank you for shopping with us!",
+        footer: str = "Thank you for shopping with us.",
         policy: str = "7-day exchange on sealed goods with bill.",
         round_off_on: bool = True,
         flags: dict | None = None,
@@ -306,7 +306,7 @@ def format_receipt_text(order: dict, store: dict | None = None) -> str:
             lines.append(f"{'Credit Limit':<28}{fmt_inr(pld.get('credit_limit')):>14}")
             lines.append(f"{'Available Credit':<28}{fmt_inr(pld.get('available_credit') or 0):>14}")
         lines.append("-" * 42)
-    footer = (store or {}).get("receipt_footer") or cfg.get("receipt_footer") or "Thank you for shopping with us!"
+    footer = (store or {}).get("receipt_footer") or cfg.get("receipt_footer") or "Thank you for shopping with us."
     lines.append(footer[:42].center(42))
     lines.append("")
     lines.append(f"[ QR: {inv} ]".center(42))

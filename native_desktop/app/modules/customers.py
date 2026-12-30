@@ -749,7 +749,7 @@ class CustomersModule(QWidget):
             parts.append(str(cust["notes"]))
         self.d_meta.setText("  ·  ".join(parts))
 
-        self.d_due.set_data(fmt_inr(due), "Exceeded!" if cust.get("is_credit_exceeded") else ("Pending" if due > 0 else "All clear"), "#F87171" if dark and due > 0 else ("#DC2626" if due > 0 else ("#4ADE80" if dark else "#15803D")))
+        self.d_due.set_data(fmt_inr(due), "Limit exceeded" if cust.get("is_credit_exceeded") else ("Pending" if due > 0 else "Settled"), "#F87171" if dark and due > 0 else ("#DC2626" if due > 0 else ("#4ADE80" if dark else "#15803D")))
         self.d_avail.set_data(fmt_inr(avail) if avail is not None else "Unlimited", f"Limit: {fmt_inr(lim, 0)}" if lim is not None else "No credit cap", "#4ADE80" if dark else "#15803D")
         self.d_spend.set_data(fmt_inr(spend, 0), f"{int(cust.get('pos_bills_count') or cust.get('orders_count') or 0)} bills")
         self.quick_lim_in.setValue(float(lim or 0))

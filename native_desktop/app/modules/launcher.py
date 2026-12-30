@@ -117,7 +117,7 @@ class AppLauncherModule(QWidget):
         hdr = QHBoxLayout()
         hdr_left = QVBoxLayout()
         hdr_left.setSpacing(3)
-        self.greet_lbl = QLabel("Welcome back")
+        self.greet_lbl = QLabel("Store Overview")
         self.greet_lbl.setStyleSheet("font-size: 24px; font-weight: 700;")
         self.meta_lbl = QLabel("Single-Store Retail POS")
         self.meta_lbl.setObjectName("MutedLabel")
@@ -167,7 +167,7 @@ class AppLauncherModule(QWidget):
         cfg = load_config()
         user = cfg.get("user") or {}
         name = (user.get("name") or "Admin").split()[0]
-        self.greet_lbl.setText(f"Welcome back, {name}")
+        self.greet_lbl.setText(f"{name}")
         stores = user.get("registered_stores_details") or []
         sid = cfg.get("active_store_id") or user.get("store")
         active = next((s for s in stores if str(s.get("id")) == str(sid)), None)

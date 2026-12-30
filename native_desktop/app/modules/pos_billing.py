@@ -968,7 +968,7 @@ class PosBillingModule(QWidget):
         sg.addWidget(self.sp_cheque, 1, 1)
         sg.addWidget(self.sp_paylater, 2, 0, 1, 2)
         sf.addLayout(sg)
-        self.sp_phone_warn = QLabel("⚠ Enter 10-digit customer mobile above for Pay Later split!")
+        self.sp_phone_warn = QLabel("Enter a 10-digit customer mobile number for Pay Later split")
         self.sp_phone_warn.setWordWrap(True)
         self.sp_phone_warn.setStyleSheet(
             "background: #450A0A; color: #FCA5A5; border: 1px solid #DC2626; "

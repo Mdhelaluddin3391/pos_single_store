@@ -187,7 +187,7 @@ class InventoryModule(QWidget):
         pr_row.addWidget(self.grn_mrp, 1)
         pr_row.addWidget(self.grn_sell, 1)
         form.addRow("Unit Cost / Total Bill / MRP / Sell:", pr_row)
-        self.grn_calc_hint = QLabel("Tip: For bulk Self Purchase (e.g. 50 kg sugar sack for ₹2,000), type Total Bill ₹2,000 — Cost/kg auto-calculates (₹40.00/kg)!")
+        self.grn_calc_hint = QLabel("Bulk entry: enter Quantity and Total Bill Amount to auto-calculate unit cost.")
         self.grn_calc_hint.setStyleSheet("font-size: 11px; color: #94A3B8;")
         self.grn_calc_hint.setWordWrap(True)
         form.addRow("", self.grn_calc_hint)

@@ -389,9 +389,12 @@ def a4_gst_invoice_view(request, invoice_id):
         return HttpResponse("<h2>Invoice not found</h2>", status=404)
 
     store = order.store
-    store_name = escape(getattr(store, 'name', '') or 'ExiDash Store')
+    store_name = escape(getattr(store, 'name', '') or 'Retail Store')
     store_addr = escape(getattr(store, 'address', '') or '')
-    store_gst = escape(getattr(store, 'gstin', '') or getattr(store, 'gst_number', '') or '—')
+    raw_store_gst = str(getattr(store, 'gstin', '') or getattr(store, 'gst_number', '') or '').strip()
+    has_store_gst = bool(raw_store_gst)
+    store_gst_html = f"<div style='font-size:12px;margin-top:2px;'><b>GSTIN:</b> {escape(raw_store_gst)}</div>" if has_store_gst else ""
+    doc_title = "TAX INVOICE" if has_store_gst else "RETAIL INVOICE"
     inv_no = escape(order.invoice_number or order.order_id or str(order.id))
     dt = order.created_at.strftime('%d-%b-%Y %H:%M') if order.created_at else ''
     cust = escape(order.customer_name or 'Walk-in Customer')
@@ -434,7 +437,7 @@ def a4_gst_invoice_view(request, invoice_id):
         )
 
     pays_html = ", ".join(f"{escape(p.payment_method)}: ₹{Decimal(str(p.amount)):.2f}" for p in order.payments.all()) or escape(order.payment_method or 'CASH')
-    html = f"""<!doctype html><html><head><meta charset='utf-8'><title>Tax Invoice {inv_no}</title>
+    html = f"""<!doctype html><html><head><meta charset='utf-8'><title>{doc_title} {inv_no}</title>
 <style>
 @page {{ size: A4; margin: 14mm; }}
 body {{ font-family: Arial, sans-serif; color: #172B4D; margin: 0; padding: 20px; background: #fff; }}
@@ -454,10 +457,10 @@ th {{ background: #f1f5f9; text-align: left; }}
 <div class='box'>
   <div class='top'>
     <div>
-      <span class='badge'>TAX INVOICE (A4)</span>
+      <span class='badge'>{doc_title}</span>
       <h2 style='margin:8px 0 4px;'>{store_name}</h2>
       <div style='font-size:12px;color:#475569;'>{store_addr}</div>
-      <div style='font-size:12px;'><b>GSTIN:</b> {store_gst}</div>
+      {store_gst_html}
     </div>
     <div style='text-align:right;font-size:12px;'>
       <div><b>Invoice No:</b> {inv_no}</div>

@@ -722,7 +722,7 @@ class LoginWindow(QDialog):
                 self.authenticated.emit(data)
                 self.accept()
             else:
-                show_info(self, "Account Created", "Your workspace is ready! Please sign in with your email and password.")
+                show_info(self, "Account Created", "Account created. Sign in with your email and password.")
                 self.email_input.setText(email)
                 self._go(1)
 
