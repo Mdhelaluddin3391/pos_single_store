@@ -891,7 +891,7 @@ class MainWindow(QMainWindow):
     def open_app(self, app_id: str, settings_tab: int | None = None):
         if app_id == "billing":
             app_id = "settings"
-            settings_tab = 6
+            settings_tab = 5
         if app_id not in APP_MAP:
             return
         allowed_ids = {a[0] for a in get_allowed_apps_for_user(load_config().get("user"))}
@@ -908,7 +908,7 @@ class MainWindow(QMainWindow):
             w = existing.widget()
             sm = w.findChild(SettingsModule) if w else None
             if sm and settings_tab is not None:
-                sm.open_billing_tab() if settings_tab == 6 else sm.tabs.setCurrentIndex(settings_tab)
+                sm.open_billing_tab() if settings_tab == 5 else sm.tabs.setCurrentIndex(settings_tab)
             return
 
         _id, label, icon_name, c1, _c2, _sc, cls, start_max = APP_MAP[app_id]
@@ -970,7 +970,7 @@ class MainWindow(QMainWindow):
         if hasattr(inner_widget, "on_show"):
             inner_widget.on_show()
         if settings_tab is not None and isinstance(inner_widget, SettingsModule):
-            inner_widget.open_billing_tab() if settings_tab == 6 else inner_widget.tabs.setCurrentIndex(settings_tab)
+            inner_widget.open_billing_tab() if settings_tab == 5 else inner_widget.tabs.setCurrentIndex(settings_tab)
 
     # Keep backwards-compatible alias used elsewhere
     def switch_module(self, mod_id: str):
@@ -1124,8 +1124,8 @@ class MainWindow(QMainWindow):
 
     def _show_user_menu(self):
         menu = QMenu(self)
-        menu.addAction("Account && Security", lambda: self.open_app("settings", settings_tab=5))
-        menu.addAction("Plan && Billing", lambda: self.open_app("settings", settings_tab=6))
+        menu.addAction("Account && Security", lambda: self.open_app("settings", settings_tab=4))
+        menu.addAction("Plan && Billing", lambda: self.open_app("settings", settings_tab=5))
         menu.addSeparator()
         menu.addAction("Sign Out", self._sign_out)
         pos = self.user_btn.mapToGlobal(self.user_btn.rect().topRight())

@@ -1,13 +1,16 @@
-"""Dedicated Pure Native Qt 6 Offers, Discount Tiers, Loyalty Milestones & Gift Campaigns App."""
+"""Dedicated Pure Native Qt 6 Offers, Discount Tiers, Loyalty Milestones, Gift Campaigns & Profit Shield App."""
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFormLayout,
+    QFrame,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QScrollArea,
     QSpinBox,
     QTabWidget,
     QVBoxLayout,
@@ -121,7 +124,7 @@ class LoyaltyMilestoneDialog(FreeDialog):
         form.addRow("Max Reward Cap:", self.cap_in)
         form.addRow("", self.active_cb)
         lay.addLayout(form)
-        hint = QLabel("Only excess profit ABOVE the store's minimum profit floor (8%) is shared — zero loss guaranteed.")
+        hint = QLabel("Only excess profit above the store's configured minimum profit floor (Shield & Rules tab) is shared.")
         hint.setWordWrap(True)
         hint.setStyleSheet("font-size: 11px; color: #64748B;")
         lay.addWidget(hint)
@@ -257,7 +260,7 @@ class OffersModule(QWidget):
 
         hdr, actions = make_page_header(
             "Offers, Discounts & Loyalty",
-            "Profit-protected bill discount slabs, customer milestone rewards & free promotional gift campaigns",
+            "Discount slabs, loyalty milestones, free gift campaigns & profit shield rules",
         )
         actions.addWidget(make_btn("Refresh", "", self.on_show, icon_name="refresh"))
         root.addLayout(hdr)
@@ -319,12 +322,106 @@ class OffersModule(QWidget):
         l3.addWidget(self.gift_tbl, 1)
         self.tabs.addTab(t3, "Gift Campaigns")
 
+        # Tab 4: Profit Shield & Loyalty Rules
+        t4 = QScrollArea()
+        t4.setWidgetResizable(True)
+        t4.setFrameShape(QFrame.Shape.NoFrame)
+        t4_outer = QWidget()
+        t4_h = QHBoxLayout(t4_outer)
+        t4_h.setContentsMargins(16, 18, 16, 20)
+        t4_h.addStretch(1)
+        t4_body = QWidget()
+        t4_body.setMaximumWidth(780)
+        l4 = QVBoxLayout(t4_body)
+        l4.setContentsMargins(0, 0, 0, 0)
+        l4.setSpacing(14)
+
+        g_sh = QGroupBox("POS Loyalty && Profit Protection Rules")
+        f_sh = QFormLayout(g_sh)
+        f_sh.setSpacing(12)
+        f_sh.setContentsMargins(16, 18, 16, 16)
+
+        self.loy_enabled_cb = QCheckBox("Enable cumulative loyalty milestone discounts at POS checkout")
+        self.loy_floor_pct = QDoubleSpinBox()
+        self.loy_floor_pct.setRange(0, 80)
+        self.loy_floor_pct.setDecimals(2)
+        self.loy_floor_pct.setSuffix(" %")
+        self.loy_floor_amt = QDoubleSpinBox()
+        self.loy_floor_amt.setRange(0, 100000)
+        self.loy_floor_amt.setDecimals(2)
+        self.loy_floor_amt.setPrefix("₹")
+        self.loy_zero_due_cb = QCheckBox("Block loyalty redemption when customer has unpaid Pay Later dues")
+
+        sh_note = QLabel(
+            "These shield limits apply across loyalty milestones, discount slabs, and promotional offers "
+            "so checkout discounts never reduce profit below your minimum margin or rupee floor."
+        )
+        sh_note.setWordWrap(True)
+        sh_note.setObjectName("MutedLabel")
+
+        self.sh_status_lbl = QLabel("")
+        self.sh_status_lbl.setWordWrap(True)
+        self.sh_status_lbl.setObjectName("MutedLabel")
+
+        f_sh.addRow("", self.loy_enabled_cb)
+        f_sh.addRow("Minimum Gross Profit %:", self.loy_floor_pct)
+        f_sh.addRow("Minimum Net Profit ₹:", self.loy_floor_amt)
+        f_sh.addRow("", self.loy_zero_due_cb)
+        f_sh.addRow("", sh_note)
+
+        sh_btns = QHBoxLayout()
+        sh_btns.addWidget(self.sh_status_lbl, 1)
+        sh_btns.addWidget(make_btn("Save Shield && Rules", "PrimaryBtn", self._save_shield_rules))
+        f_sh.addRow("", sh_btns)
+
+        l4.addWidget(g_sh)
+        l4.addStretch(1)
+        t4_h.addWidget(t4_body, 1)
+        t4_h.addStretch(1)
+        t4.setWidget(t4_outer)
+        self.tabs.addTab(t4, "Shield && Rules")
+
     def on_show(self):
         sid = load_config().get("active_store_id")
         run_async(api.get, on_success=self._on_tiers, on_error=lambda _: None, path="/admin/pos-discount-tiers/")
         run_async(api.get, on_success=self._on_milestones, on_error=lambda _: None, path="/admin/pos-loyalty-milestones/")
         run_async(api.get, on_success=self._on_gifts, on_error=lambda _: None, path="/admin/gift-campaigns/")
         run_async(api.get, on_success=lambda d: setattr(self, "_pos_items", unwrap_list(d)), on_error=lambda _: None, path="/pos/items/", params={"page_size": 200, **({"store": sid} if sid else {})})
+        if sid:
+            run_async(api.get, on_success=self._on_store_loaded, on_error=lambda _: None, path=f"/admin/stores/{sid}/")
+
+    def _on_store_loaded(self, d):
+        if not isinstance(d, dict):
+            return
+        en = bool(d.get("pos_loyalty_enabled", True))
+        pct = float(d.get("min_profit_floor_pct") if d.get("min_profit_floor_pct") is not None else 8.0)
+        amt = float(d.get("min_profit_floor_amount") or 0.0)
+        zd = bool(d.get("loyalty_require_zero_due", False))
+        self.loy_enabled_cb.setChecked(en)
+        self.loy_floor_pct.setValue(pct)
+        self.loy_floor_amt.setValue(amt)
+        self.loy_zero_due_cb.setChecked(zd)
+        state = "Enabled" if en else "Disabled"
+        self.sh_status_lbl.setText(f"Current store rule: Loyalty {state} · Floor {pct:g}% / {fmt_inr(amt)}")
+
+    def _save_shield_rules(self):
+        sid = load_config().get("active_store_id")
+        if not sid:
+            show_error(self, "No Store", "No active store selected.")
+            return
+        payload = {
+            "pos_loyalty_enabled": self.loy_enabled_cb.isChecked(),
+            "min_profit_floor_pct": float(self.loy_floor_pct.value()),
+            "min_profit_floor_amount": float(self.loy_floor_amt.value()),
+            "loyalty_require_zero_due": self.loy_zero_due_cb.isChecked(),
+        }
+        run_async(
+            api.patch,
+            on_success=lambda r: (self._on_store_loaded(r) if isinstance(r, dict) else None, show_info(self, "Saved", "Loyalty & Profit Shield rules saved.")),
+            on_error=lambda m: show_error(self, "Save Failed", m),
+            path=f"/admin/stores/{sid}/",
+            json_body=payload,
+        )
 
     def _on_tiers(self, data):
         rows = unwrap_list(data)

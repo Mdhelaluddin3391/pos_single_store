@@ -1,11 +1,10 @@
-"""Complete 7-Tab Enterprise Settings & Billing Control Center:
-  1. Hardware & Theme (Counter/Terminal Name, Printers, 58/80mm, Labels, Drawer, Theme Light/Dark, Server, Offline SQLite)
+"""Complete 6-Tab Enterprise Settings & Billing Control Center:
+  1. Hardware & Theme (Counter/Terminal Name, Printers, 58/80mm, Labels, Drawer, Server, Offline SQLite)
   2. Store Profile (Name, Short Code, Vertical Preset, Address, GSTIN, UPI, Support Phone/Email/Website, Hours, Bin toggle)
   3. Bills & Receipts (Invoice Prefix, Visual Template, Field Visibility Toggles, Return Policy, Footer)
-  4. Loyalty & Profit Shield (Enable toggle, Min Gross Margin %, Min Profit Rs, Block on Pay Later due)
-  5. WhatsApp API (Provider, URL, Phone Number ID, Masked Token, Auto Bills, Pay Later Monthly Alert Window, Test Send)
-  6. Account & Security (User summary card, Change Password, Manager Override PIN)
-  7. Plan & Billing (Live subscription KPIs, Razorpay/Stripe checkout, Invoice history)
+  4. WhatsApp API (Provider, URL, Phone Number ID, Masked Token, Auto Bills, Pay Later Monthly Alert Window, Test Send)
+  5. Account & Security (User summary card, Change Password, Manager Override PIN)
+  6. Plan & Billing (Live subscription KPIs, Razorpay/Stripe checkout, Invoice history)
 """
 from PySide6.QtCore import QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QPixmap
@@ -205,7 +204,7 @@ class _SettingsSidebarTabs(QWidget):
     """Linear / macOS System Settings style left navigation + borderless right page stack.
     Drop-in compatible with QTabWidget's addTab / setCurrentIndex / currentIndex / widget API.
     """
-    _ICONS = ("printer", "home", "receipt", "tag", "bell", "shield", "card")
+    _ICONS = ("printer", "home", "receipt", "bell", "shield", "card")
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -286,7 +285,7 @@ class SettingsModule(QWidget):
         tb_l.setContentsMargins(20, 14, 20, 12)
         hdr, actions = make_page_header(
             "Settings",
-            "Printers, store profile, receipts, loyalty, WhatsApp, security & plan",
+            "Printers, store profile, receipts, WhatsApp, security & plan",
         )
         actions.addWidget(make_btn("Save local", "PrimaryBtn", self._save_local))
         actions.addWidget(make_btn("Refresh", "", self.on_show, icon_name="refresh"))
@@ -607,41 +606,7 @@ class SettingsModule(QWidget):
 
         self.tabs.addTab(rc_tab, "Bills && Receipts")
 
-        # ── Tab 4: Loyalty & Profit Shield ───────────────────────────────────
-        lo_sc, lo_lay = _scroll_tab(max_width=860)
-        g_lo = QGroupBox("POS Loyalty && Profit Protection Rules")
-        f_lo = QFormLayout(g_lo)
-        f_lo.setSpacing(10)
-        self.loy_enabled_cb = QCheckBox("Enable cumulative loyalty milestone discounts at POS checkout")
-        self.loy_floor_pct = QDoubleSpinBox()
-        self.loy_floor_pct.setRange(0, 80)
-        self.loy_floor_pct.setDecimals(2)
-        self.loy_floor_pct.setSuffix(" %")
-        self.loy_floor_amt = QDoubleSpinBox()
-        self.loy_floor_amt.setRange(0, 100000)
-        self.loy_floor_amt.setDecimals(2)
-        self.loy_floor_amt.setPrefix("₹")
-        self.loy_zero_due_cb = QCheckBox("Block loyalty redemption if customer has unpaid Pay Later dues")
-        note = QLabel(
-            "These profit shield limits guarantee discounts never eat into your minimum profit margin. "
-            "Configure individual milestones, discount tiers & gifts inside the 'Offers & Loyalty' app."
-        )
-        note.setWordWrap(True)
-        note.setObjectName("MutedLabel")
-        f_lo.addRow("", self.loy_enabled_cb)
-        f_lo.addRow("Minimum Gross Profit %:", self.loy_floor_pct)
-        f_lo.addRow("Minimum Net Profit ₹:", self.loy_floor_amt)
-        f_lo.addRow("", self.loy_zero_due_cb)
-        f_lo.addRow("", note)
-        lo_btns = QHBoxLayout()
-        lo_btns.addStretch()
-        lo_btns.addWidget(make_btn("Save Loyalty Rules", "PrimaryBtn", self._save_loyalty_settings))
-        f_lo.addRow("", lo_btns)
-        lo_lay.addWidget(g_lo)
-        lo_lay.addStretch()
-        self.tabs.addTab(lo_sc, "Loyalty && Shield")
-
-        # ── Tab 5: WhatsApp Business API ─────────────────────────────────────
+        # ── Tab 4: WhatsApp Business API ─────────────────────────────────────
         wa_sc, wa_lay = _scroll_tab(max_width=1180)
         g_wa = QGroupBox("Server-Side WhatsApp Business API (Zero Manual Forwarding)")
         f_wa = QFormLayout(g_wa)
@@ -705,7 +670,7 @@ class SettingsModule(QWidget):
         wa_lay.addStretch()
         self.tabs.addTab(wa_sc, "WhatsApp API")
 
-        # ── Tab 6: Account & Security ────────────────────────────────────────
+        # ── Tab 5: Account & Security ────────────────────────────────────────
         ac_sc, ac_lay = _scroll_tab(max_width=1080)
         self.acct_card = QFrame()
         self.acct_card.setObjectName("SurfaceCard")
@@ -746,7 +711,7 @@ class SettingsModule(QWidget):
         ac_lay.addStretch()
         self.tabs.addTab(ac_sc, "Account && Security")
 
-        # ── Tab 7: Plan & Monthly Billing ────────────────────────────────────
+        # ── Tab 6: Plan & Monthly Billing ────────────────────────────────────
         bill_tab = QWidget()
         b_lay = QVBoxLayout(bill_tab); b_lay.setContentsMargins(16, 16, 16, 16); b_lay.setSpacing(12)
         kr = QHBoxLayout(); kr.setSpacing(12)
@@ -787,7 +752,7 @@ class SettingsModule(QWidget):
         self.tabs.finish_nav()
 
     def open_billing_tab(self):
-        self.tabs.setCurrentIndex(6)
+        self.tabs.setCurrentIndex(5)
         self._load_subscription()
 
     def _apply_theme_preview(self, theme_name: str):
@@ -881,11 +846,6 @@ class SettingsModule(QWidget):
             "loose_billing_mode": loose_mode,
             "weight_barcode_prefix": wt_pref,
         })
-
-        self.loy_enabled_cb.setChecked(bool(d.get("pos_loyalty_enabled", True)))
-        self.loy_floor_pct.setValue(float(d.get("min_profit_floor_pct") or 8.0))
-        self.loy_floor_amt.setValue(float(d.get("min_profit_floor_amount") or 0.0))
-        self.loy_zero_due_cb.setChecked(bool(d.get("loyalty_require_zero_due", False)))
 
         self.wa_enabled_cb.setChecked(bool(d.get("whatsapp_api_enabled", False)))
         widx = self.wa_provider_cb.findData(d.get("whatsapp_provider") or "META_CLOUD")
@@ -1061,17 +1021,6 @@ class SettingsModule(QWidget):
                 "terminal_config": tcfg,
             },
             "Receipt template, round-off rules & field visibility saved.",
-        )
-
-    def _save_loyalty_settings(self):
-        self._patch_store(
-            {
-                "pos_loyalty_enabled": self.loy_enabled_cb.isChecked(),
-                "min_profit_floor_pct": float(self.loy_floor_pct.value()),
-                "min_profit_floor_amount": float(self.loy_floor_amt.value()),
-                "loyalty_require_zero_due": self.loy_zero_due_cb.isChecked(),
-            },
-            "Loyalty & Profit Shield settings saved.",
         )
 
     def _save_whatsapp(self):
