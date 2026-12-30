@@ -11,6 +11,8 @@ from .views import (
 from .store_pairing_views import (
     GenerateStorePairingOTPView,
     StoreAppPairLoginView,
+    PairDeviceAuthenticatedView,
+    ReassignPairedDeviceView,
     PairedDevicesListView,
     RevokePairedDeviceView,
 )
@@ -44,6 +46,8 @@ urlpatterns = [
     path('wallet/topup/verify/', WalletTopupVerifyView.as_view(), name='customer-wallet-topup-verify'),
     path('store-app/generate-pairing-otp/', GenerateStorePairingOTPView.as_view(), name='store-app-generate-pairing-otp'),
     path('store-app/pair-login/', StoreAppPairLoginView.as_view(), name='store-app-pair-login'),
+    path('store-app/pair-device/', PairDeviceAuthenticatedView.as_view(), name='store-app-pair-device'),
+    path('store-app/reassign-device/', ReassignPairedDeviceView.as_view(), name='store-app-reassign-device'),
     path('store-app/paired-devices/', PairedDevicesListView.as_view(), name='store-app-paired-devices'),
     path('store-app/revoke-device/', RevokePairedDeviceView.as_view(), name='store-app-revoke-device'),
     path('', include(router.urls)),

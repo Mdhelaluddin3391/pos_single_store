@@ -1678,9 +1678,18 @@ class PosBillingModule(QWidget):
                     QApplication.beep()
                 self._set_status(f"Mobile scan added: {prod.get('name') or sc.get('barcode')}")
             elif sc.get("barcode"):
-                self._pending_scan_src = "Store App"
-                self.scan_input.setText(str(sc["barcode"]))
-                self._on_scan_enter()
+                bc = str(sc["barcode"]).strip()
+                # Ultra-fast barcode-only resolution via O(1) RAM index (zero extra network hit!)
+                local_hit = self._find_exact_item(bc)
+                if local_hit is not None:
+                    self._handle_item_picked(local_hit)
+                    if load_config().get("sound_enabled", True):
+                        QApplication.beep()
+                    self._set_status(f"Mobile scan added: {local_hit.get('name') or bc}")
+                else:
+                    self._pending_scan_src = "Store App"
+                    self.scan_input.setText(bc)
+                    self._on_scan_enter()
         self._update_scanner_pills()
 
     def _position_suggestions(self, row_count: int):

@@ -27,7 +27,9 @@ import {
   Sparkles,
   RefreshCw
 } from 'lucide-react-native';
-import { storeApi, getActiveStoreId } from '../api/client';
+import { storeApi, getActiveStoreId, updateApiUrl } from '../api/client';
+import { useToastStore } from '../store/useToastStore';
+import { Platform } from 'react-native';
 import { useAuthStore } from '../store/useAuthStore';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { resolveStoreAppAccess } from '../config/rbac';
@@ -199,35 +201,51 @@ export default function PosScannerPage({ navigation }) {
     }
   }, [globalScanMethod]);
 
-  // Initial connection verification ping to POS server (runs once on mount)
+  // Connection check + 20s device heartbeat (keeps Online / Last Seen & Admin counter lock synced)
   useEffect(() => {
     isMountedRef.current = true;
-    
-    // Test backend connection on entry
-    const userStore = getActiveStoreId();
-    storeApi.post('/orders/pos_remote_scan/', {
-      barcode: 'PING',
-      store_id: userStore,
-      counter_name: counterNameRef.current,
-    }, { timeout: 8000, validateStatus: () => true })
-      .then((res) => {
-        if (isMountedRef.current) {
-          const ok = res.status < 500;
-          setIsServerOnline(ok);
-        }
-      })
-      .catch(() => {
-        if (isMountedRef.current) {
-          setIsServerOnline(false);
-        }
-      });
 
+    const sendHeartbeat = () => {
+      const userStore = getActiveStoreId();
+      const devId = useAuthStore.getState().deviceId || '';
+      storeApi.post('/orders/pos_remote_scan/', {
+        barcode: 'PING',
+        store_id: userStore,
+        counter_name: counterNameRef.current,
+        device_id: devId,
+        light: true,
+      }, { timeout: 5000, validateStatus: () => true })
+        .then((res) => {
+          if (!isMountedRef.current) return;
+          if (res.status === 403 && res.data?.revoked) {
+            useAuthStore.getState().clearPairing();
+            useToastStore.getState().showToast('Phone unpaired by Admin. Scan Pairing QR on PC.', 'error');
+            setIsServerOnline(false);
+            return;
+          }
+          setIsServerOnline(res.status < 500);
+          const assigned = res.data?.assigned_counter;
+          if (assigned && assigned !== counterNameRef.current) {
+            setCounterName(assigned);
+            useToastStore.getState().showToast(`Moved to ${assigned} by Admin`, 'info');
+          }
+        })
+        .catch(() => {
+          if (isMountedRef.current) setIsServerOnline(false);
+        });
+    };
+
+    sendHeartbeat();
+    const hbInterval = setInterval(() => {
+      if (AppState.currentState === 'active') sendHeartbeat();
+    }, 20000);
     return () => {
       isMountedRef.current = false;
+      clearInterval(hbInterval);
       if (armedTimeoutRef.current) clearTimeout(armedTimeoutRef.current);
       if (statusResetTimerRef.current) clearTimeout(statusResetTimerRef.current);
     };
-  }, []);
+  }, [setCounterName]);
 
   const handleSwitchMode = (mode) => {
     setCurrentMode(mode);
@@ -297,6 +315,48 @@ export default function PosScannerPage({ navigation }) {
     const cleanData = typeof barcodeToDispatch === 'string' ? barcodeToDispatch.trim() : '';
     if (!cleanData) return;
 
+    // 0. Smart Pairing QR detection (EXIDASH_PAIR): auto-lock LAN URL + Store + Counter in 1 scan!
+    if (cleanData.startsWith('{') && cleanData.includes('"EXIDASH_PAIR"')) {
+      try {
+        const pairData = JSON.parse(cleanData);
+        if (pairData?.type === 'EXIDASH_PAIR' && pairData.otp) {
+          isArmedRef.current = false;
+          setIsArmed(false);
+          if (armedTimeoutRef.current) clearTimeout(armedTimeoutRef.current);
+          setScanStatus('pending');
+          setLastScanned(`Pairing ${pairData.counter || 'Counter'}…`);
+          (async () => {
+            try {
+              if (pairData.url) {
+                await updateApiUrl(pairData.url);
+              }
+              const res = await storeApi.post('/auth/store-app/pair-device/', {
+                otp: String(pairData.otp),
+                device_id: useAuthStore.getState().deviceId || '',
+                device_name: `${Platform.OS === 'ios' ? 'iPhone' : 'Android'} Store App`,
+              });
+              const d = res?.data || {};
+              const lockedCtr = d.counter_name || pairData.counter || 'Counter 1';
+              await setCounterName(lockedCtr);
+              await useAuthStore.getState().setPairedMeta(d.store || null, d.device_id || '');
+              playScanBeep();
+              setScanStatus('success');
+              setLastScanned(`Paired: ${lockedCtr}`);
+              setErrorMessage('');
+              useToastStore.getState().showToast(`Phone paired with ${lockedCtr}`, 'success');
+            } catch (e) {
+              playScanError();
+              const msg = e.response?.data?.error || 'Pairing QR invalid or expired.';
+              setScanStatus('error');
+              setErrorMessage(msg);
+              useToastStore.getState().showToast(msg, 'error');
+            }
+          })();
+          return;
+        }
+      } catch (_) {}
+    }
+
     // Deduplicate in-flight and already queued requests to prevent queue floods
     if (inFlightScansRef.current.has(cleanData) || scanQueueRef.current.includes(cleanData)) {
       return;
@@ -332,22 +392,35 @@ export default function PosScannerPage({ navigation }) {
       }
 
       const userStore = getActiveStoreId();
-      // Fast 3500ms timeout prevents network hitches from freezing the scanner
+      const devId = useAuthStore.getState().deviceId || '';
+      // Ultra-lightweight barcode-only dispatch (PC POS resolves product from O(1) RAM index!)
       storeApi.post('/orders/pos_remote_scan/', {
         barcode: nextBarcode,
         store_id: userStore,
         counter_name: counterNameRef.current,
+        device_id: devId,
+        light: true,
       }, { timeout: 3500 })
-        .then(() => {
+        .then((res) => {
           if (!isMountedRef.current) return;
           setIsServerOnline(true);
           useServerStatusStore.getState().setServerOnline();
+          const assigned = res?.data?.assigned_counter;
+          if (assigned && assigned !== counterNameRef.current) {
+            setCounterName(assigned);
+          }
           setScanStatus('success');
           setErrorMessage('');
         })
         .catch((err) => {
           if (!isMountedRef.current) return;
           playScanError();
+          if (err.response?.status === 403 && err.response?.data?.revoked) {
+            useAuthStore.getState().clearPairing();
+            setErrorMessage('Unpaired by Admin — scan Pairing QR on PC.');
+            setScanStatus('error');
+            return;
+          }
           const serverError = err.response?.data?.error || err.response?.data?.detail;
           if (!err.response) {
             setIsServerOnline(false);

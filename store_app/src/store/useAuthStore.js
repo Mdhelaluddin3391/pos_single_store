@@ -78,6 +78,20 @@ export const useAuthStore = create((set) => ({
     set((state) => ({ user: { ...(state.user || {}), ...freshUser } }));
   },
 
+  setPairedMeta: async (pairedStore, deviceId) => {
+    if (pairedStore) await AsyncStorage.setItem('store_paired_meta', JSON.stringify(pairedStore));
+    if (deviceId) await AsyncStorage.setItem('store_device_id', String(deviceId));
+    set((state) => ({
+      pairedStore: pairedStore ?? state.pairedStore,
+      deviceId: deviceId !== undefined ? (deviceId ? String(deviceId) : null) : state.deviceId,
+    }));
+  },
+
+  clearPairing: async () => {
+    await AsyncStorage.removeItem('store_device_id');
+    set({ deviceId: null });
+  },
+
   logout: async () => {
     clearCachedToken();
     set({ user: null, token: null, pairedStore: null, deviceId: null, isCatalogUnlocked: false });

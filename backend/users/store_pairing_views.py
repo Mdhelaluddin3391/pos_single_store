@@ -262,7 +262,7 @@ class StoreAppPairLoginView(APIView):
 
 
 class PairedDevicesListView(APIView):
-    """List paired Store App phones for a store (Admin / Manager / Supervisor)."""
+    """List paired Store App phones with live Online / Last Seen heartbeat (Admin / Manager / Supervisor)."""
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
@@ -274,7 +274,126 @@ class PairedDevicesListView(APIView):
         devices = cache.get(f'store_paired_devices:{store_id}')
         if not isinstance(devices, list):
             devices = []
-        return Response({'devices': devices})
+        now_ts = time.time()
+        enriched = []
+        for d in devices:
+            ls = float(d.get('last_seen_ts') or 0)
+            ago = int(max(0, now_ts - ls)) if ls > 0 else None
+            enriched.append({
+                **d,
+                'last_seen_ago_sec': ago,
+                'online': bool(ago is not None and ago <= 45),
+            })
+        return Response({'devices': enriched})
+
+
+class PairDeviceAuthenticatedView(APIView):
+    """Authenticated Store App (logged in via Phone + OTP) scans Pairing QR or enters 6-digit OTP to bind 1 Phone = 1 Counter."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        otp_raw = re.sub(r'\D+', '', str(request.data.get('otp') or ''))
+        device_name = str(request.data.get('device_name') or 'Store Mobile').strip()[:80]
+        device_id = str(request.data.get('device_id') or '').strip() or str(uuid.uuid4())
+
+        if len(otp_raw) != 6:
+            return Response({'error': 'Enter or scan a valid 6-digit pairing OTP.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        otp_key = f'store_pair_otp:{otp_raw}'
+        record = cache.get(otp_key)
+        if not isinstance(record, dict):
+            return Response({'error': 'Invalid or expired Pairing QR / OTP. Generate a new one on the POS PC.'}, status=status.HTTP_401_UNAUTHORIZED)
+
+        from warehouse.models import Store
+        store = Store.objects.filter(id=record.get('store_id')).first()
+        if not store:
+            cache.delete(otp_key)
+            return Response({'error': 'Store not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+        user = request.user
+        role = str(getattr(user, 'role', '') or '').upper()
+        if not getattr(user, 'is_superuser', False) and role not in ALLOWED_STORE_APP_ROLES:
+            return Response({'error': 'Your role is not permitted on the Store App.'}, status=status.HTTP_403_FORBIDDEN)
+
+        # Single-use OTP consume immediately
+        cache.delete(otp_key)
+        cache.delete(f'revoked_pair_device:{device_id}')
+
+        counter_name = str(record.get('counter_name') or 'Counter 1').strip()[:50]
+        counter_slug = _counter_slug(counter_name)
+        now_ts = time.time()
+
+        dev_key = f'store_paired_devices:{store.id}'
+        devices = cache.get(dev_key)
+        if not isinstance(devices, list):
+            devices = []
+        # Strict 1 Phone = 1 Counter: remove any prior binding for this device_id or same (user, device_name)
+        devices = [
+            d for d in devices
+            if str(d.get('device_id')) != device_id and not (d.get('user_id') == user.id and d.get('device_name') == device_name)
+        ]
+        dev_entry = {
+            'device_id': device_id,
+            'device_name': device_name,
+            'user_id': user.id,
+            'phone': getattr(user, 'phone', '') or '',
+            'email': getattr(user, 'email', '') or '',
+            'name': getattr(user, 'name', '') or getattr(user, 'phone', '') or 'Staff',
+            'role': role,
+            'counter_name': counter_name,
+            'counter_slug': counter_slug,
+            'paired_at': timezone.now().isoformat(),
+            'last_seen_ts': now_ts,
+        }
+        devices.insert(0, dev_entry)
+        cache.set(dev_key, devices[:40], timeout=30 * 24 * 3600)
+
+        return Response({
+            'status': 'paired',
+            'device_id': device_id,
+            'counter_name': counter_name,
+            'counter_slug': counter_slug,
+            'store': {
+                'id': store.id,
+                'name': store.pos_display_name or store.name,
+                'short_code': store.short_code or '',
+                'store_type': store.store_type,
+                'upi_id': store.upi_id or '',
+                **_store_features_payload(store),
+            },
+        })
+
+
+class ReassignPairedDeviceView(APIView):
+    """Admin/Manager 1-click Move paired phone to another Counter."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        if not _is_pair_manager(request.user):
+            return Response({'error': 'Permission denied.'}, status=status.HTTP_403_FORBIDDEN)
+        store_id, err = resolve_authorized_store_id(request, raw_store_id=request.data.get('store_id'))
+        if err:
+            return err
+        device_id = str(request.data.get('device_id') or '').strip()
+        new_counter = str(request.data.get('counter_name') or '').strip()[:50]
+        if not device_id or not new_counter:
+            return Response({'error': 'device_id and counter_name are required.'}, status=status.HTTP_400_BAD_REQUEST)
+        dev_key = f'store_paired_devices:{store_id}'
+        devices = cache.get(dev_key)
+        if not isinstance(devices, list):
+            devices = []
+        updated = False
+        new_slug = _counter_slug(new_counter)
+        for d in devices:
+            if str(d.get('device_id')) == device_id:
+                d['counter_name'] = new_counter
+                d['counter_slug'] = new_slug
+                updated = True
+                break
+        if not updated:
+            return Response({'error': 'Paired device not found.'}, status=status.HTTP_404_NOT_FOUND)
+        cache.set(dev_key, devices, timeout=30 * 24 * 3600)
+        return Response({'status': 'reassigned', 'device_id': device_id, 'counter_name': new_counter, 'counter_slug': new_slug})
 
 
 class RevokePairedDeviceView(APIView):

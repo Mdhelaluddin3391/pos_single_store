@@ -50,8 +50,9 @@ class POSRemoteScanView(APIView):
         raw_barcode = request.data.get('barcode')
         explicit_store_id = request.data.get('store_id')
         raw_counter = request.data.get('counter_name') or request.data.get('counter') or ''
-        c_slug = self._counter_slug(raw_counter)
-        
+        device_id = str(request.data.get('device_id') or '').strip()
+        light_mode = bool(request.data.get('light', False))
+
         if not raw_barcode:
             return Response({"error": "Missing barcode"}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -64,25 +65,54 @@ class POSRemoteScanView(APIView):
         if store_obj and store_obj.store_type == 'MEGA_STORE':
             return Response({"error": "POS scanner is disabled on Mega Store Hubs."}, status=status.HTTP_403_FORBIDDEN)
 
+        # Device Heartbeat, Revocation & Strict Admin Counter Lock (1 Phone = 1 Counter)
+        if device_id:
+            if cache.get(f'revoked_pair_device:{device_id}'):
+                return Response(
+                    {"error": "This phone was unpaired by Admin. Scan the Pairing QR on your POS PC.", "revoked": True},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            dev_key = f'store_paired_devices:{resolved_store_id}'
+            devs = cache.get(dev_key)
+            if isinstance(devs, list):
+                touched = False
+                for d in devs:
+                    if str(d.get('device_id')) == device_id:
+                        d['last_seen_ts'] = time.time()
+                        # Admin-assigned counter always wins over client parameter!
+                        if d.get('counter_name'):
+                            raw_counter = d['counter_name']
+                        touched = True
+                        break
+                if touched:
+                    cache.set(dev_key, devs, timeout=30 * 24 * 3600)
+
+        c_slug = self._counter_slug(raw_counter)
+
         from catalog.barcode_services import normalize_barcode, find_product_by_barcode, build_pos_product_payload
         barcode = normalize_barcode(raw_barcode)
 
-        # Do not broadcast if it's just a connection verification ping
+        # Heartbeat ping — returns locked assigned_counter with zero catalog DB load
         if barcode == 'PING':
-            return Response({"status": "ok", "counter": c_slug, "counter_name": str(raw_counter).strip()[:40]})
+            return Response({
+                "status": "ok",
+                "counter": c_slug,
+                "counter_name": str(raw_counter).strip()[:40],
+                "assigned_counter": str(raw_counter).strip()[:40],
+            })
 
-        # Resilient multi-candidate product resolution (checks lean PosItem first, then Online Product)
-        product = None
+        # Ultra-lightweight Barcode-Only Mode: PC POS resolves product from its O(1) RAM index!
         product_payload = None
-        if store_obj:
-            from pos.services import find_pos_item_by_barcode, serialize_pos_item_for_billing
-            pos_item = find_pos_item_by_barcode(store_obj, barcode)
-            if pos_item:
-                product_payload = serialize_pos_item_for_billing(pos_item)
-        if not product_payload:
-            product = find_product_by_barcode(barcode)
-            if product:
-                product_payload = build_pos_product_payload(product, store_obj, raw_barcode=barcode)
+        if not light_mode:
+            if store_obj:
+                from pos.services import find_pos_item_by_barcode, serialize_pos_item_for_billing
+                pos_item = find_pos_item_by_barcode(store_obj, barcode)
+                if pos_item:
+                    product_payload = serialize_pos_item_for_billing(pos_item)
+            if not product_payload:
+                product = find_product_by_barcode(barcode)
+                if product:
+                    product_payload = build_pos_product_payload(product, store_obj, raw_barcode=barcode)
 
         scan_id = str(uuid.uuid4())
         scan_time = time.time()
@@ -93,7 +123,7 @@ class POSRemoteScanView(APIView):
             'scan_id': scan_id,
             'timestamp': scan_time,
             'store_id': resolved_store_id,
-            'error': None if product_payload else f"Barcode '{barcode}' not found in catalog"
+            'error': None if (light_mode or product_payload) else f"Barcode '{barcode}' not found in catalog"
         }
 
         # Push to store/counter-isolated Django Cache ring buffer for fallback polling
@@ -106,6 +136,7 @@ class POSRemoteScanView(APIView):
                 'store_id': resolved_store_id,
                 'counter_name': str(raw_counter).strip()[:40],
                 'counter_slug': c_slug,
+                'device_id': device_id,
                 'error': scan_event['error']
             }
             cache_key = f'pos_recent_scans_{resolved_store_id}_{c_slug}' if c_slug else f'pos_recent_scans_{resolved_store_id}'
@@ -129,6 +160,14 @@ class POSRemoteScanView(APIView):
             except Exception as ws_err:
                 logger.warning(f"POS Remote Scan WebSocket broadcast skipped: {ws_err}")
 
+        if light_mode:
+            return Response({
+                "status": "ok",
+                "scan_id": scan_id,
+                "barcode": barcode,
+                "counter_name": str(raw_counter).strip()[:40],
+                "assigned_counter": str(raw_counter).strip()[:40],
+            })
         if product_payload:
             return Response({"status": "ok", "scan_id": scan_id, "product": product_payload})
         else:
