@@ -1,0 +1,28 @@
+{
+  "expo": {
+    "name": "ExiDash POS",
+    "slug": "exidash-pos-business",
+    "version": "1.0.0",
+    "orientation": "default",
+    "userInterfaceStyle": "light",
+    "backgroundColor": "#090D16",
+    "splash": {
+      "backgroundColor": "#090D16",
+      "resizeMode": "contain"
+    },
+    "android": {
+      "package": "com.exidash.pos",
+      "versionCode": 1,
+      "adaptiveIcon": {
+        "backgroundColor": "#090D16"
+      },
+      "permissions": [
+        "CAMERA",
+        "BLUETOOTH",
+        "BLUETOOTH_CONNECT",
+        "BLUETOOTH_SCAN",
+        "INTERNET"
+      ]
+    }
+  }
+}

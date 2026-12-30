@@ -1,0 +1,2 @@
+# Digital Receipt Standalone Module
+

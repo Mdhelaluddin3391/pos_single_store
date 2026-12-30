@@ -1,0 +1,12 @@
+[Unit]
+Description=ExiDash POS Direct Thermal Printer Service
+After=network.target cups.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 %h/Desktop/ExiDash/pos_service/pos_thermal_service.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

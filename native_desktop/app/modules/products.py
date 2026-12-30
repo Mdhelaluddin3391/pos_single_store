@@ -1,0 +1,813 @@
+"""Enterprise Products, Categories/Brands & Store Pricing (Pure Native Qt 6).
+Strict separation of concerns:
+  • Tab 1 — Products (Master Data ONLY): Name, Barcode, Category, Brand, Unit, MRP, GST, HSN, Loose, Returnable.
+  • Tab 2 — Categories & Brands: Clean CRUD dropdown sources.
+  • Tab 3 — Store Pricing: Dedicated live MRP / Cost / Selling Price / Margin editor.
+Stock receiving, batches & expiry live in Inventory & GRN (never cluttering Product Master!).
+"""
+import csv
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
+    QFormLayout,
+    QFileDialog,
+    QGridLayout,
+    QHBoxLayout,
+    QInputDialog,
+    QLabel,
+    QLineEdit,
+    QSpinBox,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..api_client import api
+from ..config import fmt_inr, load_config, save_config
+from ..hardware import print_barcode_labels
+from ..utils.weight_barcode import (
+    build_weight_ean13,
+    format_preset_qty,
+    get_presets_for_unit,
+    is_piece_unit,
+    plu_for_item,
+)
+from ..widgets.common import (
+    FreeDialog,
+    confirm,
+    make_btn,
+    make_page_header,
+    make_table,
+    set_cell,
+    show_error,
+    show_info,
+    unwrap_list,
+)
+from ..workers import run_async
+
+
+class ManageGtinsDialog(FreeDialog):
+    """Manage multiple GTINs (EAN-13 / EAN-8 / Code 128 / Internal) for a single product."""
+
+    def __init__(self, parent, item: dict):
+        super().__init__(parent)
+        self.item = item
+        self._rows: list[dict] = []
+        self.setWindowTitle(f"Manage GTINs — {item.get('name')}")
+        self.setFixedWidth(540)
+        self.setMinimumHeight(380)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(10)
+
+        info = QLabel(
+            f"Primary GTIN: {item.get('barcode') or '—'}   ·   SKU ID: {item.get('sku') or item.get('barcode') or '—'}\n"
+            "Add secondary GTINs (multi-pack, new manufacturer barcode, or store sticker). "
+            "POS Billing accepts any of these GTINs or the SKU ID."
+        )
+        info.setWordWrap(True)
+        info.setStyleSheet("font-size: 11.5px; color: #94A3B8;")
+        lay.addWidget(info)
+
+        add_row = QHBoxLayout()
+        add_row.setSpacing(8)
+        self.gtin_in = QLineEdit()
+        self.gtin_in.setPlaceholderText("Enter or scan extra GTIN (e.g. 8901234567890)")
+        self.gtin_type = QComboBox()
+        self.gtin_type.addItems(["EAN13", "EAN8", "CODE128", "INTERNAL"])
+        add_row.addWidget(self.gtin_in, 1)
+        add_row.addWidget(self.gtin_type)
+        add_row.addWidget(make_btn("Add GTIN", "PrimaryBtn", self._add_gtin))
+        lay.addLayout(add_row)
+
+        self.tbl = make_table(["Secondary GTIN", "Type", "Primary"], stretch_cols=[0], row_height=32)
+        lay.addWidget(self.tbl, 1)
+
+        btns = QHBoxLayout()
+        btns.addWidget(make_btn("Remove Selected", "DangerBtn", self._remove_selected))
+        btns.addStretch()
+        btns.addWidget(make_btn("Done", "", self.accept))
+        lay.addLayout(btns)
+
+        self._load()
+
+    def _load(self):
+        run_async(
+            api.get,
+            on_success=self._on_loaded,
+            on_error=lambda _: None,
+            path="/accounting/barcodes/",
+            params={"pos_item_id": self.item["id"]},
+        )
+
+    def _on_loaded(self, data):
+        rows = data.get("barcodes") if isinstance(data, dict) else unwrap_list(data)
+        self._rows = rows or []
+        self.tbl.setRowCount(len(self._rows))
+        for i, r in enumerate(self._rows):
+            set_cell(self.tbl, i, 0, r.get("barcode") or "—", bold=True, user_data=r)
+            set_cell(self.tbl, i, 1, r.get("barcode_type") or "EAN13")
+            set_cell(self.tbl, i, 2, "Yes" if r.get("is_primary") else "No")
+
+    def _add_gtin(self):
+        code = self.gtin_in.text().strip()
+        if not code:
+            show_error(self, "Validation", "Enter a GTIN value.")
+            return
+        run_async(
+            api.post,
+            on_success=lambda _: (self.gtin_in.clear(), self._load()),
+            on_error=lambda m: show_error(self, "Add GTIN Failed", m),
+            path="/accounting/barcodes/",
+            json_body={"pos_item_id": self.item["id"], "barcode": code, "barcode_type": self.gtin_type.currentText()},
+        )
+
+    def _remove_selected(self):
+        r = self.tbl.currentRow()
+        if r < 0 or r >= len(self._rows):
+            return
+        row = self._rows[r]
+        run_async(
+            api.delete,
+            on_success=lambda _: self._load(),
+            on_error=lambda m: show_error(self, "Remove Failed", m),
+            path=f"/accounting/barcodes/{row['id']}/",
+        )
+
+
+class ProductFormDialog(FreeDialog):
+    """Product Master ONLY — Name, Primary GTIN, Editable SKU ID, Category, Brand, MRP, Unit, GST, HSN, Returnable (+ Loose when enabled in Settings)."""
+    def __init__(
+        self,
+        parent,
+        item: dict | None = None,
+        categories: list[dict] | None = None,
+        brands: list[dict] | None = None,
+        loose_enabled: bool = False,
+    ):
+        super().__init__(parent)
+        self.item = item
+        self._loose_enabled = bool(loose_enabled)
+        self.setWindowTitle("Edit Product Master" if item else "Add New Product Master")
+        self.setFixedWidth(640)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(12)
+
+        d = item or {}
+
+        def _field(label_text: str, widget: QWidget) -> QVBoxLayout:
+            col = QVBoxLayout()
+            col.setSpacing(4)
+            lbl = QLabel(label_text)
+            lbl.setStyleSheet("font-size: 11.5px; font-weight: 700; color: #94A3B8;")
+            col.addWidget(lbl)
+            col.addWidget(widget)
+            return col
+
+        self.name_in = QLineEdit(str(d.get("name") or ""))
+        self.name_in.setPlaceholderText("e.g. Basmati Rice 1kg")
+        lay.addLayout(_field("Product Name *", self.name_in))
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(10)
+
+        self.barcode_in = QLineEdit(str(d.get("barcode") or ""))
+        self.barcode_in.setPlaceholderText("EAN-13 / GTIN (auto-generated if blank)")
+        self.sku_in = QLineEdit(str(d.get("sku") or ""))
+        self.sku_in.setPlaceholderText("Defaults to GTIN (editable anytime)")
+        self.barcode_in.textChanged.connect(lambda t: None if self.sku_in.isModified() or self.item else self.sku_in.setText(t))
+        self.unit_in = QComboBox()
+        self.unit_in.setEditable(True)
+        self.unit_in.addItems(["pcs", "kg", "g", "L", "ml", "pack", "box", "dozen"])
+        if d.get("unit"):
+            self.unit_in.setCurrentText(str(d["unit"]))
+        grid.addLayout(_field("Primary GTIN", self.barcode_in), 0, 0)
+        grid.addLayout(_field("SKU ID (defaults to GTIN, editable)", self.sku_in), 0, 1)
+
+        self.cat_cb = QComboBox()
+        self.cat_cb.addItem("— Select Category —", None)
+        for c in (categories or []):
+            self.cat_cb.addItem(str(c.get("name") or ""), c.get("id"))
+        if d.get("category"):
+            idx = self.cat_cb.findData(d.get("category"))
+            if idx >= 0:
+                self.cat_cb.setCurrentIndex(idx)
+
+        self.brand_cb = QComboBox()
+        self.brand_cb.addItem("— Select Brand —", None)
+        for b in (brands or []):
+            self.brand_cb.addItem(str(b.get("name") or ""), b.get("id"))
+        if d.get("brand"):
+            idx = self.brand_cb.findData(d.get("brand"))
+            if idx >= 0:
+                self.brand_cb.setCurrentIndex(idx)
+        grid.addLayout(_field("Category", self.cat_cb), 1, 0)
+        grid.addLayout(_field("Brand", self.brand_cb), 1, 1)
+
+        self.mrp_in = QDoubleSpinBox()
+        self.mrp_in.setRange(0, 9999999)
+        self.mrp_in.setDecimals(2)
+        self.mrp_in.setPrefix("₹")
+        self.mrp_in.setValue(float(d.get("mrp") or 0))
+        self.gst_in = QDoubleSpinBox()
+        self.gst_in.setRange(0, 28)
+        self.gst_in.setDecimals(2)
+        self.gst_in.setSuffix(" %")
+        self.gst_in.setValue(float(d.get("gst_rate") or 0))
+        grid.addLayout(_field("MRP ₹", self.mrp_in), 2, 0)
+        grid.addLayout(_field("GST Rate %", self.gst_in), 2, 1)
+
+        self.hsn_in = QLineEdit(str(d.get("hsn_code") or ""))
+        self.hsn_in.setPlaceholderText("Optional HSN code (e.g. 1006)")
+        self.ret_days_in = QSpinBox()
+        self.ret_days_in.setRange(0, 365)
+        self.ret_days_in.setSuffix(" days")
+        self.ret_days_in.setValue(int(d.get("return_window_days") if d.get("return_window_days") is not None else 7))
+        grid.addLayout(_field("HSN Code", self.hsn_in), 3, 0)
+        grid.addLayout(_field("Return Window", self.ret_days_in), 3, 1)
+        grid.addLayout(_field("Unit", self.unit_in), 4, 0)
+
+        lay.addLayout(grid)
+
+        flags = QHBoxLayout()
+        self.loose_cb = QCheckBox("Loose / weight-based item (kg, g, L)")
+        self.loose_cb.setChecked(bool(d.get("is_loose_item", False)) if self._loose_enabled else False)
+        self.returnable_cb = QCheckBox("Returnable item (allow customer returns)")
+        self.returnable_cb.setChecked(bool(d.get("is_returnable", True)))
+        self.returnable_cb.toggled.connect(self.ret_days_in.setEnabled)
+        self.ret_days_in.setEnabled(self.returnable_cb.isChecked())
+        if self._loose_enabled:
+            flags.addWidget(self.loose_cb)
+            flags.addSpacing(18)
+        else:
+            self.loose_cb.hide()
+        flags.addWidget(self.returnable_cb)
+        flags.addStretch()
+        lay.addLayout(flags)
+
+        hint = QLabel("Tip: Set Selling Price & Purchase Cost in 'Store Pricing'. Add Stock, Batch & Expiry in 'Inventory & GRN'.")
+        hint.setStyleSheet("font-size: 11px; color: #64748B;")
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
+
+        row = QHBoxLayout()
+        row.addStretch()
+        row.addWidget(make_btn("Cancel", "", self.reject))
+        row.addWidget(make_btn("Save Product Master", "PrimaryBtn", self._save))
+        lay.addLayout(row)
+
+    def _save(self):
+        name = self.name_in.text().strip()
+        if not name:
+            show_error(self, "Validation", "Product name is required.")
+            return
+        mrp = float(self.mrp_in.value())
+        gtin = self.barcode_in.text().strip()
+        sku_val = self.sku_in.text().strip() or gtin
+        is_loose_val = (
+            self.loose_cb.isChecked()
+            if self._loose_enabled
+            else (bool(self.item.get("is_loose_item", False)) if self.item else False)
+        )
+        payload = {
+            "name": name,
+            "barcode": gtin,
+            "sku": sku_val,
+            "unit": self.unit_in.currentText().strip() or "pcs",
+            "category": self.cat_cb.currentData(),
+            "brand": self.brand_cb.currentData(),
+            "mrp": mrp,
+            "gst_rate": float(self.gst_in.value()),
+            "hsn_code": self.hsn_in.text().strip(),
+            "is_loose_item": is_loose_val,
+            "is_returnable": self.returnable_cb.isChecked(),
+            "return_window_days": int(self.ret_days_in.value()) if self.returnable_cb.isChecked() else 0,
+        }
+        sid = load_config().get("active_store_id")
+        if sid and not self.item:
+            payload["store"] = sid
+            # Keep Store Pricing cleanly defaulted to MRP until owner sets custom Selling Price
+            payload["selling_price"] = mrp
+        if self.item:
+            run_async(
+                api.patch,
+                on_success=lambda _: (show_info(self, "Updated", f"Product '{name}' updated."), self.accept()),
+                on_error=lambda m: show_error(self, "Save Failed", m),
+                path=f"/pos/items/{self.item['id']}/",
+                json_body=payload,
+            )
+        else:
+            run_async(
+                api.post,
+                on_success=lambda _: (show_info(self, "Created", f"Product '{name}' added.\nSet Selling Price in 'Store Pricing' & receive stock in 'Inventory & GRN'."), self.accept()),
+                on_error=lambda m: show_error(self, "Create Failed", m),
+                path="/pos/items/",
+                json_body=payload,
+            )
+
+
+class WeightStickerDialog(FreeDialog):
+    """D-Mart style Loose/Bulk Weight Sticker Generator (GS1 EAN-13 Prefix 20 + PLU + grams/pcs)."""
+    def __init__(self, parent, item: dict):
+        super().__init__(parent)
+        self.item = item
+        self.unit = str(item.get("unit") or "kg")
+        self.rate = float(item.get("selling_price") or item.get("mrp") or 0)
+        self.plu = plu_for_item(item)
+        self.prefix = str(load_config().get("weight_barcode_prefix") or "20")
+        self.setWindowTitle(f"Print Loose Weight Sticker — {item.get('name')}")
+        self.setFixedWidth(500)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(12)
+
+        hdr = QLabel(f"{item.get('name')}   ·   PLU #{self.plu:05d}   ·   Rate: {fmt_inr(self.rate)} / {self.unit}")
+        hdr.setWordWrap(True)
+        hdr.setStyleSheet("font-size: 13px; font-weight: 700; color: #4ADE80;")
+        lay.addWidget(hdr)
+
+        # 1-tap Preset Buttons (10g, 50g, 100g, 250g, 500g, 1kg  OR  1/2/6/12/30 pcs for eggs!)
+        presets = get_presets_for_unit(self.unit)
+        p_grid = QGridLayout()
+        p_grid.setSpacing(6)
+        for idx, (lbl, q_val) in enumerate(presets):
+            b = make_btn(f"{lbl}\n{fmt_inr(self.rate * q_val)}", "", lambda checked=False, q=q_val: self._set_qty(q))
+            b.setMinimumHeight(46)
+            p_grid.addWidget(b, idx // 3, idx % 3)
+        lay.addLayout(p_grid)
+
+        form = QFormLayout()
+        form.setSpacing(8)
+        self.qty_in = QDoubleSpinBox()
+        if is_piece_unit(self.unit):
+            self.qty_in.setRange(1, 9999); self.qty_in.setDecimals(0); self.qty_in.setValue(12); self.qty_in.setSuffix(f" {self.unit}")
+        else:
+            self.qty_in.setRange(0.005, 99.999); self.qty_in.setDecimals(3); self.qty_in.setValue(0.500); self.qty_in.setSuffix(f" {self.unit}")
+        self.qty_in.valueChanged.connect(self._refresh_preview)
+        self.copies_in = QSpinBox(); self.copies_in.setRange(1, 200); self.copies_in.setValue(1)
+        form.addRow(f"Pack Net Qty ({self.unit}):", self.qty_in)
+        form.addRow("Sticker Copies:", self.copies_in)
+        lay.addLayout(form)
+
+        self.pv_lbl = QLabel("")
+        self.pv_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.pv_lbl.setWordWrap(True)
+        self.pv_lbl.setStyleSheet(
+            "background: #FFFFFF; color: #0F172A; border: 1.5px dashed #64748B; "
+            "border-radius: 8px; padding: 12px; font-family: 'Consolas', 'DejaVu Sans Mono', monospace; font-size: 12px; font-weight: 700;"
+        )
+        lay.addWidget(self.pv_lbl)
+        self._refresh_preview()
+
+        btns = QHBoxLayout()
+        btns.addStretch()
+        btns.addWidget(make_btn("Cancel", "", self.reject))
+        btns.addWidget(make_btn("Print Weight Sticker", "SuccessBtn", self._print, icon_name="printer"))
+        lay.addLayout(btns)
+
+    def _set_qty(self, q: float):
+        self.qty_in.setValue(float(q))
+
+    def _refresh_preview(self):
+        q = float(self.qty_in.value())
+        price = round(self.rate * q, 2)
+        ean = build_weight_ean13(self.plu, q, unit=self.unit, prefix=self.prefix)
+        wt_txt = format_preset_qty(q, self.unit)
+        self.pv_lbl.setText(
+            f"{str(self.item.get('name') or '')}\n"
+            f"Net Qty: {wt_txt}   |   Rate: {fmt_inr(self.rate)}/{self.unit}\n"
+            f"PRICE: {fmt_inr(price)}\n"
+            f"EAN-13: {ean}"
+        )
+
+    def _print(self):
+        q = float(self.qty_in.value())
+        price = round(self.rate * q, 2)
+        ean = build_weight_ean13(self.plu, q, unit=self.unit, prefix=self.prefix)
+        wt_txt = format_preset_qty(q, self.unit)
+        label = {
+            "name": str(self.item.get("name") or "Loose Item"),
+            "barcode": ean,
+            "subtitle": f"Net: {wt_txt}  @ {fmt_inr(self.rate)}/{self.unit}",
+            "price": f"{price:.2f}",
+            "mrp": f"{price:.2f}",
+            "copies": int(self.copies_in.value()),
+        }
+        run_async(
+            lambda: print_barcode_labels([label], width_mm=50, height_mm=30, gap_mm=2, columns=1),
+            on_success=lambda res: (
+                show_info(self, "Weight Sticker Printed", f"{res[1]}\nBarcode: {ean}") if res[0]
+                else show_error(self, "Print Failed", res[1])
+            ),
+            on_error=lambda m: show_error(self, "Print Error", m),
+        )
+
+
+class StorePricingDialog(FreeDialog):
+    """Dedicated Pricing & Margin editor decoupled from Product Master."""
+    def __init__(self, parent, item: dict):
+        super().__init__(parent)
+        self.item = item
+        self.setWindowTitle(f"Store Pricing — {item.get('name')}")
+        self.setFixedWidth(440)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(10)
+
+        meta = QLabel(f"GTIN: {item.get('barcode') or '—'}   ·   SKU: {item.get('sku') or item.get('barcode') or '—'}   ·   Unit: {item.get('unit') or 'pcs'}")
+        meta.setStyleSheet("font-size: 11.5px; color: #64748B;")
+        lay.addWidget(meta)
+
+        self.mrp_in = QDoubleSpinBox(); self.mrp_in.setRange(0, 9999999); self.mrp_in.setDecimals(2); self.mrp_in.setPrefix("₹")
+        self.mrp_in.setValue(float(item.get("mrp") or 0))
+        self.cost_in = QDoubleSpinBox(); self.cost_in.setRange(0, 9999999); self.cost_in.setDecimals(2); self.cost_in.setPrefix("₹")
+        self.cost_in.setValue(float(item.get("purchase_cost") or 0))
+        self.sell_in = QDoubleSpinBox(); self.sell_in.setRange(0, 9999999); self.sell_in.setDecimals(2); self.sell_in.setPrefix("₹")
+        self.sell_in.setValue(float(item.get("selling_price") or 0))
+
+        for lbl, w in (("MRP ₹", self.mrp_in), ("Purchase Cost ₹", self.cost_in), ("Selling Price ₹ *", self.sell_in)):
+            c = QVBoxLayout(); c.setSpacing(3)
+            l = QLabel(lbl); l.setStyleSheet("font-size: 11.5px; font-weight: 700; color: #94A3B8;")
+            c.addWidget(l); c.addWidget(w)
+            lay.addLayout(c)
+
+        self.margin_lbl = QLabel("")
+        self.margin_lbl.setStyleSheet("font-size: 12.5px; font-weight: 700; padding: 6px 10px; border-radius: 7px;")
+        lay.addWidget(self.margin_lbl)
+
+        for sp in (self.mrp_in, self.cost_in, self.sell_in):
+            sp.valueChanged.connect(self._calc_margin)
+        self._calc_margin()
+
+        row = QHBoxLayout(); row.addStretch()
+        row.addWidget(make_btn("Cancel", "", self.reject))
+        row.addWidget(make_btn("Save Pricing", "SuccessBtn", self._save))
+        lay.addLayout(row)
+
+    def _calc_margin(self):
+        mrp = self.mrp_in.value()
+        cost = self.cost_in.value()
+        sell = self.sell_in.value()
+        prof = sell - cost
+        pct = (prof / sell * 100.0) if sell > 0 else 0.0
+        disc_mrp = max(0.0, mrp - sell)
+        if cost > 0 and sell < cost:
+            self.margin_lbl.setText(f"WARNING: Below cost by {fmt_inr(abs(prof))}!")
+            self.margin_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #DC2626; background: #FEF2F2; padding: 6px 10px; border-radius: 7px;")
+        else:
+            self.margin_lbl.setText(f"Margin: {fmt_inr(prof)} ({pct:.1f}%)   ·   Customer saves vs MRP: {fmt_inr(disc_mrp)}")
+            self.margin_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #15803D; background: #ECFDF5; padding: 6px 10px; border-radius: 7px;")
+
+    def _save(self):
+        sell = float(self.sell_in.value())
+        if sell <= 0:
+            show_error(self, "Validation", "Selling price must be greater than 0.")
+            return
+        payload = {
+            "mrp": float(self.mrp_in.value()),
+            "purchase_cost": float(self.cost_in.value()),
+            "selling_price": sell,
+        }
+        run_async(
+            api.patch,
+            on_success=lambda _: (show_info(self, "Pricing Saved", f"Updated pricing for '{self.item.get('name')}'."), self.accept()),
+            on_error=lambda m: show_error(self, "Save Failed", m),
+            path=f"/pos/items/{self.item['id']}/",
+            json_body=payload,
+        )
+
+
+class ProductsModule(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.items: list[dict] = []
+        self.categories: list[dict] = []
+        self.brands: list[dict] = []
+        self._loose_enabled: bool = bool(load_config().get("loose_items_enabled", False))
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 14, 20, 14)
+        root.setSpacing(10)
+
+        hdr, actions = make_page_header(
+            "Products, Categories & Pricing",
+            "Clean separation: Master data here · Selling Price in Store Pricing · Stock/Expiry in Inventory & GRN",
+        )
+        actions.addWidget(make_btn("Add Product", "PrimaryBtn", self._add_item, icon_name="plus"))
+        actions.addWidget(make_btn("Manage GTINs", "", self._manage_gtins, icon_name="barcode"))
+        actions.addWidget(make_btn("Export CSV…", "", self._export_csv))
+        actions.addWidget(make_btn("Edit", "", self._edit_selected))
+        actions.addWidget(make_btn("Delete", "DangerBtn", self._delete_selected))
+        actions.addWidget(make_btn("Refresh", "", self.on_show, icon_name="refresh"))
+        root.addLayout(hdr)
+
+        self.tabs = QTabWidget()
+        root.addWidget(self.tabs, 1)
+
+        # Tab 1: Product Master ONLY (no selling price / opening stock clutter!)
+        t1 = QWidget()
+        l1 = QVBoxLayout(t1)
+        l1.setContentsMargins(10, 10, 10, 10)
+        l1.setSpacing(8)
+        self.search_in = QLineEdit()
+        self.search_in.setPlaceholderText("Search product master by name, GTIN, SKU, category, or brand…")
+        self.search_in.textChanged.connect(self._render)
+        l1.addWidget(self.search_in)
+        self.table = make_table(
+            ["Product Name", "GTIN", "SKU ID", "Extra GTINs", "Category", "Brand", "Unit", "MRP", "GST %", "HSN", "Returnable", "Loose"],
+            stretch_cols=[0],
+        )
+        self.table.setColumnHidden(11, not self._loose_enabled)
+        self.table.doubleClicked.connect(lambda _: self._edit_selected())
+        l1.addWidget(self.table, 1)
+        self.tabs.addTab(t1, "Products Master")
+
+        # Tab 2: Categories & Brands
+        t2 = QWidget()
+        l2 = QVBoxLayout(t2)
+        l2.setContentsMargins(10, 10, 10, 10)
+        l2.setSpacing(8)
+        cb_bar = QHBoxLayout()
+        cb_bar.addWidget(make_btn("Add Category", "PrimaryBtn", self._add_cat, icon_name="plus"))
+        cb_bar.addWidget(make_btn("Add Brand", "", self._add_brand, icon_name="plus"))
+        cb_bar.addStretch()
+        l2.addLayout(cb_bar)
+        cb_row = QHBoxLayout()
+        self.cat_tbl = make_table(["Category Name", "Slug / ID"], stretch_cols=[0])
+        self.brand_tbl = make_table(["Brand Name", "Slug / ID"], stretch_cols=[0])
+        cb_row.addWidget(self.cat_tbl, 1)
+        cb_row.addWidget(self.brand_tbl, 1)
+        l2.addLayout(cb_row, 1)
+        self.tabs.addTab(t2, "Categories && Brands")
+
+        # Tab 3: Dedicated Store Pricing & Margin Editor
+        t3 = QWidget()
+        l3 = QVBoxLayout(t3)
+        l3.setContentsMargins(10, 10, 10, 10)
+        l3.setSpacing(8)
+        pb = QHBoxLayout()
+        self.price_search = QLineEdit()
+        self.price_search.setPlaceholderText("Search by product name or barcode to update selling price / margin…")
+        self.price_search.textChanged.connect(self._render_pricing)
+        pb.addWidget(self.price_search, 1)
+        pb.addWidget(make_btn("Edit Pricing", "SuccessBtn", self._edit_pricing))
+        l3.addLayout(pb)
+        self.price_tbl = make_table(
+            ["Product Name", "GTIN", "SKU ID", "Category", "Brand", "MRP", "Cost", "Selling Price", "Margin ₹", "Margin %"],
+            stretch_cols=[0],
+        )
+        self.price_tbl.doubleClicked.connect(lambda _: self._edit_pricing())
+        l3.addWidget(self.price_tbl, 1)
+        self.tabs.addTab(t3, "Store Pricing")
+
+        # Tab 4: Dedicated Loose & Bulk Items Manager (auto-visible when Loose Mode ON in Settings!)
+        t4 = QWidget()
+        self._loose_tab = t4
+        l4 = QVBoxLayout(t4)
+        l4.setContentsMargins(10, 10, 10, 10)
+        l4.setSpacing(8)
+        lb = QHBoxLayout()
+        self.loose_mode_badge = QLabel("Changing the 1-unit rate updates all pack sizes (10g → 1kg / pcs) & scale barcodes automatically.")
+        self.loose_mode_badge.setStyleSheet("font-size: 11.5px; color: #4ADE80; font-weight: 600;")
+        lb.addWidget(self.loose_mode_badge, 1)
+        lb.addWidget(make_btn("Edit Base Rate", "", self._edit_loose_rate))
+        lb.addWidget(make_btn("Print Weight Sticker (20…)", "SuccessBtn", self._print_loose_sticker, icon_name="barcode"))
+        l4.addLayout(lb)
+        self.loose_tbl = make_table(
+            ["Item Name", "PLU Code", "Unit", "1-Unit Rate", "Quick Pack Prices (Auto)", "Stock", "Base GTIN"],
+            stretch_cols=[0, 4],
+        )
+        self.loose_tbl.doubleClicked.connect(lambda _: self._print_loose_sticker())
+        l4.addWidget(self.loose_tbl, 1)
+        self.tabs.addTab(t4, "Loose && Bulk Items")
+        self.tabs.setTabVisible(self.tabs.indexOf(self._loose_tab), self._loose_enabled)
+
+    def on_show(self):
+        sid = load_config().get("active_store_id")
+        self._loose_enabled = bool(load_config().get("loose_items_enabled", False))
+        self.table.setColumnHidden(11, not self._loose_enabled)
+        self.tabs.setTabVisible(self.tabs.indexOf(self._loose_tab), self._loose_enabled)
+        params = {"page_size": 300}
+        if sid:
+            params["store"] = sid
+            run_async(api.get, on_success=self._on_store_cfg, on_error=lambda _: None, path=f"/admin/stores/{sid}/")
+        run_async(api.get, on_success=self._on_loaded, on_error=lambda m: show_error(self, "Products Error", m), path="/pos/items/", params=params)
+        run_async(api.get, on_success=self._on_cats, on_error=lambda _: None, path="/admin/categories/")
+        run_async(api.get, on_success=self._on_brands, on_error=lambda _: None, path="/admin/brands/")
+
+    def _on_store_cfg(self, data):
+        if isinstance(data, dict):
+            tcfg = data.get("terminal_config") or {}
+            if "loose_items_enabled" in tcfg or "loose_billing_mode" in tcfg:
+                mode = str(tcfg.get("loose_billing_mode") or ("COUNTER_WEIGHT" if tcfg.get("loose_items_enabled") else "OFF")).upper()
+                en = mode != "OFF"
+                pref = str(tcfg.get("weight_barcode_prefix") or "20")
+                self._loose_enabled = en
+                save_config({"loose_items_enabled": en, "loose_billing_mode": mode, "weight_barcode_prefix": pref})
+                self.table.setColumnHidden(11, not en)
+                self.tabs.setTabVisible(self.tabs.indexOf(self._loose_tab), en)
+                self._render_loose()
+
+    def _on_loaded(self, data):
+        self.items = unwrap_list(data)
+        self._render()
+        self._render_pricing()
+        self._render_loose()
+
+    def _on_cats(self, data):
+        self.categories = unwrap_list(data)
+        self.cat_tbl.setRowCount(len(self.categories))
+        for i, c in enumerate(self.categories):
+            set_cell(self.cat_tbl, i, 0, c.get("name") or "—", bold=True)
+            set_cell(self.cat_tbl, i, 1, str(c.get("slug") or c.get("id") or "—"))
+
+    def _on_brands(self, data):
+        self.brands = unwrap_list(data)
+        self.brand_tbl.setRowCount(len(self.brands))
+        for i, b in enumerate(self.brands):
+            set_cell(self.brand_tbl, i, 0, b.get("name") or "—", bold=True)
+            set_cell(self.brand_tbl, i, 1, str(b.get("slug") or b.get("id") or "—"))
+
+    def _render(self):
+        q = self.search_in.text().strip().lower()
+        rows = [
+            it for it in self.items
+            if not q
+            or q in str(it.get("name") or "").lower()
+            or q in str(it.get("barcode") or "").lower()
+            or q in str(it.get("sku") or "").lower()
+            or any(q in str(g).lower() for g in (it.get("extra_gtins") or []))
+            or q in str(it.get("category_name") or "").lower()
+            or q in str(it.get("brand_name") or "").lower()
+        ]
+        self.table.setRowCount(len(rows))
+        for i, it in enumerate(rows):
+            ret = bool(it.get("is_returnable", True))
+            ret_txt = f"Yes ({it.get('return_window_days', 7)}d)" if ret else "No"
+            extras = it.get("extra_gtins") or []
+            set_cell(self.table, i, 0, it.get("name") or "—", bold=True, user_data=it)
+            set_cell(self.table, i, 1, it.get("barcode") or "—")
+            set_cell(self.table, i, 2, it.get("sku") or it.get("barcode") or "—")
+            set_cell(self.table, i, 3, f"+{len(extras)}" if extras else "—", align_right=True, bold=bool(extras), color="#16A34A" if extras else None)
+            set_cell(self.table, i, 4, it.get("category_name") or "—")
+            set_cell(self.table, i, 5, it.get("brand_name") or "—")
+            set_cell(self.table, i, 6, it.get("unit") or "pcs")
+            set_cell(self.table, i, 7, fmt_inr(it.get("mrp") or 0), align_right=True)
+            set_cell(self.table, i, 8, f"{float(it.get('gst_rate') or 0):g}%", align_right=True)
+            set_cell(self.table, i, 9, it.get("hsn_code") or "—")
+            set_cell(self.table, i, 10, ret_txt, color="#15803D" if ret else "#DC2626", bold=True)
+            set_cell(self.table, i, 11, "Yes" if it.get("is_loose_item") else "No")
+
+    def _render_pricing(self):
+        q = self.price_search.text().strip().lower()
+        rows = [
+            it for it in self.items
+            if not q or q in str(it.get("name") or "").lower() or q in str(it.get("barcode") or "").lower() or q in str(it.get("sku") or "").lower()
+        ]
+        self.price_tbl.setRowCount(len(rows))
+        for i, it in enumerate(rows):
+            mrp = float(it.get("mrp") or 0)
+            cost = float(it.get("purchase_cost") or 0)
+            sell = float(it.get("selling_price") or 0)
+            margin_rs = sell - cost
+            margin_pct = (margin_rs / sell * 100.0) if sell > 0 else 0.0
+            mcol = "#DC2626" if (cost > 0 and sell < cost) else ("#15803D" if margin_pct >= 10 else "#D97706")
+            set_cell(self.price_tbl, i, 0, it.get("name") or "—", bold=True, user_data=it)
+            set_cell(self.price_tbl, i, 1, it.get("barcode") or "—")
+            set_cell(self.price_tbl, i, 2, it.get("sku") or it.get("barcode") or "—")
+            set_cell(self.price_tbl, i, 3, it.get("category_name") or "—")
+            set_cell(self.price_tbl, i, 4, it.get("brand_name") or "—")
+            set_cell(self.price_tbl, i, 5, fmt_inr(mrp), align_right=True)
+            set_cell(self.price_tbl, i, 6, fmt_inr(cost), align_right=True)
+            set_cell(self.price_tbl, i, 7, fmt_inr(sell), align_right=True, bold=True)
+            set_cell(self.price_tbl, i, 8, fmt_inr(margin_rs), align_right=True, color=mcol, bold=True)
+            set_cell(self.price_tbl, i, 9, f"{margin_pct:.1f}%", align_right=True, color=mcol, bold=True)
+
+    def _render_loose(self):
+        if not hasattr(self, "loose_tbl"):
+            return
+        loose_rows = [it for it in self.items if bool(it.get("is_loose_item"))]
+        self.loose_tbl.setRowCount(len(loose_rows))
+        mode = str(load_config().get("loose_billing_mode") or "COUNTER_WEIGHT").upper()
+        pref = str(load_config().get("weight_barcode_prefix") or "20")
+        self.loose_mode_badge.setText(
+            f"Mode: {'D-Mart Pre-Packed Barcode (Prefix ' + pref + ')' if mode == 'PREPACK_BARCODE' else 'Counter Weight Popup'}  ·  "
+            "Editing the 1-unit rate updates all pack sizes (10g→1kg / pcs) automatically."
+        )
+        for i, it in enumerate(loose_rows):
+            unit = str(it.get("unit") or "kg")
+            rate = float(it.get("selling_price") or it.get("mrp") or 0)
+            plu = plu_for_item(it)
+            presets = get_presets_for_unit(unit)
+            pack_str = " · ".join(f"{lbl} {fmt_inr(rate * q, 0)}" for lbl, q in presets)
+            set_cell(self.loose_tbl, i, 0, it.get("name") or "—", bold=True, user_data=it)
+            set_cell(self.loose_tbl, i, 1, f"{plu:05d}", bold=True, color="#60A5FA")
+            set_cell(self.loose_tbl, i, 2, unit)
+            set_cell(self.loose_tbl, i, 3, f"{fmt_inr(rate)} / {unit}", align_right=True, bold=True)
+            set_cell(self.loose_tbl, i, 4, pack_str)
+            set_cell(self.loose_tbl, i, 5, f"{float(it.get('stock_quantity') or 0):g} {unit}", align_right=True)
+            set_cell(self.loose_tbl, i, 6, it.get("barcode") or "—")
+
+    def _edit_loose_rate(self):
+        row = self.loose_tbl.currentRow()
+        if row < 0:
+            show_info(self, "Select Loose Item", "Select a loose item row first.")
+            return
+        it = self.loose_tbl.item(row, 0).data(Qt.ItemDataRole.UserRole)
+        if it and StorePricingDialog(self, it).exec():
+            self.on_show()
+
+    def _print_loose_sticker(self):
+        row = self.loose_tbl.currentRow()
+        if row < 0:
+            show_info(self, "Select Loose Item", "Select a loose item row to print a weight/pack barcode sticker.")
+            return
+        it = self.loose_tbl.item(row, 0).data(Qt.ItemDataRole.UserRole)
+        if it:
+            WeightStickerDialog(self, it).exec()
+
+    def _selected(self) -> dict | None:
+        row = self.table.currentRow()
+        if row < 0:
+            return None
+        return self.table.item(row, 0).data(Qt.ItemDataRole.UserRole)
+
+    def _add_item(self):
+        if ProductFormDialog(
+            self,
+            categories=self.categories,
+            brands=self.brands,
+            loose_enabled=self._loose_enabled,
+        ).exec():
+            self.on_show()
+
+    def _edit_selected(self):
+        it = self._selected()
+        if not it:
+            show_info(self, "Select Product", "Select a product row first.")
+            return
+        if ProductFormDialog(
+            self,
+            it,
+            categories=self.categories,
+            brands=self.brands,
+            loose_enabled=self._loose_enabled,
+        ).exec():
+            self.on_show()
+
+    def _manage_gtins(self):
+        it = self._selected()
+        if not it:
+            show_info(self, "Select Product", "Select a product row first to add/manage multiple GTINs.")
+            return
+        ManageGtinsDialog(self, it).exec()
+        self.on_show()
+
+    def _edit_pricing(self):
+        row = self.price_tbl.currentRow()
+        if row < 0:
+            show_info(self, "Select Product", "Select a product row in Store Pricing first.")
+            return
+        it = self.price_tbl.item(row, 0).data(Qt.ItemDataRole.UserRole)
+        if it and StorePricingDialog(self, it).exec():
+            self.on_show()
+
+    def _add_cat(self):
+        name, ok = QInputDialog.getText(self, "Add Category", "Category name:")
+        if ok and name.strip():
+            run_async(api.post, on_success=lambda _: self.on_show(), on_error=lambda m: show_error(self, "Error", m), path="/admin/categories/", json_body={"name": name.strip()})
+
+    def _add_brand(self):
+        name, ok = QInputDialog.getText(self, "Add Brand", "Brand name:")
+        if ok and name.strip():
+            run_async(api.post, on_success=lambda _: self.on_show(), on_error=lambda m: show_error(self, "Error", m), path="/admin/brands/", json_body={"name": name.strip()})
+
+    def _delete_selected(self):
+        it = self._selected()
+        if not it:
+            return
+        if not confirm(self, "Delete Product", f"Delete '{it.get('name')}'?"):
+            return
+        run_async(api.delete, on_success=lambda _: self.on_show(), on_error=lambda m: show_error(self, "Delete Failed", m), path=f"/pos/items/{it['id']}/")
+
+    def _export_csv(self):
+        path, _ = QFileDialog.getSaveFileName(self, "Export Products CSV", "exidash_products.csv", "CSV Files (*.csv)")
+        if not path:
+            return
+        try:
+            with open(path, "w", newline="", encoding="utf-8") as fh:
+                w = csv.writer(fh)
+                w.writerow(["Name", "Barcode", "Category", "Brand", "Unit", "MRP", "Selling", "Cost", "Stock", "GST %", "HSN", "Returnable"])
+                for it in self.items:
+                    w.writerow([it.get("name"), it.get("barcode"), it.get("category_name"), it.get("brand_name"), it.get("unit"), it.get("mrp"), it.get("selling_price"), it.get("purchase_cost"), it.get("stock_quantity"), it.get("gst_rate"), it.get("hsn_code"), "Yes" if it.get("is_returnable", True) else "No"])
+            show_info(self, "Exported", f"Products saved to:\n{path}")
+        except Exception as exc:
+            show_error(self, "Export Error", str(exc))

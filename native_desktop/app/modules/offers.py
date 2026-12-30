@@ -1,0 +1,409 @@
+"""Dedicated Pure Native Qt 6 Offers, Discount Tiers, Loyalty Milestones & Gift Campaigns App."""
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QSpinBox,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..api_client import api
+from ..config import fmt_inr, load_config
+from ..widgets.common import (
+    FreeDialog,
+    confirm,
+    make_btn,
+    make_kpi_card,
+    make_page_header,
+    make_table,
+    set_cell,
+    show_error,
+    show_info,
+    unwrap_list,
+)
+from ..workers import run_async
+
+
+class DiscountTierDialog(FreeDialog):
+    def __init__(self, parent=None, tier: dict | None = None):
+        super().__init__(parent)
+        self.tier = tier
+        self.setWindowTitle("Edit POS Discount Tier" if tier else "New POS Discount Tier")
+        self.setFixedWidth(440)
+        d = tier or {}
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(10)
+        form = QFormLayout()
+        self.name_in = QLineEdit(str(d.get("name") or ""))
+        self.name_in.setPlaceholderText("e.g. Gold Slab ₹1000+")
+        self.min_bill = QDoubleSpinBox()
+        self.min_bill.setRange(1, 999999); self.min_bill.setValue(float(d.get("min_order_amount") or 500)); self.min_bill.setPrefix("₹")
+        self.type_cb = QComboBox()
+        self.type_cb.addItem("Flat Amount (₹)", "FLAT")
+        self.type_cb.addItem("Percentage (%)", "PERCENTAGE")
+        if d.get("discount_type"):
+            idx = self.type_cb.findData(d.get("discount_type"))
+            if idx >= 0:
+                self.type_cb.setCurrentIndex(idx)
+        self.val_in = QDoubleSpinBox()
+        self.val_in.setRange(0.01, 999999); self.val_in.setValue(float(d.get("discount_value") or 25))
+        self.cap_in = QDoubleSpinBox()
+        self.cap_in.setRange(0, 999999); self.cap_in.setValue(float(d.get("max_discount_amount") or 0)); self.cap_in.setPrefix("₹")
+        self.active_cb = QCheckBox("Active")
+        self.active_cb.setChecked(bool(d.get("is_active", True)))
+        form.addRow("Tier Name *:", self.name_in)
+        form.addRow("Min Bill Amount:", self.min_bill)
+        form.addRow("Discount Type:", self.type_cb)
+        form.addRow("Discount Value:", self.val_in)
+        form.addRow("Max Cap (optional):", self.cap_in)
+        form.addRow("", self.active_cb)
+        lay.addLayout(form)
+        row = QHBoxLayout(); row.addStretch()
+        row.addWidget(make_btn("Cancel", "", self.reject))
+        row.addWidget(make_btn("Save Tier", "PrimaryBtn", self._save))
+        lay.addLayout(row)
+
+    def _save(self):
+        name = self.name_in.text().strip()
+        if not name:
+            show_error(self, "Validation", "Tier name is required.")
+            return
+        payload = {
+            "name": name,
+            "min_order_amount": float(self.min_bill.value()),
+            "discount_type": self.type_cb.currentData(),
+            "discount_value": float(self.val_in.value()),
+            "max_discount_amount": float(self.cap_in.value()) if self.cap_in.value() > 0 else None,
+            "is_active": self.active_cb.isChecked(),
+        }
+        if self.tier:
+            run_async(api.patch, on_success=lambda _: (show_info(self, "Updated", "Discount tier updated."), self.accept()), on_error=lambda m: show_error(self, "Error", m), path=f"/admin/pos-discount-tiers/{self.tier['id']}/", json_body=payload)
+        else:
+            run_async(api.post, on_success=lambda _: (show_info(self, "Saved", "Discount tier created."), self.accept()), on_error=lambda m: show_error(self, "Error", m), path="/admin/pos-discount-tiers/", json_body=payload)
+
+
+class LoyaltyMilestoneDialog(FreeDialog):
+    def __init__(self, parent=None, milestone: dict | None = None):
+        super().__init__(parent)
+        self.milestone = milestone
+        self.setWindowTitle("Edit Loyalty Milestone" if milestone else "New Loyalty Milestone")
+        self.setFixedWidth(450)
+        d = milestone or {}
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(10)
+        form = QFormLayout()
+        self.name_in = QLineEdit(str(d.get("name") or ""))
+        self.name_in.setPlaceholderText("e.g. Silver ₹1,500 Milestone")
+        self.spend_in = QDoubleSpinBox()
+        self.spend_in.setRange(1, 9999999); self.spend_in.setValue(float(d.get("spend_threshold") or 1000)); self.spend_in.setPrefix("₹")
+        self.min_cart = QDoubleSpinBox()
+        self.min_cart.setRange(0, 999999); self.min_cart.setValue(float(d.get("min_cart_amount") or 0)); self.min_cart.setPrefix("₹")
+        self.pool_in = QDoubleSpinBox()
+        self.pool_in.setRange(1, 100); self.pool_in.setValue(float(d.get("profit_pool_share_pct") or 40)); self.pool_in.setSuffix(" %")
+        self.cap_in = QDoubleSpinBox()
+        self.cap_in.setRange(0, 999999); self.cap_in.setValue(float(d.get("max_discount_cap") or 0)); self.cap_in.setPrefix("₹")
+        self.active_cb = QCheckBox("Active")
+        self.active_cb.setChecked(bool(d.get("is_active", True)))
+        form.addRow("Milestone Name *:", self.name_in)
+        form.addRow("Lifetime Spend Goal:", self.spend_in)
+        form.addRow("Min Current Bill:", self.min_cart)
+        form.addRow("Profit Share Pool:", self.pool_in)
+        form.addRow("Max Reward Cap:", self.cap_in)
+        form.addRow("", self.active_cb)
+        lay.addLayout(form)
+        hint = QLabel("Only excess profit ABOVE the store's minimum profit floor (8%) is shared — zero loss guaranteed.")
+        hint.setWordWrap(True)
+        hint.setStyleSheet("font-size: 11px; color: #64748B;")
+        lay.addWidget(hint)
+        row = QHBoxLayout(); row.addStretch()
+        row.addWidget(make_btn("Cancel", "", self.reject))
+        row.addWidget(make_btn("Save Milestone", "PrimaryBtn", self._save))
+        lay.addLayout(row)
+
+    def _save(self):
+        name = self.name_in.text().strip()
+        if not name:
+            show_error(self, "Validation", "Name is required.")
+            return
+        payload = {
+            "name": name,
+            "spend_threshold": float(self.spend_in.value()),
+            "min_cart_amount": float(self.min_cart.value()),
+            "profit_pool_share_pct": float(self.pool_in.value()),
+            "max_discount_cap": float(self.cap_in.value()) if self.cap_in.value() > 0 else None,
+            "is_active": self.active_cb.isChecked(),
+        }
+        if self.milestone:
+            run_async(api.patch, on_success=lambda _: (show_info(self, "Updated", "Loyalty milestone updated."), self.accept()), on_error=lambda m: show_error(self, "Error", m), path=f"/admin/pos-loyalty-milestones/{self.milestone['id']}/", json_body=payload)
+        else:
+            run_async(api.post, on_success=lambda _: (show_info(self, "Saved", "Loyalty milestone created."), self.accept()), on_error=lambda m: show_error(self, "Error", m), path="/admin/pos-loyalty-milestones/", json_body=payload)
+
+
+class GiftCampaignDialog(FreeDialog):
+    """Full Create/Edit Gift Campaign — auto-links selected POS item to a catalog Product if needed."""
+    def __init__(self, parent=None, pos_items: list[dict] | None = None, campaign: dict | None = None):
+        super().__init__(parent)
+        self.campaign = campaign
+        self.setWindowTitle("Edit Gift Campaign" if campaign else "New Promotional Gift Campaign")
+        self.setFixedWidth(480)
+        d = campaign or {}
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(10)
+
+        form = QFormLayout()
+        self.name_in = QLineEdit(str(d.get("name") or ""))
+        self.name_in.setPlaceholderText("e.g. Festival Free Sugar 1kg")
+        self.desc_in = QLineEdit(str(d.get("description") or ""))
+        self.desc_in.setPlaceholderText("Promo message shown at POS")
+        self.prod_cb = QComboBox()
+        for it in (pos_items or []):
+            self.prod_cb.addItem(f"{it.get('name')}  ({fmt_inr(it.get('mrp') or it.get('selling_price') or 0)})", it)
+        if d.get("gift_product"):
+            for idx in range(self.prod_cb.count()):
+                it = self.prod_cb.itemData(idx)
+                if it and it.get("linked_online_product") == d.get("gift_product"):
+                    self.prod_cb.setCurrentIndex(idx)
+                    break
+
+        self.qty_in = QSpinBox(); self.qty_in.setRange(1, 50); self.qty_in.setValue(int(d.get("gift_quantity") or 1))
+        self.min_bill = QDoubleSpinBox(); self.min_bill.setRange(0, 999999); self.min_bill.setValue(float(d.get("min_order_amount") or 1000)); self.min_bill.setPrefix("₹")
+        self.margin_in = QDoubleSpinBox(); self.margin_in.setRange(0, 95); self.margin_in.setValue(float(d.get("target_profit_margin_pct") or 7.0)); self.margin_in.setSuffix(" %")
+        self.min_prof = QDoubleSpinBox(); self.min_prof.setRange(0, 999999); self.min_prof.setValue(float(d.get("min_profit_amount") or 50)); self.min_prof.setPrefix("₹")
+        self.cap_in = QSpinBox(); self.cap_in.setRange(0, 100000); self.cap_in.setValue(int(d.get("max_redemptions_total") or 0)); self.cap_in.setSpecialValueText("Unlimited")
+        self.auto_cb = QCheckBox("Auto-apply at POS checkout"); self.auto_cb.setChecked(bool(d.get("auto_apply", True)))
+        self.active_cb = QCheckBox("Active"); self.active_cb.setChecked(bool(d.get("is_active", True)))
+
+        form.addRow("Campaign Name *:", self.name_in)
+        form.addRow("Promo Message:", self.desc_in)
+        form.addRow("Free Gift Item *:", self.prod_cb)
+        form.addRow("Free Gift Qty:", self.qty_in)
+        form.addRow("Min Bill Amount:", self.min_bill)
+        form.addRow("Min Margin Kept:", self.margin_in)
+        form.addRow("Min Profit Kept:", self.min_prof)
+        form.addRow("Total Gift Cap:", self.cap_in)
+        form.addRow("", self.auto_cb)
+        form.addRow("", self.active_cb)
+        lay.addLayout(form)
+
+        row = QHBoxLayout(); row.addStretch()
+        row.addWidget(make_btn("Cancel", "", self.reject))
+        row.addWidget(make_btn("Save Campaign", "PrimaryBtn", self._save))
+        lay.addLayout(row)
+
+    def _save(self):
+        name = self.name_in.text().strip()
+        if not name:
+            show_error(self, "Validation", "Campaign name is required.")
+            return
+        picked = self.prod_cb.currentData()
+        if not picked and not (self.campaign and self.campaign.get("gift_product")):
+            show_error(self, "No Gift Item", "Select a store product to give free.")
+            return
+
+        def save_campaign():
+            gift_pid = (self.campaign or {}).get("gift_product")
+            if picked:
+                gift_pid = picked.get("linked_online_product")
+                if not gift_pid:
+                    res = api.post(f"/pos/items/{picked['id']}/promote_to_online/", json_body={})
+                    gift_pid = res.get("product_id")
+            if not gift_pid:
+                raise RuntimeError("Could not link gift product.")
+            payload = {
+                "name": name,
+                "description": self.desc_in.text().strip(),
+                "store": load_config().get("active_store_id"),
+                "channel": "OFFLINE",
+                "gift_product": gift_pid,
+                "gift_quantity": int(self.qty_in.value()),
+                "min_order_amount": float(self.min_bill.value()),
+                "target_profit_margin_pct": float(self.margin_in.value()),
+                "min_profit_amount": float(self.min_prof.value()),
+                "max_redemptions_total": int(self.cap_in.value()) if self.cap_in.value() > 0 else None,
+                "auto_apply": self.auto_cb.isChecked(),
+                "is_active": self.active_cb.isChecked(),
+            }
+            if self.campaign:
+                return api.patch(f"/admin/gift-campaigns/{self.campaign['id']}/", json_body=payload)
+            return api.post("/admin/gift-campaigns/", json_body=payload)
+
+        run_async(
+            save_campaign,
+            on_success=lambda _: (show_info(self, "Saved", f"Gift campaign '{name}' saved."), self.accept()),
+            on_error=lambda m: show_error(self, "Save Failed", m),
+        )
+
+
+class OffersModule(QWidget):
+    """Dedicated Offers & Loyalty App — Discount Tiers, Loyalty Milestones & Gift Campaigns."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._pos_items: list[dict] = []
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 14, 20, 14)
+        root.setSpacing(10)
+
+        hdr, actions = make_page_header(
+            "Offers, Discounts & Loyalty",
+            "Profit-protected bill discount slabs, customer milestone rewards & free promotional gift campaigns",
+        )
+        actions.addWidget(make_btn("Refresh", "", self.on_show, icon_name="refresh"))
+        root.addLayout(hdr)
+
+        kr = QHBoxLayout()
+        kr.setSpacing(10)
+        c1, self.k_tiers, _ = make_kpi_card("Active Discount Tiers", "0", icon_name="tag", icon_bg="#EFF6FF", icon_fg="#172B4D")
+        c2, self.k_miles, _ = make_kpi_card("Loyalty Milestones", "0", icon_name="chart", icon_bg="#ECFDF5", icon_fg="#15803D")
+        c3, self.k_gifts, _ = make_kpi_card("Gift Campaigns", "0", icon_name="box", icon_bg="#FFFBEB", icon_fg="#D97706")
+        for c in (c1, c2, c3):
+            kr.addWidget(c, 1)
+        root.addLayout(kr)
+
+        self.tabs = QTabWidget()
+        root.addWidget(self.tabs, 1)
+
+        # Tab 1: Loyalty Milestones
+        t1 = QWidget(); l1 = QVBoxLayout(t1); l1.setContentsMargins(10, 10, 10, 10); l1.setSpacing(8)
+        mbar = QHBoxLayout()
+        mbar.addWidget(make_btn("New Milestone", "PrimaryBtn", self._add_milestone, icon_name="plus"))
+        mbar.addWidget(make_btn("Edit", "", self._edit_milestone))
+        mbar.addWidget(make_btn("Pause / Activate", "", lambda: self._toggle_row(self.mile_tbl, "/admin/pos-loyalty-milestones/")))
+        mbar.addWidget(make_btn("Delete", "DangerBtn", lambda: self._delete_row(self.mile_tbl, "/admin/pos-loyalty-milestones/", "loyalty milestone")))
+        mbar.addStretch()
+        l1.addLayout(mbar)
+        self.mile_tbl = make_table(["Milestone Name", "Spend Goal", "Min Bill", "Profit Share %", "Max Cap", "Used", "Status"], stretch_cols=[0])
+        self.mile_tbl.doubleClicked.connect(lambda _: self._edit_milestone())
+        l1.addWidget(self.mile_tbl, 1)
+        self.tabs.addTab(t1, "Loyalty Milestones")
+
+        # Tab 2: Discount Tiers
+        t2 = QWidget(); l2 = QVBoxLayout(t2); l2.setContentsMargins(10, 10, 10, 10); l2.setSpacing(8)
+        dbar = QHBoxLayout()
+        dbar.addWidget(make_btn("New Discount Tier", "PrimaryBtn", self._add_tier, icon_name="plus"))
+        dbar.addWidget(make_btn("Edit", "", self._edit_tier))
+        dbar.addWidget(make_btn("Pause / Activate", "", lambda: self._toggle_row(self.tier_tbl, "/admin/pos-discount-tiers/")))
+        dbar.addWidget(make_btn("Delete", "DangerBtn", lambda: self._delete_row(self.tier_tbl, "/admin/pos-discount-tiers/", "discount tier")))
+        dbar.addStretch()
+        l2.addLayout(dbar)
+        self.tier_tbl = make_table(["Tier Name", "Min Bill", "Type", "Value", "Max Cap", "Status"], stretch_cols=[0])
+        self.tier_tbl.doubleClicked.connect(lambda _: self._edit_tier())
+        l2.addWidget(self.tier_tbl, 1)
+        self.tabs.addTab(t2, "Discount Tiers")
+
+        # Tab 3: Promotional Gift Campaigns
+        t3 = QWidget(); l3 = QVBoxLayout(t3); l3.setContentsMargins(10, 10, 10, 10); l3.setSpacing(8)
+        gbar = QHBoxLayout()
+        gbar.addWidget(make_btn("New Gift Campaign", "PrimaryBtn", self._add_gift, icon_name="plus"))
+        gbar.addWidget(make_btn("Edit", "", self._edit_gift))
+        gbar.addWidget(make_btn("Pause / Activate", "", lambda: self._toggle_row(self.gift_tbl, "/admin/gift-campaigns/")))
+        gbar.addWidget(make_btn("Delete", "DangerBtn", lambda: self._delete_row(self.gift_tbl, "/admin/gift-campaigns/", "gift campaign")))
+        gbar.addStretch()
+        l3.addLayout(gbar)
+        self.gift_tbl = make_table(["Campaign", "Gift Item", "Min Bill", "Min Margin %", "Used / Cap", "Status"], stretch_cols=[0, 1])
+        self.gift_tbl.doubleClicked.connect(lambda _: self._edit_gift())
+        l3.addWidget(self.gift_tbl, 1)
+        self.tabs.addTab(t3, "Gift Campaigns")
+
+    def on_show(self):
+        sid = load_config().get("active_store_id")
+        run_async(api.get, on_success=self._on_tiers, on_error=lambda _: None, path="/admin/pos-discount-tiers/")
+        run_async(api.get, on_success=self._on_milestones, on_error=lambda _: None, path="/admin/pos-loyalty-milestones/")
+        run_async(api.get, on_success=self._on_gifts, on_error=lambda _: None, path="/admin/gift-campaigns/")
+        run_async(api.get, on_success=lambda d: setattr(self, "_pos_items", unwrap_list(d)), on_error=lambda _: None, path="/pos/items/", params={"page_size": 200, **({"store": sid} if sid else {})})
+
+    def _on_tiers(self, data):
+        rows = unwrap_list(data)
+        self.k_tiers.setText(str(sum(1 for r in rows if r.get("is_active", True))))
+        self.tier_tbl.setRowCount(len(rows))
+        for i, r in enumerate(rows):
+            set_cell(self.tier_tbl, i, 0, r.get("name") or "—", bold=True, user_data=r)
+            set_cell(self.tier_tbl, i, 1, fmt_inr(r.get("min_order_amount") or 0), align_right=True)
+            set_cell(self.tier_tbl, i, 2, r.get("discount_type") or "FLAT")
+            val = float(r.get("discount_value") or 0)
+            set_cell(self.tier_tbl, i, 3, f"{val:g}%" if r.get("discount_type") == "PERCENTAGE" else fmt_inr(val), align_right=True, bold=True)
+            set_cell(self.tier_tbl, i, 4, fmt_inr(r.get("max_discount_amount")) if r.get("max_discount_amount") else "—", align_right=True)
+            set_cell(self.tier_tbl, i, 5, "Active" if r.get("is_active", True) else "Paused", color="#15803D" if r.get("is_active", True) else "#94A3B8", bold=True)
+
+    def _on_milestones(self, data):
+        rows = unwrap_list(data)
+        self.k_miles.setText(str(sum(1 for r in rows if r.get("is_active", True))))
+        self.mile_tbl.setRowCount(len(rows))
+        for i, r in enumerate(rows):
+            set_cell(self.mile_tbl, i, 0, r.get("name") or "—", bold=True, user_data=r)
+            set_cell(self.mile_tbl, i, 1, fmt_inr(r.get("spend_threshold") or 0), align_right=True, bold=True)
+            set_cell(self.mile_tbl, i, 2, fmt_inr(r.get("min_cart_amount") or 0), align_right=True)
+            set_cell(self.mile_tbl, i, 3, f"{float(r.get('profit_pool_share_pct') or 0):g}%", align_right=True)
+            set_cell(self.mile_tbl, i, 4, fmt_inr(r.get("max_discount_cap")) if r.get("max_discount_cap") else "—", align_right=True)
+            set_cell(self.mile_tbl, i, 5, str(int(r.get("redemptions_count") or 0)), align_right=True)
+            set_cell(self.mile_tbl, i, 6, "Active" if r.get("is_active", True) else "Paused", color="#15803D" if r.get("is_active", True) else "#94A3B8", bold=True)
+
+    def _on_gifts(self, data):
+        rows = unwrap_list(data)
+        self.k_gifts.setText(str(sum(1 for r in rows if r.get("is_active", True))))
+        self.gift_tbl.setRowCount(len(rows))
+        for i, r in enumerate(rows):
+            cap = f"{r.get('times_redeemed') or 0} / {r.get('max_redemptions_total')}" if r.get("max_redemptions_total") else f"{r.get('times_redeemed') or 0} / ∞"
+            set_cell(self.gift_tbl, i, 0, r.get("name") or "—", bold=True, user_data=r)
+            set_cell(self.gift_tbl, i, 1, f"{r.get('gift_quantity') or 1}× {r.get('gift_product_name') or 'Gift'}")
+            set_cell(self.gift_tbl, i, 2, fmt_inr(r.get("min_order_amount") or 0), align_right=True)
+            set_cell(self.gift_tbl, i, 3, f"{float(r.get('target_profit_margin_pct') or 0):g}%", align_right=True)
+            set_cell(self.gift_tbl, i, 4, cap, align_right=True)
+            set_cell(self.gift_tbl, i, 5, "Active" if r.get("is_active", True) else "Paused", color="#15803D" if r.get("is_active", True) else "#94A3B8", bold=True)
+
+    def _row_data(self, tbl):
+        row = tbl.currentRow()
+        return tbl.item(row, 0).data(Qt.ItemDataRole.UserRole) if row >= 0 else None
+
+    def _toggle_row(self, tbl, base_path: str):
+        r = self._row_data(tbl)
+        if not r:
+            show_info(self, "Select Row", "Select a row first.")
+            return
+        run_async(api.patch, on_success=lambda _: self.on_show(), on_error=lambda m: show_error(self, "Update Failed", m), path=f"{base_path}{r['id']}/", json_body={"is_active": not bool(r.get("is_active", True))})
+
+    def _delete_row(self, tbl, base_path: str, label: str):
+        r = self._row_data(tbl)
+        if not r:
+            show_info(self, "Select Row", "Select a row first.")
+            return
+        if not confirm(self, f"Delete {label.title()}", f"Delete '{r.get('name')}'?"):
+            return
+        run_async(api.delete, on_success=lambda _: self.on_show(), on_error=lambda m: show_error(self, "Delete Failed", m), path=f"{base_path}{r['id']}/")
+
+    def _add_tier(self):
+        if DiscountTierDialog(self).exec():
+            self.on_show()
+
+    def _edit_tier(self):
+        r = self._row_data(self.tier_tbl)
+        if r and DiscountTierDialog(self, r).exec():
+            self.on_show()
+
+    def _add_milestone(self):
+        if LoyaltyMilestoneDialog(self).exec():
+            self.on_show()
+
+    def _edit_milestone(self):
+        r = self._row_data(self.mile_tbl)
+        if r and LoyaltyMilestoneDialog(self, r).exec():
+            self.on_show()
+
+    def _add_gift(self):
+        if GiftCampaignDialog(self, self._pos_items).exec():
+            self.on_show()
+
+    def _edit_gift(self):
+        r = self._row_data(self.gift_tbl)
+        if r and GiftCampaignDialog(self, self._pos_items, r).exec():
+            self.on_show()

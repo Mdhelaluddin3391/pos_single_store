@@ -1,0 +1,68 @@
+# -*- mode: python ; coding: utf-8 -*-
+"""PyInstaller spec for ExiDash Store POS — Single-File Portable Native Executable
+(Zero installer required: download & double-click on Windows .exe or Linux binary!).
+"""
+import sys
+from pathlib import Path
+
+block_cipher = None
+SPEC_DIR = Path(SPECPATH).resolve()
+BRIDGE_DIR = SPEC_DIR.parent / "hardware_bridge"
+
+datas = [
+    (str(BRIDGE_DIR / "offline_store.py"), "hardware_bridge"),
+    (str(BRIDGE_DIR / "barcode_labels.py"), "hardware_bridge"),
+    (str(BRIDGE_DIR / "pos_thermal_service.py"), "hardware_bridge"),
+]
+
+hiddenimports = [
+    "offline_store",
+    "barcode_labels",
+    "pos_thermal_service",
+    "qrcode",
+    "PIL",
+    "PIL.Image",
+    "PIL.ImageDraw",
+    "httpx",
+    "PySide6.QtSvg",
+    "PySide6.QtSvgWidgets",
+]
+if sys.platform == "win32":
+    hiddenimports.extend(["win32print", "win32api"])
+
+a = Analysis(
+    ["main.py"],
+    pathex=[str(SPEC_DIR), str(BRIDGE_DIR)],
+    binaries=[],
+    datas=datas,
+    hiddenimports=hiddenimports,
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=["tkinter", "matplotlib", "numpy", "scipy", "pandas"],
+    win_no_prefer_redirects=False,
+    win_private_assemblies=False,
+    cipher=block_cipher,
+    noarchive=False,
+)
+
+pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
+
+# Single-file portable binary (NO installer wizard needed!)
+exe = EXE(
+    pyz,
+    a.scripts,
+    a.binaries,
+    a.zipfiles,
+    a.datas,
+    [],
+    name="ExiDash-Store-POS-Portable",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=True,
+    upx_exclude=[],
+    runtime_tmpdir=None,
+    console=False,
+    disable_windowed_traceback=False,
+)

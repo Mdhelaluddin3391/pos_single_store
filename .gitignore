@@ -1,0 +1,58 @@
+# Secrets & environment variables
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
+# PyInstaller / Desktop builds
+build/
+dist/
+*.spec.bak
+
+# Databases & local runtime state
+*.sqlite3
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+active_draft.json
+held_bills.json
+
+# Django runtime artifacts
+backend/media/
+backend/staticfiles/
+backend/logs/
+*.log
+
+# Node / Expo / Mobile
+node_modules/
+.expo/
+.expo-shared/
+android/.gradle/
+android/build/
+ios/build/
+npm-debug.log*
+yarn-error.log*
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo

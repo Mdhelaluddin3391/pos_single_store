@@ -1,0 +1,36 @@
+from rest_framework import serializers
+from .models import InventoryBatch, Inventory, StockMovement
+
+class InventoryBatchSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = InventoryBatch
+        fields = '__all__'
+
+class InventorySerializer(serializers.ModelSerializer):
+    available = serializers.DecimalField(max_digits=12, decimal_places=3, read_only=True)
+    product_name = serializers.CharField(source='product.name', read_only=True)
+    bin_barcode = serializers.CharField(source='bin.barcode', read_only=True)
+    
+    class Meta:
+        model = Inventory
+        fields = '__all__'
+
+class StockMovementSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = StockMovement
+        fields = '__all__'
+        read_only_fields = ('performed_by', 'timestamp')
+
+from .models import CycleCount, CycleCountItem
+
+class CycleCountItemSerializer(serializers.ModelSerializer):
+    variance = serializers.DecimalField(max_digits=12, decimal_places=3, read_only=True)
+    class Meta:
+        model = CycleCountItem
+        fields = '__all__'
+
+class CycleCountSerializer(serializers.ModelSerializer):
+    items = CycleCountItemSerializer(many=True, read_only=True)
+    class Meta:
+        model = CycleCount
+        fields = '__all__'

@@ -1,0 +1,173 @@
+"""Thread-safe HTTP API client targeting the ExiDash Single-Store Django backend."""
+import threading
+import httpx
+from .config import load_config, save_config
+
+
+class ApiError(Exception):
+    def __init__(self, message: str, status_code: int | None = None, data=None, offline: bool = False):
+        super().__init__(message)
+        self.status_code = status_code
+        self.data = data
+        self.offline = offline
+
+
+def _extract_error(data, fallback: str) -> str:
+    if isinstance(data, dict):
+        for key in ("error", "detail", "message"):
+            val = data.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+        for val in data.values():
+            if isinstance(val, list) and val and isinstance(val[0], str):
+                return val[0]
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    return fallback
+
+
+class ExiDashApiClient:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._online = True
+        self._on_unauthorized = None
+
+    def set_unauthorized_handler(self, handler):
+        self._on_unauthorized = handler
+
+    @property
+    def is_online(self) -> bool:
+        return self._online
+
+    def base_url(self) -> str:
+        url = (load_config().get("server_url") or "http://localhost:8010").rstrip("/")
+        return url if url.endswith("/api") else f"{url}/api"
+
+    def _headers(self) -> dict:
+        cfg = load_config()
+        headers = {
+            "Accept": "application/json",
+            "X-ExiDash-Device": cfg.get("device_id", ""),
+        }
+        token = cfg.get("access_token") or ""
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        return headers
+
+    def _refresh_token(self) -> bool:
+        with self._lock:
+            refresh = load_config().get("refresh_token") or ""
+            if not refresh:
+                return False
+            try:
+                with httpx.Client(timeout=10.0) as client:
+                    res = client.post(
+                        f"{self.base_url()}/admin/token/refresh/",
+                        json={"refresh": refresh},
+                    )
+                if res.status_code == 200:
+                    body = res.json()
+                    new_access = body.get("access")
+                    new_refresh = body.get("refresh") or refresh
+                    if new_access:
+                        save_config({"access_token": new_access, "refresh_token": new_refresh})
+                        return True
+            except Exception:
+                return False
+            return False
+
+    def request(self, method: str, path: str, params=None, json_body=None, timeout: float = 15.0, auth: bool = True, _retry: bool = False):
+        url = f"{self.base_url()}/{path.lstrip('/')}"
+        headers = self._headers() if auth else {"Accept": "application/json"}
+        try:
+            with httpx.Client(timeout=timeout) as client:
+                resp = client.request(method.upper(), url, params=params, json=json_body, headers=headers)
+            self._online = True
+        except httpx.RequestError as exc:
+            self._online = False
+            raise ApiError(f"Cannot reach server ({exc})", offline=True) from exc
+
+        if resp.status_code == 401 and auth and not _retry and "/token/refresh/" not in path and "/admin-login/" not in path:
+            if self._refresh_token():
+                return self.request(method, path, params=params, json_body=json_body, timeout=timeout, auth=auth, _retry=True)
+            if self._on_unauthorized:
+                self._on_unauthorized()
+            raise ApiError("Session expired. Please sign in again.", status_code=401)
+
+        data = None
+        if resp.content:
+            try:
+                data = resp.json()
+            except Exception:
+                data = resp.text
+
+        if resp.status_code >= 400:
+            msg = _extract_error(data, f"Request failed ({resp.status_code})")
+            raise ApiError(msg, status_code=resp.status_code, data=data)
+        return data
+
+    def get(self, path: str, params=None, timeout: float = 15.0):
+        return self.request("GET", path, params=params, timeout=timeout)
+
+    def post(self, path: str, json_body=None, timeout: float = 20.0, auth: bool = True):
+        return self.request("POST", path, json_body=json_body, timeout=timeout, auth=auth)
+
+    def patch(self, path: str, json_body=None, timeout: float = 15.0):
+        return self.request("PATCH", path, json_body=json_body, timeout=timeout)
+
+    def put(self, path: str, json_body=None, timeout: float = 15.0):
+        return self.request("PUT", path, json_body=json_body, timeout=timeout)
+
+    def delete(self, path: str, timeout: float = 15.0):
+        return self.request("DELETE", path, timeout=timeout)
+
+    def server_root(self) -> str:
+        base = self.base_url()
+        return base[:-4] if base.endswith("/api") else base
+
+    def download_bytes(self, path: str, params=None, timeout: float = 25.0, _retry: bool = False) -> bytes:
+        """Authenticated binary download (PDF / Excel) with auto JWT refresh."""
+        cfg = load_config()
+        url = f"{self.base_url()}/{path.lstrip('/')}"
+        headers = {}
+        tok = (cfg.get("access_token") or "").strip()
+        if tok:
+            headers["Authorization"] = f"Bearer {tok}"
+        try:
+            with httpx.Client(timeout=timeout, follow_redirects=True) as client:
+                resp = client.get(url, params=params, headers=headers)
+        except Exception as exc:
+            raise ApiError(f"Download failed: {exc}", offline=True) from exc
+        if resp.status_code == 401 and not _retry:
+            if self._refresh_token():
+                return self.download_bytes(path, params=params, timeout=timeout, _retry=True)
+            raise ApiError("Session expired. Please sign in again.", status_code=401)
+        if resp.status_code >= 400:
+            raise ApiError(f"Download failed ({resp.status_code})", status_code=resp.status_code)
+        return resp.content
+
+    # High-level helpers
+    def login(self, email: str, password: str, store_code: str = "") -> dict:
+        payload = {"email": email.strip(), "password": password}
+        if store_code.strip():
+            payload["store_code"] = store_code.strip()
+        data = self.post("/auth/admin-login/", json_body=payload, auth=False)
+        user = data.get("user") or {}
+        save_config({
+            "access_token": data.get("token") or data.get("access") or "",
+            "refresh_token": data.get("refresh") or "",
+            "user": user,
+            "active_store_id": data.get("matched_store_id") or user.get("store"),
+        })
+        return data
+
+    def health_check(self) -> bool:
+        try:
+            self.request("GET", "/health/", timeout=4.0, auth=False)
+            return True
+        except Exception:
+            return False
+
+
+# Shared singleton client for the desktop app
+api = ExiDashApiClient()

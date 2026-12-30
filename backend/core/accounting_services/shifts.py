@@ -1,0 +1,175 @@
+from decimal import Decimal
+
+from django.utils import timezone
+
+
+def record_shift_cash_movement(store, amount, tx_type, reason, user=None):
+    """
+    Record a CASH_IN or CASH_OUT ShiftTransaction on the active OPEN POSShift for the store.
+    Prefers the user's own open shift if one exists, otherwise uses the store's latest open shift.
+    """
+    from orders.models import POSShift, ShiftTransaction
+
+    amt = Decimal(str(amount or 0))
+    if not store or amt <= Decimal('0.00') or tx_type not in ('CASH_IN', 'CASH_OUT'):
+        return None
+
+    shift = None
+    if user and getattr(user, 'is_authenticated', False):
+        shift = POSShift.objects.filter(store=store, cashier=user, status='OPEN').order_by('-opening_time').first()
+    if not shift:
+        shift = POSShift.objects.filter(store=store, status='OPEN').order_by('-opening_time').first()
+    if not shift:
+        return None
+
+    return ShiftTransaction.objects.create(
+        shift=shift,
+        transaction_type=tx_type,
+        amount=amt.quantize(Decimal('0.01')),
+        reason=(reason or '')[:254] or ('Cash added to drawer' if tx_type == 'CASH_IN' else 'Cash paid from drawer'),
+    )
+
+
+def sync_store_expense_to_shift(expense, user=None):
+    """
+    Sync or update a PAID cash-drawer/petty-cash StoreExpense for today into the active POS shift.
+    Strictly skips ONLINE-only expenses so Online accounting never leaks into POS cash drawers.
+    Uses [EXP#<id>] tag to update existing entries cleanly without duplicates.
+    """
+    from orders.models import ShiftTransaction
+
+    if not expense or not expense.store_id:
+        return None
+    exp_channel = (getattr(expense, 'channel', 'SHARED') or 'SHARED').upper()
+    if exp_channel == 'ONLINE':
+        remove_expense_shift_tx(expense)
+        return None
+
+    tag = f"[EXP#{expense.id}]"
+    existing_tx = ShiftTransaction.objects.filter(shift__store=expense.store, reason__contains=tag).first()
+
+    if expense.payment_status != 'PAID' or expense.payment_mode not in ('CASH_DRAWER', 'PETTY_CASH'):
+        if existing_tx and existing_tx.shift.status == 'OPEN':
+            existing_tx.delete()
+        return None
+
+    paid_amt = Decimal(str(expense.paid_amount or 0)).quantize(Decimal('0.01'))
+    if paid_amt <= Decimal('0.00'):
+        if existing_tx and existing_tx.shift.status == 'OPEN':
+            existing_tx.delete()
+        return None
+
+    extra = dict(expense.extra_data or {})
+    cat_name = expense.category.name if expense.category_id else 'Expense'
+    reason = f"{tag} [{cat_name}] {expense.title}"[:254]
+
+    if existing_tx:
+        if existing_tx.shift.status == 'OPEN':
+            existing_tx.amount = paid_amt
+            existing_tx.reason = reason
+            existing_tx.save(update_fields=['amount', 'reason'])
+        return existing_tx
+
+    if extra.get('synced_to_shift'):
+        return None
+
+    local_today = timezone.localtime(timezone.now()).date()
+    effective_date = expense.paid_date or expense.expense_date
+    if effective_date != local_today:
+        return None
+
+    tx = record_shift_cash_movement(
+        store=expense.store,
+        amount=paid_amt,
+        tx_type='CASH_OUT',
+        reason=reason,
+        user=user,
+    )
+    if tx:
+        extra['synced_to_shift'] = True
+        expense.extra_data = extra
+        expense.save(update_fields=['extra_data'])
+    return tx
+
+
+def remove_expense_shift_tx(expense):
+    """Remove synced ShiftTransaction from an OPEN shift if a StoreExpense is deleted or switched out of cash."""
+    if not expense or not expense.store_id:
+        return
+    from orders.models import ShiftTransaction
+    tag = f"[EXP#{expense.id}]"
+    ShiftTransaction.objects.filter(
+        shift__store=expense.store,
+        shift__status='OPEN',
+        reason__contains=tag,
+    ).delete()
+
+
+def sync_transfer_to_shift(transfer, user=None):
+    """
+    Sync or update today's CashBankTransfer affecting the POS cash drawer into any open POSShift.
+    Strictly skips ONLINE-only transfers so Online transfers never pollute the POS till drawer.
+    """
+    from orders.models import ShiftTransaction
+
+    if not transfer or not transfer.store_id:
+        return None
+    tr_channel = (getattr(transfer, 'channel', 'SHARED') or 'SHARED').upper()
+    if tr_channel == 'ONLINE':
+        remove_transfer_shift_tx(transfer)
+        return None
+
+    tag = f"[TR#{transfer.id}]"
+    existing_tx = ShiftTransaction.objects.filter(shift__store=transfer.store, reason__contains=tag).first()
+
+    tx_type = None
+    if transfer.transfer_type in ('CASH_TO_BANK', 'SAFE_DROP'):
+        tx_type = 'CASH_OUT'
+    elif transfer.transfer_type == 'BANK_TO_CASH':
+        tx_type = 'CASH_IN'
+    elif transfer.transfer_type == 'OWNER_DRAWING' and transfer.account_mode == 'CASH_DRAWER':
+        tx_type = 'CASH_OUT'
+    elif transfer.transfer_type == 'CAPITAL_ADDED' and transfer.account_mode == 'CASH_DRAWER':
+        tx_type = 'CASH_IN'
+
+    if not tx_type:
+        if existing_tx and existing_tx.shift.status == 'OPEN':
+            existing_tx.delete()
+        return None
+
+    label = transfer.get_transfer_type_display()
+    reason = (f"{tag} {label}" + (f" - {transfer.notes}" if transfer.notes else ''))[:254]
+    amt = Decimal(str(transfer.amount or 0)).quantize(Decimal('0.01'))
+
+    if existing_tx:
+        if existing_tx.shift.status == 'OPEN':
+            existing_tx.transaction_type = tx_type
+            existing_tx.amount = amt
+            existing_tx.reason = reason
+            existing_tx.save(update_fields=['transaction_type', 'amount', 'reason'])
+        return existing_tx
+
+    local_today = timezone.localtime(timezone.now()).date()
+    if transfer.transfer_date != local_today:
+        return None
+
+    return record_shift_cash_movement(
+        store=transfer.store,
+        amount=amt,
+        tx_type=tx_type,
+        reason=reason,
+        user=user,
+    )
+
+
+def remove_transfer_shift_tx(transfer):
+    """Remove synced ShiftTransaction from an OPEN shift when a CashBankTransfer is deleted."""
+    if not transfer or not transfer.store_id:
+        return
+    from orders.models import ShiftTransaction
+    tag = f"[TR#{transfer.id}]"
+    ShiftTransaction.objects.filter(
+        shift__store=transfer.store,
+        shift__status='OPEN',
+        reason__contains=tag,
+    ).delete()

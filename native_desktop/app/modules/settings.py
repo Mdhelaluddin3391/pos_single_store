@@ -1,0 +1,1105 @@
+"""Complete 7-Tab Enterprise Settings & Billing Control Center:
+  1. Hardware & Theme (Counter/Terminal Name, Printers, 58/80mm, Labels, Drawer, Theme Light/Dark, Server, Offline SQLite)
+  2. Store Profile (Name, Short Code, Vertical Preset, Address, GSTIN, UPI, Support Phone/Email/Website, Hours, Bin toggle)
+  3. Bills & Receipts (Invoice Prefix, Visual Template, Field Visibility Toggles, Return Policy, Footer)
+  4. Loyalty & Profit Shield (Enable toggle, Min Gross Margin %, Min Profit Rs, Block on Pay Later due)
+  5. WhatsApp API (Provider, URL, Phone Number ID, Masked Token, Auto Bills, Pay Later Monthly Alert Window, Test Send)
+  6. Account & Security (User summary card, Change Password, Manager Override PIN)
+  7. Plan & Billing (Live subscription KPIs, Razorpay/Stripe checkout, Invoice history)
+"""
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QDesktopServices, QPixmap
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFormLayout,
+    QFrame,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QInputDialog,
+    QLabel,
+    QLineEdit,
+    QPlainTextEdit,
+    QScrollArea,
+    QSpinBox,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..api_client import api
+from ..config import fmt_inr, get_offline_db_path, load_config, save_config
+from ..hardware import get_offline_stats, list_printers, open_cash_drawer, print_test_label, print_test_receipt
+from ..theme import build_qss
+from ..widgets.common import make_btn, make_kpi_card, make_page_header, make_table, set_cell, show_error, show_info
+from ..widgets.receipt_dialog import ThermalReceiptPreview
+from ..workers import run_async
+
+BUSINESS_PROFILES = (
+    ("GENERAL_GROCERY", "Grocery & Convenience"),
+    ("SUPERMARKET", "Supermarket / Hypermarket"),
+    ("CLOTHING_APPAREL", "Clothing & Apparel"),
+    ("PHARMACY", "Pharmacy / Medical Store"),
+    ("ELECTRONICS", "Electronics & General Retail"),
+)
+
+BILL_TEMPLATES = (
+    ("CLASSIC_THERMAL", "Classic Retail (Clean Standard Thermal)"),
+    ("MODERN_CLEAN", "Modern Clean (Bold Black Total Bar)"),
+    ("COMPACT_MINI", "Compact Saver (Low Paper Usage)"),
+)
+
+BILL_CONFIG_FLAGS = (
+    ("show_logo", "Store Logo"),
+    ("show_gstin", "GSTIN && Tax Breakdown"),
+    ("show_cashier", "Cashier Name"),
+    ("show_customer", "Customer Name && Mobile"),
+    ("show_sku", "SKU / Barcode"),
+    ("show_mrp", "MRP Column"),
+    ("show_savings", "Customer Savings Total"),
+    ("show_qr", "Order ID QR Code (Returns)"),
+    ("show_policy", "Return Policy"),
+    ("show_footer", "Footer Message"),
+)
+
+WA_PROVIDERS = (
+    ("META_CLOUD", "Meta WhatsApp Cloud API"),
+    ("INTERAKT", "Interakt WhatsApp API"),
+    ("GENERIC_WEBHOOK", "Custom HTTP Webhook API"),
+)
+
+
+def _scroll_tab() -> tuple[QScrollArea, QVBoxLayout]:
+    sc = QScrollArea()
+    sc.setWidgetResizable(True)
+    sc.setFrameShape(QFrame.Shape.NoFrame)
+    body = QWidget()
+    lay = QVBoxLayout(body)
+    lay.setContentsMargins(16, 16, 16, 18)
+    lay.setSpacing(12)
+    sc.setWidget(body)
+    return sc, lay
+
+
+class SettingsModule(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._sub_data: dict = {}
+        self._bill_checks: dict[str, QCheckBox] = {}
+        self._store_raw: dict = {}
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 14, 20, 14)
+        root.setSpacing(10)
+
+        hdr, actions = make_page_header(
+            "Settings & Billing",
+            "Easy setup for printers, counter pairing, store details, bills, loyalty, WhatsApp, security & plan",
+        )
+        actions.addWidget(make_btn("Save All Local", "PrimaryBtn", self._save_local))
+        actions.addWidget(make_btn("Refresh All", "", self.on_show, icon_name="refresh"))
+        root.addLayout(hdr)
+
+        self.tabs = QTabWidget()
+        root.addWidget(self.tabs, 1)
+
+        # ── Tab 1: Printers & Counter (Plain-English, Non-Technical Setup) ───
+        hw_sc, hw_lay = _scroll_tab()
+
+        # Card 1: Counter Name & Store App Mobile Pairing
+        g_ui = QGroupBox("1. This Counter && Mobile Scanner Pairing")
+        f_ui = QFormLayout(g_ui)
+        f_ui.setSpacing(8)
+        self.terminal_in = QLineEdit()
+        self.terminal_in.setPlaceholderText("Example: Counter 1, Counter 2, Express Till")
+        self.pair_badge = QLabel("Use this exact counter name in ExiDash Store App to pair this phone with this PC.")
+        self.pair_badge.setWordWrap(True)
+        self.pair_badge.setStyleSheet(
+            "background: #0F243D; color: #93C5FD; border: 1px solid #2563EB; "
+            "border-radius: 7px; padding: 6px 10px; font-size: 11.5px; font-weight: 600;"
+        )
+        self.terminal_in.textChanged.connect(lambda _: self._update_pair_badge())
+        f_ui.addRow("Counter Name:", self.terminal_in)
+        f_ui.addRow("Store App Pairing:", self.pair_badge)
+        hw_lay.addWidget(g_ui)
+
+        # Top quick action bar for checking printers
+        pr_bar = QHBoxLayout()
+        self.pr_count_lbl = QLabel("Click Refresh Printers to check connected USB, Office & Network printers.")
+        self.pr_count_lbl.setStyleSheet("font-size: 12px; color: #94A3B8; font-weight: 600;")
+        pr_bar.addWidget(self.pr_count_lbl, 1)
+        pr_bar.addWidget(make_btn("Refresh Connected Printers", "PrimaryBtn", self._load_printers, icon_name="refresh"))
+        hw_lay.addLayout(pr_bar)
+
+        def _status_pill() -> QLabel:
+            lbl = QLabel("Not checked")
+            lbl.setStyleSheet(
+                "background: #17253D; color: #94A3B8; border: 1px solid #2A3F63; "
+                "border-radius: 10px; padding: 2px 10px; font-size: 11px; font-weight: 700;"
+            )
+            return lbl
+
+        # Card 2: Receipt / Bill Printer (58mm / 80mm Thermal)
+        g_rcp = QGroupBox("2. Customer Bill / Receipt Printer (58mm or 80mm Thermal)")
+        f_rcp = QFormLayout(g_rcp)
+        f_rcp.setSpacing(8)
+        rcp_row = QHBoxLayout()
+        self.printer_cb = QComboBox(); self.printer_cb.setEditable(True)
+        self.printer_cb.setPlaceholderText("Select bill printer or type tcp://IP:9100")
+        self.rcp_status_lbl = _status_pill()
+        rcp_row.addWidget(self.printer_cb, 1)
+        rcp_row.addWidget(self.rcp_status_lbl)
+        self.paper_cb = QComboBox(); self.paper_cb.addItems(["58mm", "80mm"])
+        self.auto_print_cb = QCheckBox("Print customer bill automatically after every sale")
+        self.sound_cb = QCheckBox("Play a beep sound when a barcode is scanned")
+        rcp_btns = QHBoxLayout()
+        rcp_btns.addWidget(make_btn("Print Test Bill", "SuccessBtn", self._test_receipt, icon_name="printer"))
+        rcp_btns.addWidget(make_btn("Test Cash Drawer", "", self._test_drawer, icon_name="cash"))
+        rcp_btns.addStretch()
+        f_rcp.addRow("Bill Printer:", rcp_row)
+        f_rcp.addRow("Paper Roll Size:", self.paper_cb)
+        f_rcp.addRow("", self.auto_print_cb)
+        f_rcp.addRow("", self.sound_cb)
+        f_rcp.addRow("Quick Test:", rcp_btns)
+        hw_lay.addWidget(g_rcp)
+
+        # Card 3: Barcode & Weight Sticker Printer
+        g_lbl = QGroupBox("3. Barcode && Weight Sticker Printer (Grocery, Clothing Tags && Bins)")
+        f_lbl = QFormLayout(g_lbl)
+        f_lbl.setSpacing(8)
+        lbl_row = QHBoxLayout()
+        self.label_printer_cb = QComboBox(); self.label_printer_cb.setEditable(True)
+        self.label_printer_cb.setPlaceholderText("Select sticker printer or leave blank to use Bill Printer")
+        self.lbl_status_lbl = _status_pill()
+        lbl_row.addWidget(self.label_printer_cb, 1)
+        lbl_row.addWidget(self.lbl_status_lbl)
+        self.label_proto_cb = QComboBox()
+        self.label_proto_cb.addItem("Auto-detect (Recommended)", "auto")
+        self.label_proto_cb.addItem("TSC / TVS / Xprinter / Godex (TSPL)", "tspl")
+        self.label_proto_cb.addItem("Zebra Label Printer (ZPL)", "zpl")
+        self.label_proto_cb.addItem("Normal Receipt Printer (ESC/POS)", "escpos")
+        lbl_btns = QHBoxLayout()
+        lbl_btns.addWidget(make_btn("Print Test Sticker", "SuccessBtn", self._test_label, icon_name="barcode"))
+        lbl_btns.addStretch()
+        f_lbl.addRow("Sticker Printer:", lbl_row)
+        f_lbl.addRow("Printer Type:", self.label_proto_cb)
+        f_lbl.addRow("Quick Test:", lbl_btns)
+        hw_lay.addWidget(g_lbl)
+
+        # Card 4: A4 / GST Invoice Printer
+        g_a4 = QGroupBox("4. A4 / GST Invoice Printer (Standard Office Printer)")
+        f_a4 = QFormLayout(g_a4)
+        f_a4.setSpacing(8)
+        a4_row = QHBoxLayout()
+        self.a4_printer_cb = QComboBox(); self.a4_printer_cb.setEditable(True)
+        self.a4_printer_cb.setPlaceholderText("Optional — select HP / Canon / Epson office printer for A4 bills")
+        self.a4_status_lbl = _status_pill()
+        a4_row.addWidget(self.a4_printer_cb, 1)
+        a4_row.addWidget(self.a4_status_lbl)
+        f_a4.addRow("A4 Printer:", a4_row)
+        hw_lay.addWidget(g_a4)
+
+        # Card 5: Server & Offline Safety Backup
+        g_srv = QGroupBox("5. Cloud / Local Server && Offline Backup")
+        f_srv = QFormLayout(g_srv)
+        f_srv.setSpacing(8)
+        self.server_in = QLineEdit()
+        self.off_lbl = QLabel(""); self.off_lbl.setObjectName("MutedLabel")
+        self.db_path_lbl = QLabel(str(get_offline_db_path())); self.db_path_lbl.setObjectName("MutedLabel")
+        f_srv.addRow("Server Address:", self.server_in)
+        f_srv.addRow("Offline Queue:", self.off_lbl)
+        f_srv.addRow("Backup File:", self.db_path_lbl)
+        hw_lay.addWidget(g_srv)
+
+        sv_row = QHBoxLayout()
+        sv_row.addStretch()
+        sv_row.addWidget(make_btn("Save Printers & Counter Settings", "PrimaryBtn", self._save_local))
+        hw_lay.addLayout(sv_row)
+        hw_lay.addStretch()
+
+        for cb in (self.printer_cb, self.label_printer_cb, self.a4_printer_cb):
+            cb.currentTextChanged.connect(lambda _: self._update_printer_status_pills())
+
+        self.tabs.addTab(hw_sc, "Printers && Counter")
+
+        # ── Tab 2: Store Profile ─────────────────────────────────────────────
+        st_sc, st_lay = _scroll_tab()
+        g_st = QGroupBox("Store Identity, Contact && Operating Hours (Synced to Server)")
+        f_st = QFormLayout(g_st)
+        f_st.setSpacing(10)
+        self.st_name = QLineEdit()
+        self.st_code = QLineEdit(); self.st_code.setPlaceholderText("e.g. SS01")
+        self.st_brand = QLineEdit()
+        self.st_profile_cb = QComboBox()
+        for code, lbl in BUSINESS_PROFILES:
+            self.st_profile_cb.addItem(lbl, code)
+        self.st_addr = QLineEdit()
+        self.st_gst = QLineEdit()
+        self.st_gst.setPlaceholderText("Leave blank if unregistered (hidden on bills — never prints UNKNOWN)")
+        self.st_upi = QLineEdit()
+        self.st_phone = QLineEdit(); self.st_phone.setPlaceholderText("Support helpline on receipts")
+        self.st_email = QLineEdit(); self.st_email.setPlaceholderText("support@yourstore.com")
+        self.st_web = QLineEdit(); self.st_web.setPlaceholderText("https://yourstore.com")
+        hrs_row = QHBoxLayout()
+        self.st_open = QLineEdit(); self.st_open.setPlaceholderText("09:00")
+        self.st_close = QLineEdit(); self.st_close.setPlaceholderText("22:00")
+        hrs_row.addWidget(self.st_open)
+        hrs_row.addWidget(QLabel("to"))
+        hrs_row.addWidget(self.st_close)
+        hrs_row.addStretch()
+        self.st_bins_cb = QCheckBox("Enable rack / bin location tracking (for large supermarkets && warehouses)")
+        self.st_loose_mode_cb = QComboBox()
+        self.st_loose_mode_cb.addItem("OFF — Packaged items only (Hide Loose tab)", "OFF")
+        self.st_loose_mode_cb.addItem("Counter Weight Popup (10g, 50g, 100g, 250g, 500g, 1kg / pcs)", "COUNTER_WEIGHT")
+        self.st_loose_mode_cb.addItem("D-Mart Pre-Packed Barcode (Prefix 20 EAN-13) + Popup Fallback", "PREPACK_BARCODE")
+        self.st_wt_prefix_in = QLineEdit("20")
+        self.st_wt_prefix_in.setMaxLength(2)
+        self.st_wt_prefix_in.setFixedWidth(72)
+        self.st_wt_prefix_in.setPlaceholderText("20")
+        loose_row = QHBoxLayout()
+        loose_row.addWidget(self.st_loose_mode_cb, 1)
+        loose_row.addWidget(QLabel("Scale Prefix:"))
+        loose_row.addWidget(self.st_wt_prefix_in)
+        self.st_loose_mode_cb.currentIndexChanged.connect(
+            lambda: self.st_wt_prefix_in.setEnabled(self.st_loose_mode_cb.currentData() == "PREPACK_BARCODE")
+        )
+        f_st.addRow("Store Name *:", self.st_name)
+        f_st.addRow("Short Code:", self.st_code)
+        f_st.addRow("Receipt Brand Name:", self.st_brand)
+        f_st.addRow("Business Type:", self.st_profile_cb)
+        f_st.addRow("Address *:", self.st_addr)
+        f_st.addRow("GSTIN:", self.st_gst)
+        f_st.addRow("UPI ID (for POS QR):", self.st_upi)
+        f_st.addRow("Support Phone:", self.st_phone)
+        f_st.addRow("Support Email:", self.st_email)
+        f_st.addRow("Website URL:", self.st_web)
+        f_st.addRow("Operating Hours:", hrs_row)
+        f_st.addRow("", self.st_bins_cb)
+        f_st.addRow("Loose / Bulk Mode:", loose_row)
+        st_btns = QHBoxLayout()
+        st_btns.addStretch()
+        st_btns.addWidget(make_btn("Save Store Profile", "PrimaryBtn", self._save_store))
+        f_st.addRow("", st_btns)
+        st_lay.addWidget(g_st)
+        st_lay.addStretch()
+        self.tabs.addTab(st_sc, "Store Profile")
+
+        # ── Tab 3: Bills & Receipts (Controls + Live Visual Template Preview) ──
+        rc_tab = QWidget()
+        rc_outer = QHBoxLayout(rc_tab)
+        rc_outer.setContentsMargins(8, 8, 8, 8)
+        rc_outer.setSpacing(14)
+
+        rc_sc, rc_lay = _scroll_tab()
+        g_rc = QGroupBox("Invoice Numbering && Receipt Layout")
+        f_rc = QFormLayout(g_rc)
+        f_rc.setSpacing(10)
+        self.st_prefix = QLineEdit(); self.st_prefix.setPlaceholderText("Auto from store name (e.g. RS01, MRS)")
+        self.bill_tpl_cb = QComboBox()
+        for code, lbl in BILL_TEMPLATES:
+            self.bill_tpl_cb.addItem(lbl, code)
+
+        # Optional Top Store Logo Image Picker (monochrome raster printed on thermal bills)
+        logo_row = QHBoxLayout()
+        self.logo_preview = QLabel("No logo")
+        self.logo_preview.setFixedSize(96, 44)
+        self.logo_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.logo_preview.setStyleSheet(
+            "background: #FFFFFF; color: #64748B; border: 1px dashed #64748B; border-radius: 6px; font-size: 10px;"
+        )
+        self.logo_path_lbl = QLabel("No image selected")
+        self.logo_path_lbl.setStyleSheet("font-size: 11px; color: #94A3B8;")
+        logo_row.addWidget(self.logo_preview)
+        logo_row.addWidget(self.logo_path_lbl, 1)
+        logo_row.addWidget(make_btn("Choose Logo…", "", self._pick_logo))
+        logo_row.addWidget(make_btn("Remove", "", self._clear_logo))
+        self._refresh_logo_preview(load_config().get("receipt_logo_path") or "")
+
+        self.round_off_cb = QCheckBox("Enable Bill Round-Off (round paise to whole ₹)")
+        self.round_off_cb.setChecked(True)
+        self.round_mode_cb = QComboBox()
+        self.round_mode_cb.addItem("Nearest ₹1 (₹19.50 → ₹20, ₹19.49 → ₹19)", "NEAREST")
+        self.round_mode_cb.addItem("Always Down / Floor (₹19.85 → ₹19)", "FLOOR")
+        self.round_mode_cb.addItem("Always Up / Ceil (₹19.15 → ₹20)", "CEIL")
+        self.round_off_cb.toggled.connect(lambda on: self.round_mode_cb.setEnabled(on))
+        self.st_footer = QLineEdit()
+        self.st_policy = QPlainTextEdit()
+        self.st_policy.setFixedHeight(68)
+        f_rc.addRow("Invoice Prefix:", self.st_prefix)
+        f_rc.addRow("Bill Template:", self.bill_tpl_cb)
+        f_rc.addRow("Top Store Logo:", logo_row)
+        f_rc.addRow("Paise Round-Off:", self.round_off_cb)
+        f_rc.addRow("Round-Off Rule:", self.round_mode_cb)
+        f_rc.addRow("Receipt Footer:", self.st_footer)
+        f_rc.addRow("Return Policy Text:", self.st_policy)
+        rc_lay.addWidget(g_rc)
+
+        g_vis = QGroupBox("Receipt Field Visibility")
+        vg = QGridLayout(g_vis)
+        vg.setHorizontalSpacing(24)
+        vg.setVerticalSpacing(8)
+        for idx, (key, lbl) in enumerate(BILL_CONFIG_FLAGS):
+            cb = QCheckBox(lbl)
+            cb.setChecked(True)
+            self._bill_checks[key] = cb
+            vg.addWidget(cb, idx // 2, idx % 2)
+        rc_lay.addWidget(g_vis)
+
+        rc_btns = QHBoxLayout()
+        rc_btns.addStretch()
+        rc_btns.addWidget(make_btn("Save Receipt Settings", "PrimaryBtn", self._save_receipt_settings))
+        rc_lay.addLayout(rc_btns)
+        rc_lay.addStretch()
+        rc_outer.addWidget(rc_sc, 1)
+
+        # Right Column: Live Thermal Receipt Template Preview
+        pv_scroll = QScrollArea()
+        pv_scroll.setWidgetResizable(True)
+        pv_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        pv_scroll.setFixedWidth(346)
+        pv_host = QWidget()
+        pv_lay = QVBoxLayout(pv_host)
+        pv_lay.setContentsMargins(10, 8, 10, 12)
+        pv_lay.setSpacing(10)
+        pv_hdr = QLabel("Live Thermal Bill Preview")
+        pv_hdr.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        pv_hdr.setStyleSheet("font-size: 13px; font-weight: 700; color: #F1F5F9;")
+        pv_sub = QLabel("Updates instantly as you change template, logo or toggles")
+        pv_sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        pv_sub.setWordWrap(True)
+        pv_sub.setStyleSheet("font-size: 10.5px; color: #94A3B8;")
+        pv_lay.addWidget(pv_hdr)
+        pv_lay.addWidget(pv_sub)
+        self.rc_preview = ThermalReceiptPreview()
+        pv_lay.addWidget(self.rc_preview, 0, Qt.AlignmentFlag.AlignHCenter)
+        pv_lay.addWidget(make_btn("Test Print This Template", "SuccessBtn", self._test_receipt_template, icon_name="printer"))
+        pv_lay.addStretch()
+        pv_scroll.setWidget(pv_host)
+        rc_outer.addWidget(pv_scroll)
+
+        # Hook live preview signals
+        self.bill_tpl_cb.currentIndexChanged.connect(lambda _: self._update_receipt_preview())
+        self.round_off_cb.toggled.connect(lambda _: self._update_receipt_preview())
+        for inp in (self.st_name, self.st_brand, self.st_addr, self.st_phone, self.st_gst, self.st_code, self.st_prefix, self.st_footer):
+            inp.textChanged.connect(self._update_receipt_preview)
+        self.st_policy.textChanged.connect(self._update_receipt_preview)
+        for cb in self._bill_checks.values():
+            cb.toggled.connect(lambda _: self._update_receipt_preview())
+        self._update_receipt_preview()
+
+        self.tabs.addTab(rc_tab, "Bills && Receipts")
+
+        # ── Tab 4: Loyalty & Profit Shield ───────────────────────────────────
+        lo_sc, lo_lay = _scroll_tab()
+        g_lo = QGroupBox("POS Loyalty && Profit Protection Rules")
+        f_lo = QFormLayout(g_lo)
+        f_lo.setSpacing(10)
+        self.loy_enabled_cb = QCheckBox("Enable cumulative loyalty milestone discounts at POS checkout")
+        self.loy_floor_pct = QDoubleSpinBox()
+        self.loy_floor_pct.setRange(0, 80)
+        self.loy_floor_pct.setDecimals(2)
+        self.loy_floor_pct.setSuffix(" %")
+        self.loy_floor_amt = QDoubleSpinBox()
+        self.loy_floor_amt.setRange(0, 100000)
+        self.loy_floor_amt.setDecimals(2)
+        self.loy_floor_amt.setPrefix("₹")
+        self.loy_zero_due_cb = QCheckBox("Block loyalty redemption if customer has unpaid Pay Later dues")
+        note = QLabel(
+            "These profit shield limits guarantee discounts never eat into your minimum profit margin. "
+            "Configure individual milestones, discount tiers & gifts inside the 'Offers & Loyalty' app."
+        )
+        note.setWordWrap(True)
+        note.setObjectName("MutedLabel")
+        f_lo.addRow("", self.loy_enabled_cb)
+        f_lo.addRow("Minimum Gross Profit %:", self.loy_floor_pct)
+        f_lo.addRow("Minimum Net Profit ₹:", self.loy_floor_amt)
+        f_lo.addRow("", self.loy_zero_due_cb)
+        f_lo.addRow("", note)
+        lo_btns = QHBoxLayout()
+        lo_btns.addStretch()
+        lo_btns.addWidget(make_btn("Save Loyalty Rules", "PrimaryBtn", self._save_loyalty_settings))
+        f_lo.addRow("", lo_btns)
+        lo_lay.addWidget(g_lo)
+        lo_lay.addStretch()
+        self.tabs.addTab(lo_sc, "Loyalty && Shield")
+
+        # ── Tab 5: WhatsApp Business API ─────────────────────────────────────
+        wa_sc, wa_lay = _scroll_tab()
+        g_wa = QGroupBox("Server-Side WhatsApp Business API (Zero Manual Forwarding)")
+        f_wa = QFormLayout(g_wa)
+        f_wa.setSpacing(10)
+        self.wa_enabled_cb = QCheckBox("Enable WhatsApp Business API integration")
+        self.wa_provider_cb = QComboBox()
+        for code, lbl in WA_PROVIDERS:
+            self.wa_provider_cb.addItem(lbl, code)
+        self.wa_url_in = QLineEdit()
+        self.wa_url_in.setPlaceholderText("https://graph.facebook.com/v20.0")
+        self.wa_phone_id_in = QLineEdit()
+        self.wa_phone_id_in.setPlaceholderText("Meta Phone Number ID")
+        self.wa_tok_in = QLineEdit()
+        self.wa_tok_in.setEchoMode(QLineEdit.EchoMode.Password)
+        self.wa_tok_in.setPlaceholderText("Paste new API token (leave blank to keep existing)")
+        self.wa_tok_status = QLabel("Token: Not configured")
+        self.wa_tok_status.setObjectName("MutedLabel")
+        self.wa_bill_cb = QCheckBox("Auto-send digital bill link on POS checkout")
+        self.wa_bill_tpl = QLineEdit(); self.wa_bill_tpl.setPlaceholderText("Approved bill template name (optional)")
+        f_wa.addRow("", self.wa_enabled_cb)
+        f_wa.addRow("Provider:", self.wa_provider_cb)
+        f_wa.addRow("API Base URL:", self.wa_url_in)
+        f_wa.addRow("Phone Number ID:", self.wa_phone_id_in)
+        f_wa.addRow("API Access Token:", self.wa_tok_in)
+        f_wa.addRow("", self.wa_tok_status)
+        f_wa.addRow("", self.wa_bill_cb)
+        f_wa.addRow("Bill Template Name:", self.wa_bill_tpl)
+        wa_lay.addWidget(g_wa)
+
+        g_pl = QGroupBox("Monthly Pay Later Due Reminder Schedule")
+        f_pl = QFormLayout(g_pl)
+        f_pl.setSpacing(10)
+        self.pl_alert_cb = QCheckBox("Auto-send monthly Pay Later due reminders via WhatsApp API")
+        day_row = QHBoxLayout()
+        self.pl_day_start = QSpinBox(); self.pl_day_start.setRange(1, 31); self.pl_day_start.setValue(25)
+        self.pl_day_end = QSpinBox(); self.pl_day_end.setRange(1, 31); self.pl_day_end.setValue(30)
+        day_row.addWidget(QLabel("Day"))
+        day_row.addWidget(self.pl_day_start)
+        day_row.addWidget(QLabel("to"))
+        day_row.addWidget(self.pl_day_end)
+        day_row.addStretch()
+        time_row = QHBoxLayout()
+        self.pl_time_start = QLineEdit("09:00"); self.pl_time_start.setFixedWidth(90)
+        self.pl_time_end = QLineEdit("20:00"); self.pl_time_end.setFixedWidth(90)
+        time_row.addWidget(self.pl_time_start)
+        time_row.addWidget(QLabel("to"))
+        time_row.addWidget(self.pl_time_end)
+        time_row.addStretch()
+        self.pl_tpl = QLineEdit(); self.pl_tpl.setPlaceholderText("Approved reminder template name (optional)")
+        f_pl.addRow("", self.pl_alert_cb)
+        f_pl.addRow("Alert Days of Month:", day_row)
+        f_pl.addRow("Daily Time Window (IST):", time_row)
+        f_pl.addRow("Reminder Template:", self.pl_tpl)
+        wa_lay.addWidget(g_pl)
+
+        wa_btns = QHBoxLayout()
+        wa_btns.addWidget(make_btn("Send Test Message", "", self._test_whatsapp))
+        wa_btns.addStretch()
+        wa_btns.addWidget(make_btn("Save WhatsApp Settings", "PrimaryBtn", self._save_whatsapp))
+        wa_lay.addLayout(wa_btns)
+        wa_lay.addStretch()
+        self.tabs.addTab(wa_sc, "WhatsApp API")
+
+        # ── Tab 6: Account & Security ────────────────────────────────────────
+        ac_sc, ac_lay = _scroll_tab()
+        self.acct_card = QFrame()
+        self.acct_card.setObjectName("SurfaceCard")
+        al = QVBoxLayout(self.acct_card)
+        al.setContentsMargins(16, 14, 16, 14)
+        al.setSpacing(4)
+        self.acct_title = QLabel("Logged-in Account")
+        self.acct_title.setStyleSheet("font-size: 14px; font-weight: 700;")
+        self.acct_meta = QLabel("")
+        self.acct_meta.setObjectName("MutedLabel")
+        al.addWidget(self.acct_title)
+        al.addWidget(self.acct_meta)
+        ac_lay.addWidget(self.acct_card)
+
+        g_pw = QGroupBox("Change Account Password")
+        f_pw = QFormLayout(g_pw); f_pw.setSpacing(10)
+        self.pw_old = QLineEdit(); self.pw_old.setEchoMode(QLineEdit.EchoMode.Password)
+        self.pw_new = QLineEdit(); self.pw_new.setEchoMode(QLineEdit.EchoMode.Password)
+        self.pw_new2 = QLineEdit(); self.pw_new2.setEchoMode(QLineEdit.EchoMode.Password)
+        f_pw.addRow("Current Password:", self.pw_old)
+        f_pw.addRow("New Password (min 8 chars):", self.pw_new)
+        f_pw.addRow("Confirm New Password:", self.pw_new2)
+        pw_row = QHBoxLayout()
+        pw_row.addStretch()
+        pw_row.addWidget(make_btn("Update Password", "PrimaryBtn", self._change_password))
+        f_pw.addRow("", pw_row)
+        ac_lay.addWidget(g_pw)
+
+        g_pin = QGroupBox("Manager Override PIN (For POS Refunds, Price && Discount Overrides)")
+        f_pin = QFormLayout(g_pin); f_pin.setSpacing(10)
+        self.pin_in = QLineEdit(); self.pin_in.setEchoMode(QLineEdit.EchoMode.Password)
+        self.pin_in.setPlaceholderText("4 to 6 numeric digits")
+        f_pin.addRow("New Override PIN:", self.pin_in)
+        pin_row = QHBoxLayout()
+        pin_row.addStretch()
+        pin_row.addWidget(make_btn("Save Override PIN", "PrimaryBtn", self._save_pin, icon_name="shield"))
+        f_pin.addRow("", pin_row)
+        ac_lay.addWidget(g_pin)
+        ac_lay.addStretch()
+        self.tabs.addTab(ac_sc, "Account && Security")
+
+        # ── Tab 7: Plan & Monthly Billing ────────────────────────────────────
+        bill_tab = QWidget()
+        b_lay = QVBoxLayout(bill_tab); b_lay.setContentsMargins(16, 16, 16, 16); b_lay.setSpacing(12)
+        kr = QHBoxLayout(); kr.setSpacing(12)
+        c1, self.k_plan, self.k_plan_sub = make_kpi_card("Current Plan", "—", icon_name="shield", icon_bg="#EFF6FF", icon_fg="#2563EB")
+        c2, self.k_status, self.k_status_sub = make_kpi_card("Status", "—", icon_name="check", icon_bg="#ECFDF5", icon_fg="#059669")
+        c3, self.k_days, self.k_days_sub = make_kpi_card("Days Left", "—", icon_name="card", icon_bg="#FFFBEB", icon_fg="#D97706")
+        for c in (c1, c2, c3):
+            kr.addWidget(c, 1)
+        b_lay.addLayout(kr)
+
+        pay_card = QFrame(); pay_card.setObjectName("SurfaceCard")
+        pl = QVBoxLayout(pay_card); pl.setContentsMargins(16, 14, 16, 14); pl.setSpacing(10)
+        pt = QLabel("Renew or Upgrade Subscription"); pt.setStyleSheet("font-size: 14px; font-weight: 700;")
+        pl.addWidget(pt)
+        pd = QLabel("Payments open securely in your browser (Razorpay UPI/Cards/Netbanking or Stripe International). Workspaces unlock automatically after payment.")
+        pd.setWordWrap(True); pd.setObjectName("MutedLabel"); pl.addWidget(pd)
+
+        opt = QHBoxLayout(); opt.setSpacing(10)
+        opt.addWidget(QLabel("Cycle:"))
+        self.cycle_cb = QComboBox(); self.cycle_cb.addItems(["MONTHLY", "YEARLY"]); opt.addWidget(self.cycle_cb)
+        opt.addWidget(QLabel("Currency:"))
+        self.curr_cb = QComboBox(); self.curr_cb.addItems(["INR", "USD"]); opt.addWidget(self.curr_cb)
+        opt.addStretch(); pl.addLayout(opt)
+
+        br = QHBoxLayout(); br.setSpacing(8)
+        br.addWidget(make_btn("Pay via UPI && Cards", "PrimaryBtn", self._open_billing_portal, icon_name="card"))
+        self.stripe_btn = make_btn("Pay via Stripe", "DarkBtn", self._pay_stripe)
+        br.addWidget(self.stripe_btn)
+        br.addWidget(make_btn("Refresh Status", "", self._load_subscription, icon_name="refresh"))
+        br.addStretch(); pl.addLayout(br)
+        self.sub_msg = QLabel(""); self.sub_msg.setWordWrap(True); self.sub_msg.setObjectName("MutedLabel")
+        pl.addWidget(self.sub_msg)
+        b_lay.addWidget(pay_card)
+
+        self.inv_tbl = make_table(["Invoice No.", "Date", "Cycle", "Gateway", "Period End", "Amount", "Status"], stretch_cols=[0])
+        b_lay.addWidget(self.inv_tbl, 1)
+        self.tabs.addTab(bill_tab, "Plan && Billing")
+
+    def open_billing_tab(self):
+        self.tabs.setCurrentIndex(6)
+        self._load_subscription()
+
+    def _apply_theme_preview(self, theme_name: str):
+        app = QApplication.instance()
+        if app:
+            app.setStyleSheet(build_qss(theme_name))
+        save_config({"theme": theme_name})
+
+    def on_show(self):
+        cfg = load_config()
+        self.terminal_in.setText(str(cfg.get("terminal_name") or "Counter 1"))
+        self._update_pair_badge()
+        self._load_printers()
+        self.paper_cb.setCurrentText(cfg.get("paper_width") or "80mm")
+        lp_idx = self.label_proto_cb.findData(cfg.get("label_protocol") or "auto")
+        if lp_idx >= 0:
+            self.label_proto_cb.setCurrentIndex(lp_idx)
+        self.auto_print_cb.setChecked(bool(cfg.get("auto_print", True)))
+        self.sound_cb.setChecked(bool(cfg.get("sound_enabled", True)))
+        self.server_in.setText(cfg.get("server_url") or "")
+        st = get_offline_stats()
+        self.off_lbl.setText(
+            f"Cached items: {int(st.get('cached_items') or 0)}  ·  "
+            f"Pending bills: {int(st.get('pending_bills') or 0)}  ·  "
+            f"Synced: {int(st.get('synced_bills') or 0)}"
+        )
+        u = cfg.get("user") or {}
+        self.acct_title.setText(f"{u.get('name') or 'User'} ({u.get('role') or 'ADMIN'})")
+        self.acct_meta.setText(
+            f"Email: {u.get('email') or '—'}  ·  Mobile: {u.get('phone') or '—'}  ·  "
+            f"Code: {u.get('user_code') or '—'}  ·  Counter: {cfg.get('terminal_name') or 'Counter 1'}"
+        )
+        self._load_store()
+        self._load_subscription()
+
+    def _load_store(self):
+        sid = load_config().get("active_store_id")
+        if not sid:
+            return
+        run_async(api.get, on_success=self._on_store_loaded, on_error=lambda _: None, path=f"/admin/stores/{sid}/")
+
+    def _on_store_loaded(self, d):
+        if not isinstance(d, dict):
+            return
+        self._store_raw = d
+        self.st_name.setText(str(d.get("name") or ""))
+        self.st_code.setText(str(d.get("short_code") or ""))
+        self.st_brand.setText(str(d.get("pos_display_name") or d.get("name") or ""))
+        pidx = self.st_profile_cb.findData(d.get("business_profile") or "GENERAL_GROCERY")
+        if pidx >= 0:
+            self.st_profile_cb.setCurrentIndex(pidx)
+        self.st_addr.setText(str(d.get("address") or ""))
+        self.st_gst.setText(str(d.get("gstin") or ""))
+        self.st_upi.setText(str(d.get("upi_id") or ""))
+        self.st_phone.setText(str(d.get("support_phone") or ""))
+        self.st_email.setText(str(d.get("support_email") or ""))
+        self.st_web.setText(str(d.get("website_url") or ""))
+        self.st_open.setText(str(d.get("opening_time") or "09:00")[:5])
+        self.st_close.setText(str(d.get("closing_time") or "22:00")[:5])
+        self.st_bins_cb.setChecked(bool(d.get("bin_tracking_enabled")))
+
+        self.st_prefix.setText(str(d.get("invoice_prefix") or ""))
+        tidx = self.bill_tpl_cb.findData(d.get("bill_template") or "CLASSIC_THERMAL")
+        if tidx >= 0:
+            self.bill_tpl_cb.setCurrentIndex(tidx)
+        self.st_footer.setText(str(load_config().get("receipt_footer") or "Thank you for shopping with us!"))
+        self.st_policy.setPlainText(str(d.get("return_policy_text") or ""))
+        bcfg = d.get("bill_config") or {}
+        for k, cb in self._bill_checks.items():
+            cb.setChecked(bool(bcfg.get(k, True)))
+
+        tcfg = d.get("terminal_config") or {}
+        loose_en = bool(tcfg.get("loose_items_enabled", False))
+        loose_mode = str(tcfg.get("loose_billing_mode") or ("COUNTER_WEIGHT" if loose_en else "OFF")).upper()
+        if loose_mode not in ("OFF", "COUNTER_WEIGHT", "PREPACK_BARCODE"):
+            loose_mode = "COUNTER_WEIGHT" if loose_en else "OFF"
+        wt_pref = "".join(ch for ch in str(tcfg.get("weight_barcode_prefix") or "20") if ch.isdigit())[:2] or "20"
+        lidx = self.st_loose_mode_cb.findData(loose_mode)
+        if lidx >= 0:
+            self.st_loose_mode_cb.setCurrentIndex(lidx)
+        self.st_wt_prefix_in.setText(wt_pref)
+        self.st_wt_prefix_in.setEnabled(loose_mode == "PREPACK_BARCODE")
+        ro_en = bool(tcfg.get("round_off_enabled", load_config().get("round_off_enabled", True)))
+        ro_mode = str(tcfg.get("round_off_mode") or load_config().get("round_off_mode") or "NEAREST").upper()
+        self.round_off_cb.setChecked(ro_en)
+        self.round_mode_cb.setEnabled(ro_en)
+        rm_idx = self.round_mode_cb.findData(ro_mode)
+        if rm_idx >= 0:
+            self.round_mode_cb.setCurrentIndex(rm_idx)
+        save_config({
+            "round_off_enabled": ro_en,
+            "round_off_mode": ro_mode,
+            "loose_items_enabled": loose_mode != "OFF",
+            "loose_billing_mode": loose_mode,
+            "weight_barcode_prefix": wt_pref,
+        })
+
+        self.loy_enabled_cb.setChecked(bool(d.get("pos_loyalty_enabled", True)))
+        self.loy_floor_pct.setValue(float(d.get("min_profit_floor_pct") or 8.0))
+        self.loy_floor_amt.setValue(float(d.get("min_profit_floor_amount") or 0.0))
+        self.loy_zero_due_cb.setChecked(bool(d.get("loyalty_require_zero_due", False)))
+
+        self.wa_enabled_cb.setChecked(bool(d.get("whatsapp_api_enabled", False)))
+        widx = self.wa_provider_cb.findData(d.get("whatsapp_provider") or "META_CLOUD")
+        if widx >= 0:
+            self.wa_provider_cb.setCurrentIndex(widx)
+        self.wa_url_in.setText(str(d.get("whatsapp_api_url") or "https://graph.facebook.com/v20.0"))
+        self.wa_phone_id_in.setText(str(d.get("whatsapp_phone_number_id") or ""))
+        tok_cfg = bool(d.get("whatsapp_api_token_configured"))
+        self.wa_tok_status.setText(
+            f"Token: Configured ({d.get('whatsapp_api_token_masked') or '••••'})" if tok_cfg else "Token: Not configured"
+        )
+        self.wa_bill_cb.setChecked(bool(d.get("whatsapp_bill_enabled", False)))
+        self.wa_bill_tpl.setText(str(d.get("whatsapp_bill_template") or ""))
+        self.pl_alert_cb.setChecked(bool(d.get("paylater_alert_enabled", False)))
+        self.pl_day_start.setValue(int(d.get("paylater_alert_start_day") or 25))
+        self.pl_day_end.setValue(int(d.get("paylater_alert_end_day") or 30))
+        self.pl_time_start.setText(str(d.get("paylater_alert_start_time") or "09:00")[:5])
+        self.pl_time_end.setText(str(d.get("paylater_alert_end_time") or "20:00")[:5])
+        self.pl_tpl.setText(str(d.get("paylater_alert_template") or ""))
+
+    def _patch_store(self, payload: dict, ok_msg: str):
+        sid = load_config().get("active_store_id")
+        if not sid:
+            show_error(self, "No Store", "No active store selected.")
+            return
+        run_async(
+            api.patch,
+            on_success=lambda r: (self._on_store_loaded(r) if isinstance(r, dict) else None, show_info(self, "Saved", ok_msg)),
+            on_error=lambda m: show_error(self, "Save Failed", m),
+            path=f"/admin/stores/{sid}/",
+            json_body=payload,
+        )
+
+    def _save_store(self):
+        loose_mode = str(self.st_loose_mode_cb.currentData() or "OFF").upper()
+        loose_en = loose_mode != "OFF"
+        wt_pref = "".join(ch for ch in self.st_wt_prefix_in.text().strip() if ch.isdigit())[:2].zfill(2)
+        if wt_pref == "00":
+            wt_pref = "20"
+        tcfg = dict((self._store_raw or {}).get("terminal_config") or {})
+        tcfg["loose_items_enabled"] = loose_en
+        tcfg["loose_billing_mode"] = loose_mode
+        tcfg["weight_barcode_prefix"] = wt_pref
+        payload = {
+            "name": self.st_name.text().strip(),
+            "short_code": self.st_code.text().strip().upper() or None,
+            "pos_display_name": self.st_brand.text().strip(),
+            "business_profile": self.st_profile_cb.currentData(),
+            "address": self.st_addr.text().strip(),
+            "gstin": self.st_gst.text().strip().upper(),
+            "upi_id": self.st_upi.text().strip(),
+            "support_phone": self.st_phone.text().strip(),
+            "support_email": self.st_email.text().strip() or None,
+            "website_url": self.st_web.text().strip() or None,
+            "opening_time": self.st_open.text().strip() or "09:00",
+            "closing_time": self.st_close.text().strip() or "22:00",
+            "bin_tracking_enabled": self.st_bins_cb.isChecked(),
+            "terminal_config": tcfg,
+        }
+        save_config({
+            "receipt_header": payload["pos_display_name"] or payload["name"],
+            "upi_id": payload["upi_id"],
+            "loose_items_enabled": loose_en,
+            "loose_billing_mode": loose_mode,
+            "weight_barcode_prefix": wt_pref,
+        })
+        self._patch_store(payload, "Store profile synced to server.")
+
+    def _pick_logo(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select Store Logo Image",
+            "",
+            "Images (*.png *.jpg *.jpeg *.webp *.bmp)",
+        )
+        if not path:
+            return
+        save_config({"receipt_logo_path": path})
+        self._refresh_logo_preview(path)
+        self._update_receipt_preview()
+        show_info(self, "Logo Updated", "Logo saved locally and will print centered at the top of thermal bills.")
+
+    def _clear_logo(self):
+        save_config({"receipt_logo_path": ""})
+        self._refresh_logo_preview("")
+        self._update_receipt_preview()
+
+    def _update_receipt_preview(self):
+        if not hasattr(self, "rc_preview"):
+            return
+        flags = {k: cb.isChecked() for k, cb in self._bill_checks.items()}
+        self.rc_preview.render_preview(
+            template=str(self.bill_tpl_cb.currentData() or "CLASSIC_THERMAL"),
+            store_name=self.st_brand.text().strip() or self.st_name.text().strip() or "My Retail Store",
+            address=self.st_addr.text().strip(),
+            phone=self.st_phone.text().strip(),
+            gstin=self.st_gst.text().strip(),
+            short_code=self.st_code.text().strip(),
+            invoice_prefix=self.st_prefix.text().strip(),
+            logo_path=load_config().get("receipt_logo_path") or "",
+            footer=self.st_footer.text().strip() or "Thank you for shopping with us!",
+            policy=self.st_policy.toPlainText().strip() or "7-day exchange on sealed goods with bill.",
+            round_off_on=self.round_off_cb.isChecked(),
+            flags=flags,
+        )
+
+    def _test_receipt_template(self):
+        from ..hardware import print_receipt_direct
+        store_name = self.st_brand.text().strip() or self.st_name.text().strip() or "My Retail Store"
+        words = ["".join(c for c in w if c.isalnum()) for w in store_name.upper().split() if w]
+        pref = (self.st_prefix.text().strip().upper() or self.st_code.text().strip().upper()
+                or ("".join(w[0] for w in words[:4])[:6] if len(words) >= 2 else (words[0][:4] if words else "STR")))
+        order = {
+            "invoice_number": f"{pref}-POS-TEST01",
+            "created_at": "2026-12-30T15:25:00+05:30",
+            "payment_method": "CASH",
+            "total_amount": 155.00 if self.round_off_cb.isChecked() else 154.50,
+            "subtotal": 154.50,
+            "items": [
+                {"name": "Tata Salt 1 kg", "sku": "8904043901015", "quantity": 2, "mrp": 30.0, "price": 28.0, "line_total": 56.0, "is_exchangeable": True},
+                {"name": "Fresh Milk 1L", "sku": "8901262150112", "quantity": 1, "mrp": 62.0, "price": 62.0, "line_total": 62.0, "is_exchangeable": False},
+                {"name": "Biscuit Pack", "sku": "8901719110023", "quantity": 1, "mrp": 40.5, "price": 36.5, "line_total": 36.5, "is_exchangeable": True},
+            ],
+        }
+        store = {
+            "name": store_name,
+            "address": self.st_addr.text().strip(),
+            "support_phone": self.st_phone.text().strip(),
+            "gstin": self.st_gst.text().strip(),
+            "short_code": self.st_code.text().strip(),
+            "invoice_prefix": self.st_prefix.text().strip(),
+            "logo": load_config().get("receipt_logo_path") or "",
+            "bill_template": str(self.bill_tpl_cb.currentData() or "CLASSIC_THERMAL"),
+            "bill_config": {k: cb.isChecked() for k, cb in self._bill_checks.items()},
+            "receipt_footer": self.st_footer.text().strip() or "Thank you for shopping with us!",
+            "return_policy_text": self.st_policy.toPlainText().strip(),
+        }
+        run_async(
+            lambda: print_receipt_direct(order, store=store),
+            on_success=lambda r: show_info(self, "Test Print", r[1]) if r[0] else show_error(self, "Print Failed", r[1]),
+            on_error=lambda m: show_error(self, "Print Error", m),
+        )
+
+    def _refresh_logo_preview(self, path: str):
+        import os
+        if path and os.path.isfile(path):
+            pm = QPixmap(path)
+            if not pm.isNull():
+                self.logo_preview.setPixmap(
+                    pm.scaled(90, 38, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                )
+                self.logo_path_lbl.setText(os.path.basename(path))
+                return
+        self.logo_preview.clear()
+        self.logo_preview.setText("No logo")
+        self.logo_path_lbl.setText("Optional PNG / JPG (auto B&W on thermal)")
+
+    def _save_receipt_settings(self):
+        bcfg = {k: cb.isChecked() for k, cb in self._bill_checks.items()}
+        footer = self.st_footer.text().strip()
+        ro_en = self.round_off_cb.isChecked()
+        ro_mode = str(self.round_mode_cb.currentData() or "NEAREST")
+        tcfg = dict((self._store_raw or {}).get("terminal_config") or {})
+        tcfg["round_off_enabled"] = ro_en
+        tcfg["round_off_mode"] = ro_mode
+        save_config({"receipt_footer": footer, "round_off_enabled": ro_en, "round_off_mode": ro_mode})
+        self._patch_store(
+            {
+                "invoice_prefix": self.st_prefix.text().strip().upper() or "",
+                "bill_template": self.bill_tpl_cb.currentData(),
+                "return_policy_text": self.st_policy.toPlainText().strip(),
+                "bill_config": bcfg,
+                "terminal_config": tcfg,
+            },
+            "Receipt template, round-off rules & field visibility saved.",
+        )
+
+    def _save_loyalty_settings(self):
+        self._patch_store(
+            {
+                "pos_loyalty_enabled": self.loy_enabled_cb.isChecked(),
+                "min_profit_floor_pct": float(self.loy_floor_pct.value()),
+                "min_profit_floor_amount": float(self.loy_floor_amt.value()),
+                "loyalty_require_zero_due": self.loy_zero_due_cb.isChecked(),
+            },
+            "Loyalty & Profit Shield settings saved.",
+        )
+
+    def _save_whatsapp(self):
+        payload = {
+            "whatsapp_api_enabled": self.wa_enabled_cb.isChecked(),
+            "whatsapp_provider": self.wa_provider_cb.currentData(),
+            "whatsapp_api_url": self.wa_url_in.text().strip(),
+            "whatsapp_phone_number_id": self.wa_phone_id_in.text().strip(),
+            "whatsapp_bill_enabled": self.wa_bill_cb.isChecked(),
+            "whatsapp_bill_template": self.wa_bill_tpl.text().strip(),
+            "paylater_alert_enabled": self.pl_alert_cb.isChecked(),
+            "paylater_alert_start_day": int(self.pl_day_start.value()),
+            "paylater_alert_end_day": int(self.pl_day_end.value()),
+            "paylater_alert_start_time": self.pl_time_start.text().strip() or "09:00",
+            "paylater_alert_end_time": self.pl_time_end.text().strip() or "20:00",
+            "paylater_alert_template": self.pl_tpl.text().strip(),
+        }
+        tok = self.wa_tok_in.text().strip()
+        if tok:
+            payload["whatsapp_api_token"] = tok
+            self.wa_tok_in.clear()
+        self._patch_store(payload, "WhatsApp Business API settings saved.")
+
+    def _test_whatsapp(self):
+        sid = load_config().get("active_store_id")
+        if not sid:
+            return
+        phone, ok = QInputDialog.getText(self, "Send Test WhatsApp", "Enter 10-digit mobile number (with or without +91):")
+        if not ok or not phone.strip():
+            return
+        run_async(
+            api.post,
+            on_success=lambda r: show_info(self, "WhatsApp Test", (r or {}).get("message") or "Test message sent!"),
+            on_error=lambda m: show_error(self, "WhatsApp Test Failed", m),
+            path=f"/admin/stores/{sid}/test-whatsapp/",
+            json_body={"phone": phone.strip()},
+        )
+
+    def _change_password(self):
+        old, p1, p2 = self.pw_old.text(), self.pw_new.text(), self.pw_new2.text()
+        if not old or len(p1) < 8 or p1 != p2:
+            show_error(self, "Validation", "Enter current password and matching new passwords (min 8 chars).")
+            return
+        run_async(
+            api.post,
+            on_success=lambda _: (show_info(self, "Password Updated", "Your password has been changed."), self.pw_old.clear(), self.pw_new.clear(), self.pw_new2.clear()),
+            on_error=lambda m: show_error(self, "Update Failed", m),
+            path="/auth/change-password/",
+            json_body={"old_password": old, "current_password": old, "new_password": p1, "confirm_password": p2},
+        )
+
+    def _save_pin(self):
+        pin = self.pin_in.text().strip()
+        if not pin.isdigit() or not (4 <= len(pin) <= 6):
+            show_error(self, "Validation", "PIN must be 4 to 6 numeric digits.")
+            return
+        run_async(
+            api.post,
+            on_success=lambda _: (self.pin_in.clear(), show_info(self, "PIN Saved", "Manager Override PIN saved securely.")),
+            on_error=lambda m: show_error(self, "PIN Error", m),
+            path="/accounting/security/set-pin/",
+            json_body={"pin": pin},
+        )
+
+    def _load_subscription(self):
+        run_async(api.get, on_success=self._on_sub_loaded, on_error=lambda m: self.sub_msg.setText(f"Could not load subscription: {m}"), path="/saas/my-subscription/")
+
+    def _on_sub_loaded(self, data):
+        if not isinstance(data, dict):
+            return
+        self._sub_data = data
+        sub = data.get("subscription") or {}
+        plan = sub.get("plan") or {}
+        st_str = str(sub.get("status") or "UNKNOWN").upper()
+        days = sub.get("days_left")
+        locked = bool(sub.get("is_locked"))
+        pend = str(sub.get("current_period_end") or sub.get("trial_ends_at") or "")[:10]
+
+        self.k_plan.setText(plan.get("name") or plan.get("code") or "Retail POS")
+        mo = float(plan.get("price_monthly") or 0)
+        yr = float(plan.get("price_yearly") or 0)
+        self.k_plan_sub.setText(f"{fmt_inr(mo, 0)}/mo · {fmt_inr(yr, 0)}/yr" if mo else "")
+        col = "#DC2626" if locked else ("#D97706" if st_str == "TRIAL" else "#059669")
+        self.k_status.setText(st_str)
+        self.k_status.setStyleSheet(f"color: {col}; font-size: 20px; font-weight: 700;")
+        self.k_status_sub.setText("Paused — renew to continue" if locked else "Full access active")
+        self.k_days.setText("—" if days is None else str(max(0, int(days))))
+        self.k_days_sub.setText(f"Until {pend}" if pend else "")
+        gw = data.get("payment_gateways") or {}
+        self.stripe_btn.setEnabled(bool((gw.get("stripe") or {}).get("enabled")))
+        self.sub_msg.setText(
+            f"Razorpay: {'Ready' if (gw.get('razorpay') or {}).get('enabled') else 'Not configured'}  ·  "
+            f"Stripe: {'Ready' if (gw.get('stripe') or {}).get('enabled') else 'Not configured'}"
+        )
+
+        invs = data.get("invoices") or []
+        self.inv_tbl.setRowCount(len(invs))
+        for i, inv in enumerate(invs):
+            ist = str(inv.get("status") or "").upper()
+            curr = inv.get("currency") or "INR"
+            amt = float(inv.get("amount") or 0)
+            set_cell(self.inv_tbl, i, 0, inv.get("invoice_number") or f"INV-{inv.get('id')}", bold=True)
+            set_cell(self.inv_tbl, i, 1, str(inv.get("created_at") or "")[:10])
+            set_cell(self.inv_tbl, i, 2, inv.get("billing_cycle") or "—")
+            set_cell(self.inv_tbl, i, 3, inv.get("gateway") or "—")
+            set_cell(self.inv_tbl, i, 4, str(inv.get("period_end") or "—")[:10])
+            set_cell(self.inv_tbl, i, 5, f"${amt:,.2f}" if curr == "USD" else fmt_inr(amt), align_right=True, bold=True)
+            set_cell(self.inv_tbl, i, 6, ist, color="#059669" if ist == "PAID" else "#D97706", bold=True)
+
+    def _open_billing_portal(self):
+        base = (load_config().get("server_url") or "http://localhost:8010").rstrip("/")
+        QDesktopServices.openUrl(QUrl(f"{base}/settings?tab=subscription"))
+        show_info(self, "Billing Opened", "Complete payment in your browser, then click Refresh Status.")
+
+    def _pay_stripe(self):
+        sub = self._sub_data.get("subscription") or {}
+        payload = {
+            "plan_code": (sub.get("plan") or {}).get("code") or "OFFLINE_POS",
+            "billing_cycle": self.cycle_cb.currentText(),
+            "currency": self.curr_cb.currentText(),
+        }
+        self.stripe_btn.setEnabled(False)
+        run_async(
+            api.post,
+            on_success=lambda r: (
+                self.stripe_btn.setEnabled(True),
+                QDesktopServices.openUrl(QUrl(r.get("checkout_url") or r.get("url") or ""))
+                if (r.get("checkout_url") or r.get("url"))
+                else show_error(self, "Stripe", "No checkout URL returned."),
+            ),
+            on_error=lambda m: (self.stripe_btn.setEnabled(True), show_error(self, "Stripe", m)),
+            path="/saas/my-subscription/stripe/create-checkout/",
+            json_body=payload,
+        )
+
+    def _update_pair_badge(self):
+        sid = load_config().get("active_store_id") or "—"
+        cname = self.terminal_in.text().strip() or "Counter 1"
+        self.pair_badge.setText(
+            f"Store #{sid}  ·  Counter: {cname}   —   Select this same counter inside ExiDash Store App so mobile scans come ONLY to this PC."
+        )
+
+    def _update_printer_status_pills(self):
+        detected = set(getattr(self, "_detected_printers", []))
+
+        def _apply(cb: QComboBox, pill: QLabel):
+            val = cb.currentText().strip()
+            if not val:
+                pill.setText("Not Selected")
+                pill.setStyleSheet(
+                    "background: #17253D; color: #94A3B8; border: 1px solid #2A3F63; "
+                    "border-radius: 10px; padding: 2px 10px; font-size: 11px; font-weight: 700;"
+                )
+            elif val.startswith("tcp://"):
+                pill.setText("LAN Ready")
+                pill.setStyleSheet(
+                    "background: #0F243D; color: #60A5FA; border: 1px solid #2563EB; "
+                    "border-radius: 10px; padding: 2px 10px; font-size: 11px; font-weight: 700;"
+                )
+            elif val in detected:
+                pill.setText("Connected")
+                pill.setStyleSheet(
+                    "background: #0D2E20; color: #4ADE80; border: 1px solid #16A34A; "
+                    "border-radius: 10px; padding: 2px 10px; font-size: 11px; font-weight: 700;"
+                )
+            else:
+                pill.setText("Not Found / Offline")
+                pill.setStyleSheet(
+                    "background: #3B161B; color: #FCA5A5; border: 1px solid #DC2626; "
+                    "border-radius: 10px; padding: 2px 10px; font-size: 11px; font-weight: 700;"
+                )
+
+        _apply(self.printer_cb, self.rcp_status_lbl)
+        _apply(self.label_printer_cb, self.lbl_status_lbl)
+        _apply(self.a4_printer_cb, self.a4_status_lbl)
+
+    def _load_printers(self):
+        cfg = load_config()
+        printers, default_p = list_printers()
+        self._detected_printers = list(printers or [])
+        self.pr_count_lbl.setText(
+            f"Found {len(self._detected_printers)} connected printer(s) on this PC."
+            if self._detected_printers else
+            "No USB/office printers detected right now. You can also type a LAN printer address like tcp://192.168.1.50:9100"
+        )
+        for cb, saved in (
+            (self.printer_cb, cfg.get("printer_name") or default_p or ""),
+            (self.label_printer_cb, cfg.get("label_printer_name") or ""),
+            (self.a4_printer_cb, cfg.get("a4_printer_name") or ""),
+        ):
+            cb.blockSignals(True)
+            cb.clear()
+            for p in printers:
+                cb.addItem(p)
+            if saved:
+                cb.setCurrentText(saved)
+            cb.blockSignals(False)
+        self._update_printer_status_pills()
+
+    def _save_local(self):
+        url = self.server_in.text().strip().rstrip("/")
+        if url and not url.startswith(("http://", "https://")):
+            show_error(self, "Validation", "Server Address must start with http:// or https://")
+            return
+        save_config({
+            "theme": "dark",
+            "terminal_name": self.terminal_in.text().strip() or "Counter 1",
+            "printer_name": self.printer_cb.currentText().strip(),
+            "paper_width": self.paper_cb.currentText(),
+            "label_printer_name": self.label_printer_cb.currentText().strip(),
+            "a4_printer_name": self.a4_printer_cb.currentText().strip(),
+            "label_protocol": str(self.label_proto_cb.currentData() or "auto"),
+            "auto_print": self.auto_print_cb.isChecked(),
+            "sound_enabled": self.sound_cb.isChecked(),
+            "server_url": url or load_config().get("server_url"),
+        })
+        self._update_pair_badge()
+        self._update_printer_status_pills()
+        show_info(self, "Settings Saved", "Printers, counter name & server settings saved.")
+
+    def _test_receipt(self):
+        run_async(
+            print_test_receipt,
+            on_success=lambda r: show_info(self, "Test Bill Sent", r[1]) if r[0] else show_error(self, "Bill Print Failed", r[1]),
+            printer_name=self.printer_cb.currentText().strip() or None,
+            paper_width=self.paper_cb.currentText(),
+        )
+
+    def _test_label(self):
+        run_async(
+            print_test_label,
+            on_success=lambda r: show_info(self, "Test Sticker Sent", r[1]) if r[0] else show_error(self, "Sticker Print Failed", r[1]),
+            printer_name=self.label_printer_cb.currentText().strip() or self.printer_cb.currentText().strip() or None,
+            protocol=str(self.label_proto_cb.currentData() or "auto"),
+        )
+
+    def _test_drawer(self):
+        run_async(
+            open_cash_drawer,
+            on_success=lambda r: show_info(self, "Cash Drawer", r[1]) if r[0] else show_error(self, "Drawer Failed", r[1]),
+            printer_name=self.printer_cb.currentText().strip() or None,
+        )

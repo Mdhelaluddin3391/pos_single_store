@@ -1,0 +1,860 @@
+"""Enterprise Master-Detail Customers & Pay Later Credit Ledger (Pure Native Qt 6).
+Matches the modern split layout:
+  • Top 5 KPI cards (Market Due, Credit Limits, Today's Recoveries, Today's Credit Sales, Customers/Exceeded)
+  • Left panel: Search + Quick Filter Chips (All, Pending Dues, Has Limit, Exceeded, 30d+ Inactive) + Sort + Customer Cards
+  • Right panel: Inline Credit Limit Editor, Collect Payment, Passbook PDF, Pay Later Ledger & Past Bills Reprint
+"""
+import csv
+import webbrowser
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFormLayout,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QScrollArea,
+    QSplitter,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..api_client import api
+from ..config import fmt_inr, load_config
+from ..theme import get_tokens
+from ..widgets.common import (
+    FreeDialog,
+    make_btn,
+    make_page_header,
+    make_table,
+    set_cell,
+    show_error,
+    show_info,
+    unwrap_list,
+)
+from ..workers import run_async
+
+
+class CustomerDialog(FreeDialog):
+    def __init__(self, parent, cust: dict | None = None):
+        super().__init__(parent)
+        self.cust = cust
+        self.setWindowTitle("Edit Customer" if cust else "Add Credit Customer")
+        self.setFixedWidth(440)
+        d = cust or {}
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(10)
+        form = QFormLayout()
+        form.setSpacing(9)
+        self.name_in = QLineEdit(str(d.get("name") or ""))
+        self.phone_in = QLineEdit(str(d.get("phone") or ""))
+        self.limit_in = QDoubleSpinBox()
+        self.limit_in.setRange(0, 9999999)
+        self.limit_in.setDecimals(2)
+        self.limit_in.setPrefix("₹")
+        self.limit_in.setValue(float(d.get("credit_limit") or 0))
+        self.addr_in = QLineEdit(str(d.get("address") or ""))
+        self.notes_in = QLineEdit(str(d.get("notes") or ""))
+        form.addRow("Full Name *:", self.name_in)
+        form.addRow("Mobile *:", self.phone_in)
+        form.addRow("Credit Limit (0 = Unlimited):", self.limit_in)
+        form.addRow("Address:", self.addr_in)
+        form.addRow("Notes:", self.notes_in)
+        lay.addLayout(form)
+        row = QHBoxLayout()
+        row.addStretch()
+        row.addWidget(make_btn("Cancel", "", self.reject))
+        row.addWidget(make_btn("Save Customer", "PrimaryBtn", self._save))
+        lay.addLayout(row)
+
+    def _save(self):
+        name, phone = self.name_in.text().strip(), self.phone_in.text().strip()
+        if not name or len(phone) < 7:
+            show_error(self, "Validation", "Name and valid mobile number are required.")
+            return
+        payload = {
+            "name": name,
+            "phone": phone,
+            "credit_limit": float(self.limit_in.value()) if self.limit_in.value() > 0 else None,
+            "address": self.addr_in.text().strip(),
+            "notes": self.notes_in.text().strip(),
+        }
+        if self.cust:
+            run_async(
+                api.patch,
+                on_success=lambda _: (show_info(self, "Updated", f"Customer '{name}' updated."), self.accept()),
+                on_error=lambda m: show_error(self, "Save Failed", m),
+                path=f"/orders/pos_customers/{self.cust['id']}/",
+                json_body=payload,
+            )
+        else:
+            run_async(
+                api.post,
+                on_success=lambda _: (show_info(self, "Created", f"Customer '{name}' added."), self.accept()),
+                on_error=lambda m: show_error(self, "Create Failed", m),
+                path="/orders/pos_customers/",
+                json_body=payload,
+            )
+
+
+class CollectPaymentDialog(FreeDialog):
+    def __init__(self, parent, cust: dict):
+        super().__init__(parent)
+        self.cust = cust
+        self.setWindowTitle(f"Collect Pay Later Payment — {cust.get('name')}")
+        self.setFixedWidth(420)
+        due = float(cust.get("total_due") or 0)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 20, 20, 20)
+        lay.setSpacing(12)
+        info = QLabel(f"Current Pending Due:  {fmt_inr(due)}")
+        info.setStyleSheet("font-size: 14px; font-weight: 700; color: #DC2626;")
+        lay.addWidget(info)
+        form = QFormLayout()
+        self.amt_in = QDoubleSpinBox()
+        self.amt_in.setRange(0.01, 9999999)
+        self.amt_in.setDecimals(2)
+        self.amt_in.setPrefix("₹")
+        self.amt_in.setValue(max(0.0, due))
+        self.mode_cb = QComboBox()
+        self.mode_cb.addItems(["CASH", "UPI", "CARD", "BANK"])
+        self.ref_in = QLineEdit()
+        self.ref_in.setPlaceholderText("Transaction ref (optional)")
+        self.note_in = QLineEdit()
+        self.note_in.setPlaceholderText("Note (optional)")
+        form.addRow("Amount Received ₹ *:", self.amt_in)
+        form.addRow("Payment Mode:", self.mode_cb)
+        form.addRow("Reference:", self.ref_in)
+        form.addRow("Note:", self.note_in)
+        lay.addLayout(form)
+        row = QHBoxLayout()
+        row.addStretch()
+        row.addWidget(make_btn("Cancel", "", self.reject))
+        row.addWidget(make_btn("Record Payment", "SuccessBtn", self._submit))
+        lay.addLayout(row)
+
+    def _submit(self):
+        payload = {
+            "amount": float(self.amt_in.value()),
+            "payment_method": self.mode_cb.currentText(),
+            "reference": self.ref_in.text().strip(),
+            "notes": self.note_in.text().strip(),
+        }
+        run_async(
+            api.post,
+            on_success=lambda _: (show_info(self, "Payment Recorded", f"Collected {fmt_inr(payload['amount'])} from {self.cust.get('name')}."), self.accept()),
+            on_error=lambda m: show_error(self, "Payment Failed", m),
+            path=f"/orders/pos_customers/{self.cust['id']}/receive_payment/",
+            json_body=payload,
+        )
+
+
+class _StatBox(QFrame):
+    def __init__(self, title: str, value: str = "—", sub: str = "", color: str | None = None):
+        super().__init__()
+        self.setObjectName("SurfaceCard")
+        self._color = color
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(13, 10, 13, 10)
+        lay.setSpacing(2)
+        self.tl = QLabel(title)
+        self.tl.setStyleSheet("font-size: 11px; font-weight: 600; color: #64748B;")
+        self.vl = QLabel(value)
+        self.vl.setStyleSheet("font-size: 16px; font-weight: 800;" + (f" color: {color};" if color else ""))
+        self.sl = QLabel(sub)
+        self.sl.setStyleSheet("font-size: 10.5px; color: #94A3B8;")
+        lay.addWidget(self.tl)
+        lay.addWidget(self.vl)
+        lay.addWidget(self.sl)
+
+    def set_data(self, value: str, sub: str, color: str | None = None):
+        self.vl.setText(value)
+        self.sl.setText(sub)
+        c = color or self._color
+        self.vl.setStyleSheet("font-size: 16px; font-weight: 800;" + (f" color: {c};" if c else ""))
+
+
+class _CustomerCard(QFrame):
+    clicked = Signal(dict)
+
+    def __init__(self, cust: dict, selected: bool = False):
+        super().__init__()
+        self.cust = cust
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        dark = (load_config().get("theme") or "light").lower() == "dark"
+        t = get_tokens("dark" if dark else "light")
+        due = float(cust.get("total_due") or 0)
+        lim = cust.get("credit_limit")
+        avail = cust.get("available_credit")
+        exceeded = bool(cust.get("is_credit_exceeded"))
+        spend = float(cust.get("lifetime_eligible_spend") or cust.get("pos_total_spent") or 0)
+        days = cust.get("days_since_last_order")
+        last_txt = "Ordered today" if days == 0 else (f"{days} days ago" if days is not None else "No orders yet")
+
+        border_c = "#16A34A" if selected else ("#DC2626" if exceeded else t["border"])
+        bg_c = ("rgba(22,163,74,0.12)" if dark else "#ECFDF5") if selected else t["surface"]
+        self.setStyleSheet(
+            f"QFrame {{ background: {bg_c}; border: 1.5px solid {border_c}; border-radius: 10px; }}"
+            f"QLabel {{ border: none; background: transparent; }}"
+        )
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(4)
+
+        r1 = QHBoxLayout()
+        nm = QLabel(str(cust.get("name") or "Customer"))
+        nm.setStyleSheet("font-size: 13px; font-weight: 700;")
+        dv = QLabel(f"{fmt_inr(due)} Due" if due > 0 else "Clear")
+        dv.setStyleSheet(
+            f"font-size: 12px; font-weight: 800; color: {('#F87171' if dark else '#DC2626') if due > 0 else ('#4ADE80' if dark else '#15803D')};"
+        )
+        r1.addWidget(nm, 1)
+        r1.addWidget(dv)
+        lay.addLayout(r1)
+
+        r2 = QHBoxLayout()
+        ph = QLabel(str(cust.get("phone") or "—"))
+        ph.setStyleSheet(f"font-size: 11px; color: {t['text_muted']};")
+        lt = QLabel(f"Limit: {fmt_inr(lim, 0)}" if lim is not None else "Limit: Unlimited")
+        lt.setStyleSheet(f"font-size: 11px; font-weight: 600; color: {t['text_sub']};")
+        r2.addWidget(ph)
+        r2.addStretch()
+        r2.addWidget(lt)
+        lay.addLayout(r2)
+
+        r3 = QHBoxLayout()
+        av_txt = f"Avail: {fmt_inr(avail)}" if avail is not None else "No cap"
+        av = QLabel(av_txt)
+        av.setStyleSheet(f"font-size: 10.5px; color: {'#F87171' if exceeded else t['text_muted']};")
+        lo = QLabel(f"Spend: {fmt_inr(spend, 0)} · {last_txt}")
+        lo.setStyleSheet(f"font-size: 10.5px; color: {t['text_muted']};")
+        r3.addWidget(av)
+        r3.addStretch()
+        r3.addWidget(lo)
+        lay.addLayout(r3)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit(self.cust)
+        super().mousePressEvent(event)
+
+
+class CustomersModule(QWidget):
+    """Master-Detail Customers & Pay Later Credit Ledgers."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.customers: list[dict] = []
+        self._selected_cust: dict | None = None
+        self._active_chip: str = "all"
+        self._chip_btns: dict[str, QPushButton] = {}
+        self._stats: dict = {}
+        self._walkin_rows: list[dict] = []
+        self._walkin_vis: list[dict] = []
+        self._wi_page: int = 1
+        self._wi_pages: int = 1
+        self._wi_total: int = 0
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 14, 20, 14)
+        root.setSpacing(10)
+
+        hdr, actions = make_page_header(
+            "Customers & Pay Later",
+            "Credit limits, Pay Later passbooks, due collections & walk-in POS billing directory",
+        )
+        actions.addWidget(make_btn("Due Reminders", "", self._reminders_hint, icon_name="alert"))
+        actions.addWidget(make_btn("Add Credit Customer", "PrimaryBtn", self._add, icon_name="plus"))
+        actions.addWidget(make_btn("Refresh", "", self.on_show, icon_name="refresh"))
+        root.addLayout(hdr)
+
+        self.main_tabs = QTabWidget()
+        root.addWidget(self.main_tabs, 1)
+
+        credit_tab = QWidget()
+        credit_lay = QVBoxLayout(credit_tab)
+        credit_lay.setContentsMargins(6, 10, 6, 4)
+        credit_lay.setSpacing(10)
+
+        # 5-Card Executive KPI Strip
+        kr = QHBoxLayout()
+        kr.setSpacing(8)
+        self.k_due = _StatBox("Total Market Due", "₹0.00", "Pending Accounts: 0", "#DC2626")
+        self.k_limit = _StatBox("Total Credit Limit", "₹0.00", "Limits Assigned: 0")
+        self.k_coll = _StatBox("Today's Recoveries", "₹0.00", "Collected Today", "#16A34A")
+        self.k_credit_sales = _StatBox("Today's Credit Sales", "₹0.00", "POS Pay Later", "#D97706")
+        self.k_count = _StatBox("Credit Customers", "0", "Limit Exceeded: 0")
+        for c in (self.k_due, self.k_limit, self.k_coll, self.k_credit_sales, self.k_count):
+            kr.addWidget(c, 1)
+        credit_lay.addLayout(kr)
+
+        # Master-Detail Splitter
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        credit_lay.addWidget(splitter, 1)
+
+        # ── Left Master Panel ────────────────────────────────────────────────
+        left = QFrame()
+        left.setObjectName("SurfaceCard")
+        ll = QVBoxLayout(left)
+        ll.setContentsMargins(12, 12, 12, 12)
+        ll.setSpacing(8)
+
+        self.search_in = QLineEdit()
+        self.search_in.setPlaceholderText("Search name or phone…")
+        self.search_in.textChanged.connect(self._render_list)
+        ll.addWidget(self.search_in)
+
+        chip_row = QHBoxLayout()
+        chip_row.setSpacing(4)
+        for key, lbl in (
+            ("all", "All"),
+            ("due", "Pending Dues"),
+            ("limit", "Has Limit"),
+            ("exceeded", "Exceeded"),
+            ("inactive", "30d+"),
+        ):
+            b = QPushButton(lbl)
+            b.setCheckable(True)
+            b.setChecked(key == "all")
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.clicked.connect(lambda _=False, k=key: self._set_chip(k))
+            self._chip_btns[key] = b
+            chip_row.addWidget(b)
+        ll.addLayout(chip_row)
+
+        sort_row = QHBoxLayout()
+        sort_row.addWidget(QLabel("Sort:"))
+        self.sort_cb = QComboBox()
+        self.sort_cb.addItem("Recent Update", "recent")
+        self.sort_cb.addItem("Highest Due", "due")
+        self.sort_cb.addItem("Most Spend", "spend")
+        self.sort_cb.addItem("Name A–Z", "name")
+        self.sort_cb.currentIndexChanged.connect(lambda _: self._render_list())
+        sort_row.addWidget(self.sort_cb, 1)
+        ll.addLayout(sort_row)
+
+        self.list_scroll = QScrollArea()
+        self.list_scroll.setWidgetResizable(True)
+        self.list_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.list_body = QWidget()
+        self.list_lay = QVBoxLayout(self.list_body)
+        self.list_lay.setContentsMargins(0, 2, 4, 2)
+        self.list_lay.setSpacing(7)
+        self.list_lay.addStretch()
+        self.list_scroll.setWidget(self.list_body)
+        ll.addWidget(self.list_scroll, 1)
+        splitter.addWidget(left)
+
+        # ── Right Detail Panel ───────────────────────────────────────────────
+        right = QFrame()
+        right.setObjectName("SurfaceCard")
+        rl = QVBoxLayout(right)
+        rl.setContentsMargins(16, 14, 16, 14)
+        rl.setSpacing(10)
+
+        self.empty_lbl = QLabel("No Customer Selected\n\nSelect any customer from the list on the left to inspect their ledger, past bills, or update credit limit.")
+        self.empty_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_lbl.setWordWrap(True)
+        self.empty_lbl.setStyleSheet("font-size: 13px; color: #64748B; padding: 40px;")
+        rl.addWidget(self.empty_lbl, 1)
+
+        self.detail_wrap = QWidget()
+        dl = QVBoxLayout(self.detail_wrap)
+        dl.setContentsMargins(0, 0, 0, 0)
+        dl.setSpacing(10)
+
+        # Customer Header
+        dh = QHBoxLayout()
+        info_v = QVBoxLayout()
+        info_v.setSpacing(1)
+        self.d_name = QLabel("—")
+        self.d_name.setStyleSheet("font-size: 16px; font-weight: 800;")
+        self.d_meta = QLabel("—")
+        self.d_meta.setStyleSheet("font-size: 12px; color: #64748B;")
+        info_v.addWidget(self.d_name)
+        info_v.addWidget(self.d_meta)
+        dh.addLayout(info_v, 1)
+        dh.addWidget(make_btn("Collect Payment", "SuccessBtn", self._collect, icon_name="cash"))
+        dh.addWidget(make_btn("Edit Profile", "", self._edit))
+        dh.addWidget(make_btn("Passbook PDF", "", self._open_pdf))
+        dl.addLayout(dh)
+
+        # Inline stats + quick credit limit update
+        ds = QHBoxLayout()
+        ds.setSpacing(8)
+        self.d_due = _StatBox("Pending Due", "₹0.00", "", "#DC2626")
+        self.d_avail = _StatBox("Available Credit", "—", "", "#16A34A")
+        self.d_spend = _StatBox("Lifetime Spend", "₹0.00", "")
+        ds.addWidget(self.d_due, 1)
+        ds.addWidget(self.d_avail, 1)
+        ds.addWidget(self.d_spend, 1)
+        dl.addLayout(ds)
+
+        lim_bar = QHBoxLayout()
+        lim_bar.setSpacing(8)
+        lim_bar.addWidget(QLabel("Quick Credit Limit (0 = Unlimited):"))
+        self.quick_lim_in = QDoubleSpinBox()
+        self.quick_lim_in.setRange(0, 9999999)
+        self.quick_lim_in.setDecimals(2)
+        self.quick_lim_in.setPrefix("₹")
+        self.quick_lim_in.setMinimumWidth(140)
+        lim_bar.addWidget(self.quick_lim_in)
+        lim_bar.addWidget(make_btn("Update Limit", "PrimaryBtn", self._save_quick_limit))
+        lim_bar.addStretch()
+        dl.addLayout(lim_bar)
+
+        # Tabs: Ledger + Past Bills
+        self.d_tabs = QTabWidget()
+        self.ledger_tbl = make_table(["Date", "Type", "Order / Ref", "Description", "Amount"], stretch_cols=[3], row_height=32)
+        self.d_tabs.addTab(self.ledger_tbl, "Pay Later Ledger")
+
+        orders_w = QWidget()
+        ol = QVBoxLayout(orders_w)
+        ol.setContentsMargins(6, 6, 6, 6)
+        ol.setSpacing(6)
+        ob = QHBoxLayout()
+        ob.addWidget(QLabel("Double-click any bill to reprint at frozen purchase-time prices."))
+        ob.addStretch()
+        ob.addWidget(make_btn("Reprint Selected Bill", "PrimaryBtn", self._reprint_selected, icon_name="printer"))
+        ol.addLayout(ob)
+        self.orders_tbl = make_table(["Invoice #", "Date", "Payment", "Status", "Total"], stretch_cols=[0], row_height=32)
+        self.orders_tbl.doubleClicked.connect(lambda _: self._reprint_selected())
+        ol.addWidget(self.orders_tbl, 1)
+        self.d_tabs.addTab(orders_w, "Past Bills (Frozen Prices)")
+        dl.addWidget(self.d_tabs, 1)
+
+        self.detail_wrap.setVisible(False)
+        rl.addWidget(self.detail_wrap, 1)
+        splitter.addWidget(right)
+        splitter.setStretchFactor(0, 2)
+        splitter.setStretchFactor(1, 3)
+        self._style_chips()
+        self.main_tabs.addTab(credit_tab, "Credit && Limits")
+
+        # ── Tab 2: Walk-in & POS Customers Directory ─────────────────────────
+        wi_tab = QWidget()
+        wi_lay = QVBoxLayout(wi_tab)
+        wi_lay.setContentsMargins(6, 10, 6, 4)
+        wi_lay.setSpacing(10)
+
+        wkr = QHBoxLayout()
+        wkr.setSpacing(8)
+        self.wi_k_total = _StatBox("Total Walk-in Orders", "0", "POS bills")
+        self.wi_k_phone = _StatBox("Phone Captured", "0", "On this page", "#16A34A")
+        self.wi_k_rev = _StatBox("Page Revenue", "₹0.00", "Net billed", "#16A34A")
+        self.wi_k_pl = _StatBox("Pay Later Credit", "0", "On this page", "#D97706")
+        for c in (self.wi_k_total, self.wi_k_phone, self.wi_k_rev, self.wi_k_pl):
+            wkr.addWidget(c, 1)
+        wi_lay.addLayout(wkr)
+
+        wf = QHBoxLayout()
+        wf.setSpacing(8)
+        self.wi_search = QLineEdit()
+        self.wi_search.setPlaceholderText("Search by phone number, customer name, or order ID…")
+        self.wi_search.returnPressed.connect(lambda: self._go_wi_page(1))
+        self.wi_search.textChanged.connect(self._render_walkins)
+        self.wi_phone_only = QCheckBox("Phone Captured Only")
+        self.wi_phone_only.toggled.connect(lambda _: self._render_walkins())
+        wf.addWidget(self.wi_search, 1)
+        wf.addWidget(self.wi_phone_only)
+        wf.addWidget(make_btn("Find", "PrimaryBtn", lambda: self._go_wi_page(1)))
+        wf.addWidget(make_btn("Reprint Bill", "", self._reprint_walkin, icon_name="printer"))
+        wf.addWidget(make_btn("Export CSV…", "", self._export_walkins_csv))
+        wi_lay.addLayout(wf)
+
+        self.wi_tbl = make_table(
+            ["Customer", "Phone", "Order ID", "Invoice #", "Amount", "Discount", "Payment", "Billing Date & Time"],
+            stretch_cols=[0, 3],
+            row_height=34,
+        )
+        self.wi_tbl.doubleClicked.connect(lambda _: self._reprint_walkin())
+        wi_lay.addWidget(self.wi_tbl, 1)
+
+        wpb = QHBoxLayout()
+        self.wi_info_lbl = QLabel("Showing 0 entries")
+        self.wi_info_lbl.setStyleSheet("font-size: 12px; color: #64748B;")
+        wpb.addWidget(self.wi_info_lbl)
+        wpb.addStretch()
+        wpb.addWidget(QLabel("Rows:"))
+        self.wi_size_cb = QComboBox()
+        for n in ("25", "50", "100"):
+            self.wi_size_cb.addItem(n, int(n))
+        self.wi_size_cb.currentIndexChanged.connect(lambda _: self._go_wi_page(1))
+        wpb.addWidget(self.wi_size_cb)
+        self.wi_prev = make_btn("‹ Prev", "", lambda: self._go_wi_page(self._wi_page - 1))
+        self.wi_page_lbl = QLabel("Page 1 of 1")
+        self.wi_page_lbl.setStyleSheet("font-size: 12px; font-weight: 700; padding: 0 8px;")
+        self.wi_next = make_btn("Next ›", "", lambda: self._go_wi_page(self._wi_page + 1))
+        wpb.addWidget(self.wi_prev)
+        wpb.addWidget(self.wi_page_lbl)
+        wpb.addWidget(self.wi_next)
+        wi_lay.addLayout(wpb)
+        self.main_tabs.addTab(wi_tab, "Walk-in && POS Customers")
+
+    def _style_chips(self):
+        dark = (load_config().get("theme") or "light").lower() == "dark"
+        for k, b in self._chip_btns.items():
+            active = k == self._active_chip
+            if active:
+                b.setStyleSheet("QPushButton { background: #16A34A; color: #FFFFFF; border: 1px solid #15803D; border-radius: 6px; padding: 4px 8px; font-size: 11px; font-weight: 700; }")
+            else:
+                bg = "#17253D" if dark else "#F1F5F9"
+                fg = "#CBD5E1" if dark else "#334155"
+                bd = "#24344F" if dark else "#CBD5E1"
+                b.setStyleSheet(f"QPushButton {{ background: {bg}; color: {fg}; border: 1px solid {bd}; border-radius: 6px; padding: 4px 8px; font-size: 11px; font-weight: 600; }}")
+
+    def _set_chip(self, key: str):
+        self._active_chip = key
+        for k, b in self._chip_btns.items():
+            b.setChecked(k == key)
+        self._style_chips()
+        self._render_list()
+
+    def on_show(self):
+        run_async(api.get, on_success=self._on_loaded, on_error=lambda m: show_error(self, "Customers Error", m), path="/orders/pos_customers/", params={"page_size": 300})
+        run_async(api.get, on_success=self._on_stats, on_error=lambda _: None, path="/orders/pos_customers/stats/")
+        self._load_walkins()
+
+    def _go_wi_page(self, page: int):
+        self._wi_page = max(1, min(max(1, self._wi_pages), page))
+        self._load_walkins()
+
+    def _load_walkins(self):
+        sid = load_config().get("active_store_id")
+        params: dict = {
+            "page": self._wi_page,
+            "page_size": int(self.wi_size_cb.currentData() or 25),
+            "order_type": "OFFLINE",
+        }
+        if sid:
+            params["store"] = sid
+        q = self.wi_search.text().strip()
+        if q:
+            params["search"] = q.lstrip("#")
+        run_async(api.get, on_success=self._on_walkins, on_error=lambda _: None, path="/admin/orders/", params=params)
+
+    def _on_walkins(self, data):
+        if isinstance(data, dict) and "results" in data:
+            self._walkin_rows = list(data.get("results") or [])
+            self._wi_total = int(data.get("count") or len(self._walkin_rows))
+            self._wi_pages = max(1, int(data.get("total_pages") or 1))
+            self._wi_page = int(data.get("current_page") or self._wi_page)
+        else:
+            self._walkin_rows = unwrap_list(data)
+            self._wi_total = len(self._walkin_rows)
+            self._wi_pages = 1
+            self._wi_page = 1
+        self._render_walkins()
+
+    def _render_walkins(self):
+        dark = (load_config().get("theme") or "light").lower() == "dark"
+        green = "#4ADE80" if dark else "#15803D"
+        amber = "#FBBF24" if dark else "#B45309"
+        q = self.wi_search.text().strip().lstrip("#").lower()
+        phone_only = self.wi_phone_only.isChecked()
+        rows = []
+        for o in self._walkin_rows:
+            nm = str(o.get("customer_name") or o.get("user_name") or "Walk-in Customer")
+            ph = str(o.get("customer_phone") or o.get("user_phone") or "").strip()
+            oid = str(o.get("order_id") or "")
+            inv = str(o.get("invoice_number") or "")
+            if phone_only and not ph:
+                continue
+            if q and not (q in nm.lower() or q in ph.lower() or q in oid.lower() or q in inv.lower()):
+                continue
+            rows.append(o)
+        self._walkin_vis = rows
+        self.wi_tbl.setRowCount(len(rows))
+        phone_cnt = 0
+        rev_sum = 0.0
+        pl_cnt = 0
+        for i, o in enumerate(rows):
+            nm = str(o.get("customer_name") or o.get("user_name") or "Walk-in Customer")
+            ph = str(o.get("customer_phone") or o.get("user_phone") or "").strip()
+            if ph:
+                phone_cnt += 1
+            amt = float(o.get("total_amount") or 0)
+            disc = float(o.get("discount_amount") or 0)
+            rev_sum += amt
+            pm = str(o.get("payment_method") or "—").upper()
+            if pm in ("PAY_LATER", "KHATA", "CREDIT"):
+                pl_cnt += 1
+            set_cell(self.wi_tbl, i, 0, nm, bold=(nm != "Walk-in Customer"), user_data=o)
+            set_cell(self.wi_tbl, i, 1, ph or "Unspecified", color=None if ph else "#64748B")
+            set_cell(self.wi_tbl, i, 2, o.get("order_id") or f"#{o.get('id')}", bold=True)
+            set_cell(self.wi_tbl, i, 3, o.get("invoice_number") or "—")
+            set_cell(self.wi_tbl, i, 4, fmt_inr(amt), align_right=True, bold=True)
+            set_cell(self.wi_tbl, i, 5, f"−{fmt_inr(disc)}" if disc > 0 else "—", align_right=True, color=amber if disc > 0 else "#64748B")
+            set_cell(self.wi_tbl, i, 6, pm, bold=(pm in ("PAY_LATER", "KHATA", "CREDIT")), color=amber if pm in ("PAY_LATER", "KHATA", "CREDIT") else None)
+            set_cell(self.wi_tbl, i, 7, str(o.get("created_at") or "")[:16].replace("T", " "))
+
+        self.wi_k_total.set_data(f"{self._wi_total:,}", "POS bills")
+        self.wi_k_phone.set_data(str(phone_cnt), "On this page", green)
+        self.wi_k_rev.set_data(fmt_inr(rev_sum), "Net billed", green)
+        self.wi_k_pl.set_data(str(pl_cnt), "On this page", amber)
+        ps = int(self.wi_size_cb.currentData() or 25)
+        start = ((self._wi_page - 1) * ps + 1) if self._wi_total else 0
+        end = min(self._wi_total, start + len(self._walkin_rows) - 1) if self._wi_total else 0
+        self.wi_info_lbl.setText(f"Showing {start} to {end} of {self._wi_total:,} entries")
+        self.wi_page_lbl.setText(f"Page {self._wi_page} of {self._wi_pages}")
+        self.wi_prev.setEnabled(self._wi_page > 1)
+        self.wi_next.setEnabled(self._wi_page < self._wi_pages)
+
+    def _reprint_walkin(self):
+        from ..widgets.receipt_dialog import ReceiptDialog
+        row = self.wi_tbl.currentRow()
+        if row < 0:
+            show_info(self, "Select Bill", "Select a walk-in billing row first.")
+            return
+        o = self.wi_tbl.item(row, 0).data(Qt.ItemDataRole.UserRole) or {}
+        oid = o.get("id")
+        if oid:
+            run_async(
+                api.get,
+                on_success=lambda full: ReceiptDialog(self, full if isinstance(full, dict) else o).exec(),
+                on_error=lambda _: ReceiptDialog(self, o).exec(),
+                path=f"/admin/orders/{oid}/",
+            )
+
+    def _export_walkins_csv(self):
+        path, _ = QFileDialog.getSaveFileName(self, "Export Walk-in Customers CSV", "exidash_walkin_customers.csv", "CSV Files (*.csv)")
+        if not path:
+            return
+        try:
+            with open(path, "w", newline="", encoding="utf-8") as fh:
+                w = csv.writer(fh)
+                w.writerow(["Customer", "Phone", "Order ID", "Invoice #", "Amount", "Discount", "Payment", "Date"])
+                for o in self._walkin_vis:
+                    w.writerow([
+                        o.get("customer_name") or "Walk-in Customer",
+                        o.get("customer_phone") or "Unspecified",
+                        o.get("order_id") or "",
+                        o.get("invoice_number") or "",
+                        o.get("total_amount") or 0,
+                        o.get("discount_amount") or 0,
+                        o.get("payment_method") or "",
+                        str(o.get("created_at") or "")[:19].replace("T", " "),
+                    ])
+            show_info(self, "Exported", f"CSV saved to:\n{path}")
+        except Exception as exc:
+            show_error(self, "Export Error", str(exc))
+
+    def _on_stats(self, d):
+        if isinstance(d, dict):
+            self._stats = d
+            self._refresh_kpis()
+
+    def _on_loaded(self, data):
+        self.customers = unwrap_list(data)
+        self._refresh_kpis()
+        self._render_list()
+        if self._selected_cust:
+            match = next((c for c in self.customers if c.get("id") == self._selected_cust.get("id")), None)
+            if match:
+                self._select_customer(match)
+
+    def _refresh_kpis(self):
+        dark = (load_config().get("theme") or "light").lower() == "dark"
+        sum_due = sum(float(c.get("total_due") or 0) for c in self.customers)
+        with_due = sum(1 for c in self.customers if float(c.get("total_due") or 0) > 0)
+        sum_lim = sum(float(c.get("credit_limit") or 0) for c in self.customers if c.get("credit_limit") is not None)
+        with_lim = sum(1 for c in self.customers if c.get("credit_limit") is not None)
+        exceeded = sum(1 for c in self.customers if c.get("is_credit_exceeded"))
+
+        st = self._stats or {}
+        mkt_due = max(sum_due, float(st.get("total_outstanding_due") or 0))
+        due_cnt = max(with_due, int(st.get("customers_with_due_count") or 0))
+        tot_lim = max(sum_lim, float(st.get("total_credit_limit_extended") or 0))
+        lim_cnt = max(with_lim, int(st.get("customers_with_limit_count") or 0))
+
+        self.k_due.set_data(fmt_inr(mkt_due), f"Pending Accounts: {due_cnt}", "#F87171" if dark else "#DC2626")
+        self.k_limit.set_data(fmt_inr(tot_lim), f"Limits Assigned: {lim_cnt}")
+        self.k_coll.set_data(fmt_inr(st.get("today_collections") or 0), "Collected Today", "#4ADE80" if dark else "#15803D")
+        self.k_credit_sales.set_data(fmt_inr(st.get("today_credit_sales") or 0), "POS Pay Later", "#FBBF24" if dark else "#D97706")
+        self.k_count.set_data(str(len(self.customers)), f"Limit Exceeded: {exceeded}")
+
+    def _render_list(self):
+        q = self.search_in.text().strip().lower()
+        rows = []
+        for c in self.customers:
+            if q and q not in str(c.get("name") or "").lower() and q not in str(c.get("phone") or "").lower():
+                continue
+            due = float(c.get("total_due") or 0)
+            lim = c.get("credit_limit")
+            days = c.get("days_since_last_order")
+            if self._active_chip == "due" and due <= 0:
+                continue
+            if self._active_chip == "limit" and lim is None:
+                continue
+            if self._active_chip == "exceeded" and not c.get("is_credit_exceeded"):
+                continue
+            if self._active_chip == "inactive" and (days is None or days < 30):
+                continue
+            rows.append(c)
+
+        sort_key = self.sort_cb.currentData() or "recent"
+        if sort_key == "due":
+            rows.sort(key=lambda c: float(c.get("total_due") or 0), reverse=True)
+        elif sort_key == "spend":
+            rows.sort(key=lambda c: float(c.get("lifetime_eligible_spend") or c.get("pos_total_spent") or 0), reverse=True)
+        elif sort_key == "name":
+            rows.sort(key=lambda c: str(c.get("name") or "").lower())
+        else:
+            rows.sort(key=lambda c: str(c.get("updated_at") or ""), reverse=True)
+
+        # Update chip count for All
+        self._chip_btns["all"].setText(f"All ({len(self.customers)})")
+
+        # Clear cards cleanly (hide + detach immediately to prevent Qt ghost overlap)
+        while self.list_lay.count() > 1:
+            item = self.list_lay.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+
+        sel_id = self._selected_cust.get("id") if self._selected_cust else None
+        for idx, c in enumerate(rows):
+            card = _CustomerCard(c, selected=(c.get("id") == sel_id))
+            card.clicked.connect(self._select_customer)
+            self.list_lay.insertWidget(idx, card)
+
+    def _select_customer(self, cust: dict):
+        dark = (load_config().get("theme") or "light").lower() == "dark"
+        self._selected_cust = cust
+        self.empty_lbl.setVisible(False)
+        self.detail_wrap.setVisible(True)
+        self._render_list()
+
+        due = float(cust.get("total_due") or 0)
+        lim = cust.get("credit_limit")
+        avail = cust.get("available_credit")
+        spend = float(cust.get("lifetime_eligible_spend") or cust.get("pos_total_spent") or 0)
+
+        self.d_name.setText(str(cust.get("name") or "Customer"))
+        parts = [str(cust.get("phone") or "—")]
+        if cust.get("address"):
+            parts.append(str(cust["address"]))
+        if cust.get("notes"):
+            parts.append(str(cust["notes"]))
+        self.d_meta.setText("  ·  ".join(parts))
+
+        self.d_due.set_data(fmt_inr(due), "Exceeded!" if cust.get("is_credit_exceeded") else ("Pending" if due > 0 else "All clear"), "#F87171" if dark and due > 0 else ("#DC2626" if due > 0 else ("#4ADE80" if dark else "#15803D")))
+        self.d_avail.set_data(fmt_inr(avail) if avail is not None else "Unlimited", f"Limit: {fmt_inr(lim, 0)}" if lim is not None else "No credit cap", "#4ADE80" if dark else "#15803D")
+        self.d_spend.set_data(fmt_inr(spend, 0), f"{int(cust.get('pos_bills_count') or cust.get('orders_count') or 0)} bills")
+        self.quick_lim_in.setValue(float(lim or 0))
+
+        cid = cust.get("id")
+        if cid:
+            run_async(api.get, on_success=self._on_ledger, on_error=lambda _: None, path=f"/orders/pos_customers/{cid}/ledger/")
+            run_async(api.get, on_success=self._on_orders, on_error=lambda _: None, path=f"/orders/pos_customers/{cid}/orders/")
+
+    def _on_ledger(self, data):
+        rows = unwrap_list(data)
+        self.ledger_tbl.setRowCount(len(rows))
+        for i, r in enumerate(rows):
+            tp = str(r.get("type") or "").upper()
+            set_cell(self.ledger_tbl, i, 0, str(r.get("created_at") or "")[:16].replace("T", " "))
+            set_cell(self.ledger_tbl, i, 1, "DEBIT (Bill)" if tp == "DEBIT" else "CREDIT (Paid)", bold=True, color="#DC2626" if tp == "DEBIT" else "#15803D")
+            set_cell(self.ledger_tbl, i, 2, str(r.get("order_number") or r.get("invoice_number") or r.get("order") or "—"))
+            set_cell(self.ledger_tbl, i, 3, r.get("description") or "—")
+            set_cell(self.ledger_tbl, i, 4, fmt_inr(r.get("amount") or 0), align_right=True, bold=True, color="#DC2626" if tp == "DEBIT" else "#15803D")
+
+    def _on_orders(self, data):
+        rows = unwrap_list(data)
+        self.orders_tbl.setRowCount(len(rows))
+        for i, o in enumerate(rows):
+            inv = o.get("invoice_number") or o.get("order_id") or f"#{o.get('id')}"
+            set_cell(self.orders_tbl, i, 0, inv, bold=True, user_data=o)
+            set_cell(self.orders_tbl, i, 1, str(o.get("created_at") or "")[:16].replace("T", " "))
+            set_cell(self.orders_tbl, i, 2, o.get("payment_method") or "—")
+            set_cell(self.orders_tbl, i, 3, o.get("status") or "—")
+            set_cell(self.orders_tbl, i, 4, fmt_inr(o.get("total_amount") or 0), align_right=True, bold=True)
+
+    def _save_quick_limit(self):
+        if not self._selected_cust:
+            return
+        val = float(self.quick_lim_in.value())
+        payload = {"credit_limit": val if val > 0 else None}
+        run_async(
+            api.patch,
+            on_success=lambda _: (show_info(self, "Limit Updated", f"Credit limit updated to {fmt_inr(val) if val > 0 else 'Unlimited'}."), self.on_show()),
+            on_error=lambda m: show_error(self, "Update Failed", m),
+            path=f"/orders/pos_customers/{self._selected_cust['id']}/",
+            json_body=payload,
+        )
+
+    def _reprint_selected(self):
+        from ..widgets.receipt_dialog import ReceiptDialog
+        row = self.orders_tbl.currentRow()
+        if row < 0:
+            show_info(self, "Select Bill", "Select a past bill row to reprint.")
+            return
+        o = self.orders_tbl.item(row, 0).data(Qt.ItemDataRole.UserRole) or {}
+        oid = o.get("id")
+        if oid:
+            run_async(
+                api.get,
+                on_success=lambda full: ReceiptDialog(self, full if isinstance(full, dict) else o).exec(),
+                on_error=lambda _: ReceiptDialog(self, o).exec(),
+                path=f"/admin/orders/{oid}/",
+            )
+
+    def _open_pdf(self):
+        if not self._selected_cust:
+            return
+        cid = self._selected_cust["id"]
+        cname = "".join(ch if ch.isalnum() else "_" for ch in str(self._selected_cust.get("name") or "customer")).strip("_") or "customer"
+
+        def dl():
+            from pathlib import Path
+            from ..config import get_app_data_dir
+            data = api.download_bytes(f"/orders/pos_customers/{cid}/passbook_pdf/")
+            out_dir = get_app_data_dir() / "exports"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            out_path = out_dir / f"{cname}_Passbook_A4.pdf"
+            out_path.write_bytes(data)
+            return str(out_path)
+
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        run_async(
+            dl,
+            on_success=lambda p: QDesktopServices.openUrl(QUrl.fromLocalFile(p)),
+            on_error=lambda m: show_error(self, "Passbook PDF Failed", m),
+        )
+
+    def _reminders_hint(self):
+        show_info(
+            self,
+            "Monthly Pay Later Due Reminders",
+            "Configure automated monthly WhatsApp API reminders inside:\n"
+            "Settings → WhatsApp API → Monthly Pay Later Due Reminder Schedule.\n\n"
+            "Reminders are sent automatically server-side via Meta Cloud API / Interakt / Webhook.",
+        )
+
+    def _add(self):
+        if CustomerDialog(self).exec():
+            self.on_show()
+
+    def _edit(self):
+        if not self._selected_cust:
+            return
+        if CustomerDialog(self, self._selected_cust).exec():
+            self.on_show()
+
+    def _collect(self):
+        if not self._selected_cust:
+            return
+        if CollectPaymentDialog(self, self._selected_cust).exec():
+            self.on_show()
