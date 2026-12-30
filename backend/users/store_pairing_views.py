@@ -406,6 +406,15 @@ class PairDeviceAuthenticatedView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
+        user = request.user
+        rate_key = f'store_pair_auth_rl:{user.id}'
+        tries = int(cache.get(rate_key) or 0)
+        if tries >= 10:
+            return Response(
+                {'error': 'Too many invalid pairing attempts. Please wait a few minutes and try again.'},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+
         otp_raw = re.sub(r'\D+', '', str(request.data.get('otp') or ''))
         device_name = str(request.data.get('device_name') or 'Store Mobile').strip()[:80]
         device_id = str(request.data.get('device_id') or '').strip() or str(uuid.uuid4())
@@ -416,6 +425,7 @@ class PairDeviceAuthenticatedView(APIView):
         otp_key = f'store_pair_otp:{otp_raw}'
         record = cache.get(otp_key)
         if not isinstance(record, dict):
+            cache.set(rate_key, tries + 1, timeout=300)
             return Response({'error': 'Invalid or expired Pairing QR / OTP. Generate a new one on the POS PC.'}, status=status.HTTP_401_UNAUTHORIZED)
 
         from warehouse.models import Store
@@ -424,13 +434,26 @@ class PairDeviceAuthenticatedView(APIView):
             cache.delete(otp_key)
             return Response({'error': 'Store not found.'}, status=status.HTTP_404_NOT_FOUND)
 
-        user = request.user
         role = str(getattr(user, 'role', '') or '').upper()
         if not getattr(user, 'is_superuser', False) and role not in ALLOWED_STORE_APP_ROLES:
             return Response({'error': 'Your role is not permitted on the Store App.'}, status=status.HTTP_403_FORBIDDEN)
 
+        # Strict Multi-Tenant Isolation: employee MUST belong to this exact store or tenant!
+        same_tenant = bool(getattr(user, 'tenant_id', None) and store.tenant_id and user.tenant_id == store.tenant_id)
+        assigned_store = (
+            getattr(user, 'store_id', None) == store.id
+            or (hasattr(user, 'registered_stores') and user.registered_stores.filter(id=store.id).exists())
+        )
+        if not (getattr(user, 'is_superuser', False) or assigned_store or (role in ('ADMIN', 'CEO') and same_tenant)):
+            cache.set(rate_key, tries + 1, timeout=300)
+            return Response(
+                {'error': 'This pairing QR belongs to a different store account.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
         # Single-use OTP consume immediately
         cache.delete(otp_key)
+        cache.delete(rate_key)
         cache.delete(f'revoked_pair_device:{device_id}')
 
         counter_name = str(record.get('counter_name') or 'Counter 1').strip()[:50]
