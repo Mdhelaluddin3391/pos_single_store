@@ -1,7 +1,7 @@
 /** @jsxImportSource react */
 import React from 'react';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
-import { LayoutDashboard, ScanBarcode, PlusSquare, Camera, QrCode, Wallet, PackagePlus } from 'lucide-react-native';
+import { LayoutDashboard, ScanBarcode, PlusSquare, Camera, QrCode, IndianRupee, PackagePlus } from 'lucide-react-native';
 import { useAuthStore } from '../store/useAuthStore';
 import { resolveStoreAppAccess } from '../config/rbac';
 import { withStoreAccessGuard } from '../components/RoleRestrictedScreen';
@@ -32,19 +32,19 @@ const GuardedPosQuickTab = withStoreAccessGuard(
   () => require('../screens/PosQuickCatalogPage').default,
   'canPosItems',
   'Products Restricted',
-  'Product & Pricing editing requires Inventory Manager, Supervisor, or Manager access.'
+  'Product management requires Inventory Manager, Supervisor, or Manager access.'
+);
+const GuardedPricingTab = withStoreAccessGuard(
+  () => require('../screens/StorePricingPage').default,
+  'canManagePricing',
+  'Pricing Restricted',
+  'Store Pricing requires Inventory Manager, Supervisor, or Manager access.'
 );
 const GuardedPosQrTab = withStoreAccessGuard(
   () => require('../screens/PosQrDisplayPage').default,
   'canPosQrDisplay',
   'Counter QR Restricted',
   'Counter UPI QR Display requires Cashier, Supervisor, or Manager access.'
-);
-const GuardedShiftTab = withStoreAccessGuard(
-  () => require('../screens/ShiftAuditPage').default,
-  'canShiftAudit',
-  'Shift Audit Restricted',
-  'Cash Drawer & Shift Audit requires Cashier, Supervisor, or Manager access.'
 );
 
 export default function TabNavigator() {
@@ -99,16 +99,6 @@ export default function TabNavigator() {
           }}
         />
       )}
-      {access.canShiftAudit && (
-        <Tab.Screen
-          name="ShiftAuditTab"
-          component={GuardedShiftTab}
-          options={{
-            tabBarLabel: 'Shift Cash',
-            tabBarIcon: ({ color, size }) => <Wallet color={color} size={size} />,
-          }}
-        />
-      )}
       {access.canPosItems && (
         <Tab.Screen
           name="PosQuickTab"
@@ -116,6 +106,16 @@ export default function TabNavigator() {
           options={{
             tabBarLabel: 'Products',
             tabBarIcon: ({ color, size }) => <PlusSquare color={color} size={size} />,
+          }}
+        />
+      )}
+      {access.canManagePricing && (
+        <Tab.Screen
+          name="PricingTab"
+          component={GuardedPricingTab}
+          options={{
+            tabBarLabel: 'Pricing',
+            tabBarIcon: ({ color, size }) => <IndianRupee color={color} size={size} />,
           }}
         />
       )}

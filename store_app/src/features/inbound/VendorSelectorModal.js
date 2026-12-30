@@ -89,7 +89,7 @@ export function VendorSelectorModal({
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 8 }}>
                 <Handshake size={14} color="#FACC15" />
                 <Text style={{ color: '#FACC15', fontSize: 11, fontWeight: 'bold', textTransform: 'uppercase', letterSpacing: 0.8 }}>
-                  Partners (Consignment / Commission Based)
+                  Consignment Partners (Commission Basis)
                 </Text>
                 <View style={{ backgroundColor: '#27272A', paddingHorizontal: 6, paddingVertical: 1, borderRadius: 10 }}>
                   <Text style={{ color: '#A1A1AA', fontSize: 10, fontWeight: 'bold' }}>{partnersList.length}</Text>
@@ -249,10 +249,10 @@ export function VendorSelectorModal({
               </View>
             )}
 
-            {(!vendorSearch.trim() || 'direct wholesale mandi self cash store open market'.includes(vendorSearch.trim().toLowerCase())) && (
+            {(!vendorSearch.trim() || 'self purchase store owned cash direct supplier'.includes(vendorSearch.trim().toLowerCase())) && (
               <View style={{ marginBottom: 20 }}>
                 <Text style={{ color: '#71717A', fontSize: 11, fontWeight: 'bold', textTransform: 'uppercase', letterSpacing: 0.8, marginBottom: 8 }}>
-                  Direct Store Sourcing (Open Market)
+                  Default Sourcing
                 </Text>
                 <TouchableOpacity
                   activeOpacity={0.7}
@@ -286,14 +286,14 @@ export function VendorSelectorModal({
                     <View style={{ flex: 1 }}>
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                         <Text style={{ color: '#fff', fontSize: 14, fontWeight: 'bold' }}>
-                          Direct Wholesale / Mandi Purchase
+                          Self Purchase (Store Owned)
                         </Text>
                         <View style={{ backgroundColor: 'rgba(0, 230, 118, 0.15)', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4 }}>
                           <Text style={{ color: '#00E676', fontSize: 9, fontWeight: 'bold' }}>100% MARGIN</Text>
                         </View>
                       </View>
                       <Text style={{ color: '#71717A', fontSize: 11, marginTop: 2 }}>
-                        Open Mandi / Cash Purchase • Owned by ExiDash, No Supplier Ledger
+                        100% store-owned stock • No supplier payable
                       </Text>
                     </View>
                   </View>
@@ -311,7 +311,7 @@ export function VendorSelectorModal({
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 8 }}>
                   <Truck size={14} color="#34D399" />
                   <Text style={{ color: '#34D399', fontSize: 11, fontWeight: 'bold', textTransform: 'uppercase', letterSpacing: 0.8 }}>
-                    Wholesale Stockists / Mandi Traders
+                    Suppliers &amp; Distributors
                   </Text>
                   <View style={{ backgroundColor: '#27272A', paddingHorizontal: 6, paddingVertical: 1, borderRadius: 10 }}>
                     <Text style={{ color: '#A1A1AA', fontSize: 10, fontWeight: 'bold' }}>{wholesalersList.length}</Text>

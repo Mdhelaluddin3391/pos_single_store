@@ -1,10 +1,6 @@
 /**
  * Clean Single-Store RBAC for ExiDash Store Companion App.
- * Roles:
- *  - CASHIER            : Paired-counter POS Scan, Live UPI QR, Own Shift & Cash Drawer, Returns Lookup
- *  - INVENTORY_MANAGER  : Products, Pricing, Inbound GRN, Inventory & Cycle Count, POS Scan
- *  - EMPLOYEE           : POS Scan, Inbound GRN, Inventory, Returns Lookup
- *  - STORE_SUPERVISOR / MANAGER / ADMIN / CEO : Full Store Management + All-Counters EOD Cash Audit + Switch Counter
+ * Shift & Cash Drawer auditing lives strictly on Desktop POS (Cash & Accounts).
  */
 
 export const STORE_APP_ALLOWED_ROLES = [
@@ -63,10 +59,9 @@ export function resolveStoreAppAccess(user) {
   const canInventoryAudit = Boolean(!subSuspended && isInventoryOp);
   const canPosScan = Boolean(!subSuspended && (isPosCashier || role === 'INVENTORY_MANAGER' || role === 'EMPLOYEE'));
   const canPosItems = Boolean(!subSuspended && (isSupervisorOrAbove || role === 'INVENTORY_MANAGER' || role === 'EMPLOYEE'));
+  const canManagePricing = Boolean(!subSuspended && (isSupervisorOrAbove || role === 'INVENTORY_MANAGER'));
   const canPosQrDisplay = Boolean(!subSuspended && isPosCashier);
   const canCustomerReturn = Boolean(!subSuspended && (isPosCashier || role === 'EMPLOYEE'));
-  const canShiftAudit = Boolean(!subSuspended && (isPosCashier || isSupervisorOrAbove));
-  const canViewAllCounters = Boolean(!subSuspended && isSupervisorOrAbove);
   const canSwitchCounter = Boolean(!subSuspended && isSupervisorOrAbove);
   const canHandleVendorPO = Boolean(!subSuspended && isInventoryOp);
 
@@ -95,10 +90,11 @@ export function resolveStoreAppAccess(user) {
     canInventoryAudit,
     canPosScan,
     canPosItems,
+    canManagePricing,
     canPosQrDisplay,
     canCustomerReturn,
-    canShiftAudit,
-    canViewAllCounters,
+    canShiftAudit: false,
+    canViewAllCounters: false,
     canSwitchCounter,
     canHandleVendorPO,
     canCreateTaxonomy,

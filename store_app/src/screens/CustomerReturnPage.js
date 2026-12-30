@@ -151,13 +151,13 @@ export default function CustomerReturnPage({ navigation }) {
 
       {!orderData ? (
         <View style={styles.searchContainer}>
-          <Text style={styles.searchLabel}>Scan Bill or Enter Order ID</Text>
+          <Text style={styles.searchLabel}>Scan Bill QR or Enter Invoice Number</Text>
           <UniversalScanner
             value={searchInput}
             onChange={(e) => setSearchInput(e?.target?.value || '')}
             onChangeText={(text) => setSearchInput(text)}
             onSubmit={handleSearch}
-            placeholder="ED-POS-... or ED-ORD-..."
+            placeholder="Scan receipt QR or enter invoice ID…"
             icon={Search}
           />
           <TouchableOpacity 
@@ -216,12 +216,18 @@ export default function CustomerReturnPage({ navigation }) {
                 <Text style={styles.itemDetailText}>Refund Val: ₹{item.price_paid_per_unit}</Text>
               </View>
 
-              {(!item.is_eligible || item.quantity_already_processed >= item.quantity_purchased) && (
+              {(!item.is_eligible || item.quantity_already_processed >= item.quantity_purchased) ? (
                 <View style={styles.statusBadge}>
                   <Text style={styles.statusText}>
                     {item.policy_type === 'NON_RETURNABLE' || !item.is_exchangeable ? 'Non-Returnable' : 
                      item.is_expired ? `Expired (>${item.return_window_days || 7} Days)` : 
                      'Fully Processed'}
+                  </Text>
+                </View>
+              ) : (
+                <View style={[styles.statusBadge, { backgroundColor: '#0D3324', borderColor: '#16A34A', borderWidth: 1 }]}>
+                  <Text style={[styles.statusText, { color: '#4ADE80' }]}>
+                    Returnable · Tap to Process
                   </Text>
                 </View>
               )}

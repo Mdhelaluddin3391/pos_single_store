@@ -19,14 +19,16 @@ export default function InventoryPricingPage({ navigation: propNavigation }) {
   }
   const navigation = propNavigation || hookNav;
   const user = useAuthStore((s) => s.user);
+  const pairedStore = useAuthStore((s) => s.pairedStore);
   const activeStoreObj = Array.isArray(user?.registered_stores_details)
     ? user.registered_stores_details.find((s) => Number(s.id) === Number(user?.store))
     : null;
+  const isBinTrackingEnabled = Boolean(pairedStore?.bin_tracking_enabled ?? activeStoreObj?.bin_tracking_enabled ?? false);
   const isGlobalAdminUser = user?.role === 'ADMIN' || user?.role === 'CEO' || user?.is_superuser;
-  const isMegaStore = activeStoreObj?.store_type === 'MEGA_STORE';
-  const isSuperStore = activeStoreObj?.store_type === 'SUPER_STORE' || activeStoreObj?.store_type === 'RETAIL_STORE';
-  const hasMegaHub = Boolean(user?.system_has_mega_store ?? (Array.isArray(user?.registered_stores_details) && user.registered_stores_details.some((s) => s.store_type === 'MEGA_STORE')));
-  const isDarkPriceLocked = !isGlobalAdminUser && hasMegaHub && (activeStoreObj?.store_type || 'DARK_STORE') !== 'MEGA_STORE';
+  const isMegaStore = false;
+  const isSuperStore = true;
+  const hasMegaHub = false;
+  const isDarkPriceLocked = false;
   const [activeTab, setActiveTab] = useState('SKU'); // 'SKU', 'BIN', 'CYCLE'
   
   // Shared
@@ -548,14 +550,14 @@ export default function InventoryPricingPage({ navigation: propNavigation }) {
             </View>
             <View>
               <Text className="text-white font-black text-lg tracking-tight">
-                {isMegaStore ? 'Hub Inventory & Bins' : 'Inventory & Pricing'}
+                {isBinTrackingEnabled ? 'Inventory & Bins' : 'Inventory & Cycle Count'}
               </Text>
               <Text className="text-gray-400 text-[11px] font-medium">
-                {isMegaStore ? 'Mega Hub batches, shelf bins & cycle counts' : 'Scan barcodes, audit bins & cycle counts'}
+                {isBinTrackingEnabled ? 'Scan bins or SKUs for stock & cycle counts' : 'Scan product GTIN/SKU directly for stock & cycle count'}
               </Text>
             </View>
           </View>
-          {activeTab === 'CYCLE' && (
+          {isBinTrackingEnabled && activeTab === 'CYCLE' && (
             <TouchableOpacity 
               onPress={() => setActiveTab('BIN')}
               className="px-2.5 py-1.5 rounded-lg bg-gray-800 border border-gray-700 flex-row items-center gap-1"
@@ -566,7 +568,8 @@ export default function InventoryPricingPage({ navigation: propNavigation }) {
           )}
         </View>
 
-        {/* Nested Segmented Tabs: 1 for SKU, 1 for Shelf Bins */}
+        {/* Show Bin tab strictly when Rack / Bin Tracking is enabled in Store Settings */}
+        {isBinTrackingEnabled && (
         <View className="flex-row bg-[#101522] p-1 rounded-xl border border-gray-800">
           <TouchableOpacity 
             onPress={() => setActiveTab('SKU')}
@@ -575,7 +578,7 @@ export default function InventoryPricingPage({ navigation: propNavigation }) {
           >
             <Barcode size={15} color={activeTab === 'SKU' ? '#FFFFFF' : '#9CA3AF'} />
             <Text className={`font-bold text-xs ${activeTab === 'SKU' ? 'text-white' : 'text-gray-400'}`}>
-              {isMegaStore ? 'Hub SKUs & Batches' : 'SKU & Pricing'}
+              SKU &amp; Cycle Count
             </Text>
           </TouchableOpacity>
 
@@ -586,10 +589,11 @@ export default function InventoryPricingPage({ navigation: propNavigation }) {
           >
             <Box size={15} color={activeTab === 'BIN' ? '#FFFFFF' : '#9CA3AF'} />
             <Text className={`font-bold text-xs ${activeTab === 'BIN' ? 'text-white' : 'text-gray-400'}`}>
-              Shelf Bins & Count
+              Shelf Bins &amp; Count
             </Text>
           </TouchableOpacity>
         </View>
+        )}
       </View>
 
       {/* SKU TAB: Virtualized FlatList (High Performance) */}

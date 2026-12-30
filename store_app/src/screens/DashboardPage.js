@@ -10,7 +10,7 @@ import {
   RefreshCcw,
   PlusSquare,
   QrCode,
-  Wallet,
+  IndianRupee,
   PackagePlus,
   AlertTriangle,
   Boxes,
@@ -34,9 +34,9 @@ export default function DashboardPage({ navigation }) {
     canInventoryAudit,
     canPosScan,
     canPosItems,
+    canManagePricing,
     canPosQrDisplay,
     canCustomerReturn,
-    canShiftAudit,
     roleMeta,
     facilityMismatchReason,
   } = access;
@@ -44,21 +44,14 @@ export default function DashboardPage({ navigation }) {
   const storeName = pairedStore?.name || activeStore?.name || 'Retail Store';
   const binEnabled = Boolean(pairedStore?.bin_tracking_enabled ?? activeStore?.bin_tracking_enabled ?? false);
 
-  const [metrics, setMetrics] = useState({ pending_putaways: 0, open_pos: 0 });
+  const [openPos, setOpenPos] = useState(0);
   const [loading, setLoading] = useState(false);
 
   const fetchMetrics = async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const [putawayRes, poList] = await Promise.all([
-        canInbound && binEnabled
-          ? api.procurement.getPutawayQueue().catch(() => ({ queue: [] }))
-          : Promise.resolve({ queue: [] }),
-        canInbound ? api.procurement.getRecentPOs().catch(() => []) : Promise.resolve([]),
-      ]);
-      const newPutaways = Array.isArray(putawayRes?.queue) ? putawayRes.queue.length : (putawayRes?.total_pending_items || 0);
-      const newOpenPos = Array.isArray(poList) ? poList.filter((p) => p.status !== 'COMPLETED').length : 0;
-      setMetrics({ pending_putaways: newPutaways, open_pos: newOpenPos });
+      const poList = canInbound ? await api.procurement.getRecentPOs().catch(() => []) : [];
+      setOpenPos(Array.isArray(poList) ? poList.filter((p) => p.status !== 'COMPLETED').length : 0);
     } catch {
       if (!silent) {
         useToastStore.getState().showToast('Could not refresh dashboard. Check connection.', 'error');
@@ -75,7 +68,7 @@ export default function DashboardPage({ navigation }) {
         if (AppState.currentState === 'active') fetchMetrics(true);
       }, 20000);
       return () => clearInterval(interval);
-    }, [canInbound, binEnabled])
+    }, [canInbound])
   );
 
   const cards = [
@@ -97,30 +90,28 @@ export default function DashboardPage({ navigation }) {
       icon: <QrCode size={22} color="#34D399" />,
       onPress: () => navigation.navigate('PosQrDisplay'),
     },
-    canShiftAudit && {
-      key: 'shift',
-      title: 'Shift & Cash Drawer Audit',
-      sub: access.canViewAllCounters
-        ? 'Open/close drawer, cash in/out & all-counters EOD audit'
-        : `Open/close ${counterName} drawer & record cash count`,
-      color: '#FBBF24',
-      border: '#593E12',
-      icon: <Wallet size={22} color="#FBBF24" />,
-      onPress: () => navigation.navigate('ShiftAudit'),
-    },
     canPosItems && {
       key: 'products',
-      title: 'Products & Pricing',
-      sub: 'Add items, update MRP/selling price, barcodes & search tags',
+      title: 'Products',
+      sub: 'Add & edit Product Master (Name, GTIN, SKU, GST, HSN)',
       color: '#60A5FA',
       border: '#1E3A5F',
       icon: <PlusSquare size={22} color="#60A5FA" />,
       onPress: () => navigation.navigate('PosQuickCatalog'),
     },
+    canManagePricing && {
+      key: 'pricing',
+      title: 'Store Pricing',
+      sub: 'Update MRP, Purchase Cost, Selling Price & Margins',
+      color: '#4ADE80',
+      border: '#1E4D31',
+      icon: <IndianRupee size={22} color="#4ADE80" />,
+      onPress: () => navigation.navigate('StorePricing'),
+    },
     canInbound && {
       key: 'inbound',
       title: 'Inbound / GRN Receiving',
-      sub: `Receive supplier deliveries & stock batches${metrics.open_pos > 0 ? ` (${metrics.open_pos} open POs)` : ''}`,
+      sub: `Receive Self Purchase, Supplier or Partner stock${openPos > 0 ? ` (${openPos} open POs)` : ''}`,
       color: '#93C5FD',
       border: '#1E3A5F',
       icon: <PackagePlus size={22} color="#93C5FD" />,
@@ -129,7 +120,9 @@ export default function DashboardPage({ navigation }) {
     canInventoryAudit && {
       key: 'inventory',
       title: binEnabled ? 'Inventory & Bin Audit' : 'Inventory & Cycle Count',
-      sub: 'Live stock quantities, expiry alerts & physical stock checks',
+      sub: binEnabled
+        ? 'Scan bins or SKUs for stock checks & cycle counts'
+        : 'Scan product GTIN/SKU directly for stock & cycle count',
       color: '#C084FC',
       border: '#3B2560',
       icon: <Boxes size={22} color="#C084FC" />,
@@ -138,7 +131,7 @@ export default function DashboardPage({ navigation }) {
     canCustomerReturn && {
       key: 'returns',
       title: 'Customer Returns',
-      sub: 'Scan invoice QR to verify returnable items & process refunds',
+      sub: 'Scan bill QR to check returnable items & process refunds',
       color: '#38BDF8',
       border: '#1E3A5F',
       icon: <RefreshCcw size={22} color="#38BDF8" />,

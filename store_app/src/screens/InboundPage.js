@@ -1254,7 +1254,7 @@ export default function InboundPage({ navigation, route }) {
                   Inbound Source / Supplier
                 </Text>
                 <Text style={{ color: '#fff', fontSize: 13, fontWeight: 'bold' }} numberOfLines={1}>
-                  {selectedVendor ? selectedVendor.name : 'Direct Wholesale / Mandi Purchase'}
+                  {selectedVendor ? selectedVendor.name : 'Self Purchase (Store Owned)'}
                 </Text>
               </View>
             </View>
@@ -1465,7 +1465,7 @@ export default function InboundPage({ navigation, route }) {
                             ? `Company Distributor • ${selectedVendor.credit_period_days || 15} Days Credit Terms`
                             : 'Wholesale Stockist • 100% Store Owned Stock'
                       ) : (
-                        'Direct Mandi / Cash Purchase (100% Store Owned Margin)'
+                        'Self Purchase (100% Store-Owned Stock)'
                       )}
                     </Text>
                   </View>
@@ -1549,7 +1549,7 @@ export default function InboundPage({ navigation, route }) {
                   Consignment Partner Stock (No Upfront Purchase Price)
                 </Text>
                 <Text style={{ color: '#D4D4D8', fontSize: 11, lineHeight: 16 }}>
-                  {selectedVendor.name} ke maal par {parseFloat(selectedVendor.default_commission_percentage || 0)}% commission sale ke baad settle hoga — inbound par purchase cost daalne ki zaroorat nahi hai.
+                  {selectedVendor.name} commission ({parseFloat(selectedVendor.default_commission_percentage || 0)}%) settles after sale — no upfront purchase cost required.
                 </Text>
               </View>
             ) : (

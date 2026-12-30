@@ -1111,6 +1111,7 @@ class PosBillingModule(QWidget):
         self._by_extra_gtin: dict[str, dict] = {}
         self._by_plu: dict[str, dict] = {}
         self._scanner_probe_busy = False
+        self._scan_poll_busy = False
         self._last_disp_sig = None
         self.cust_phone.textChanged.connect(lambda _: self._reward_timer.start(450))
         self.scan_input.textChanged.connect(self._track_keystroke_speed)
@@ -1576,13 +1577,23 @@ class PosBillingModule(QWidget):
             run_async(self._fetch_catalog, on_success=self._set_catalog, on_error=self._load_offline_cache, store_id=sid)
             run_async(self._sync_offline_cache, on_success=lambda _: self._refresh_sync_badge(), on_error=lambda _: None, store_id=sid)
         if self._mobile_scan_enabled and not self._scan_timer.isActive():
-            self._scan_timer.start(2200)
+            self._scan_timer.start(900)
             self._poll_remote_scans()
         if not self._dev_timer.isActive():
             self._dev_timer.start(6000)
         if not self._focus_timer.isActive():
             self._focus_timer.start(1200)
         self._refresh_scanner_devices()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if getattr(self, "_mobile_scan_enabled", True) and hasattr(self, "_scan_timer") and not self._scan_timer.isActive():
+            self._scan_timer.start(900)
+            self._poll_remote_scans()
+        if hasattr(self, "_dev_timer") and not self._dev_timer.isActive():
+            self._dev_timer.start(6000)
+        if hasattr(self, "_focus_timer") and not self._focus_timer.isActive():
+            self._focus_timer.start(1200)
 
     def hideEvent(self, event):
         for t in ("_scan_timer", "_dev_timer", "_focus_timer"):
@@ -1608,22 +1619,24 @@ class PosBillingModule(QWidget):
     def _set_mobile_scan(self, on: bool):
         self._mobile_scan_enabled = bool(on)
         if on:
-            self._scan_timer.start(2200)
+            self._scan_timer.start(900)
             self._poll_remote_scans()
         else:
             self._scan_timer.stop()
         self._update_scanner_pills()
 
     def _poll_remote_scans(self):
-        if not self._mobile_scan_enabled:
+        if not self._mobile_scan_enabled or getattr(self, "_scan_poll_busy", False):
             return
         sid = load_config().get("active_store_id")
         if sid:
+            self._scan_poll_busy = True
             cname = str(load_config().get("terminal_name") or "Counter 1").strip()
             run_async(
                 api.get,
                 on_success=self._on_remote_scans,
                 on_error=lambda _: self._on_remote_scan_err(),
+                on_finished=lambda: setattr(self, "_scan_poll_busy", False),
                 path="/orders/pos_remote_scan/",
                 params={"store_id": sid, "counter_name": cname},
                 timeout=4.0,
@@ -1639,14 +1652,18 @@ class PosBillingModule(QWidget):
         if not isinstance(scans, list):
             self._update_scanner_pills()
             return
+        now_ts = time.time()
         if not self._scan_primed:
+            # Mark only scans older than 30s as already seen so fresh scans sent
+            # right before opening POS Billing still land straight into the cart.
             for sc in scans:
-                self._seen_scan_ids.add(str(sc.get("id") or f"{sc.get('barcode')}|{sc.get('timestamp') or sc.get('created_at')}"))
+                ts = float(sc.get("timestamp") or 0)
+                if not ts or (now_ts - ts) > 30.0:
+                    self._seen_scan_ids.add(str(sc.get("scan_id") or sc.get("id") or f"{sc.get('barcode')}|{ts}"))
             self._scan_primed = True
-            self._update_scanner_pills()
-            return
-        for sc in scans:
-            key = str(sc.get("id") or f"{sc.get('barcode')}|{sc.get('timestamp') or sc.get('created_at')}")
+        # Process oldest -> newest so scan order matches phone camera order
+        for sc in reversed(scans):
+            key = str(sc.get("scan_id") or sc.get("id") or f"{sc.get('barcode')}|{sc.get('timestamp') or sc.get('created_at')}")
             if key in self._seen_scan_ids:
                 continue
             self._seen_scan_ids.add(key)

@@ -274,38 +274,38 @@ class _AppTitleBar(QFrame):
         self._sub = sub
         self._dark = dark
         self._drag_offset = None
-        self.setFixedHeight(42)
+        self.setFixedHeight(32)
         self.setStyleSheet(
-            "QFrame { background: #121D30; border-bottom: 1px solid #24344F; }"
+            "QFrame { background: #11151C; border-bottom: 1px solid #232936; }"
             if dark
             else "QFrame { background: #FFFFFF; border-bottom: 1px solid #E2E8F0; }"
         )
 
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(10, 0, 8, 0)
-        lay.setSpacing(8)
+        lay.setContentsMargins(8, 0, 6, 0)
+        lay.setSpacing(6)
 
-        back_btn = QPushButton("  ← Back to Desktop")
+        back_btn = QPushButton("← Desktop")
         back_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        back_btn.setFixedHeight(28)
+        back_btn.setFixedHeight(22)
         back_btn.setStyleSheet(
-            "QPushButton { background: #172B4D; color: #FFFFFF; border: none; "
-            "border-radius: 7px; font-size: 11.5px; font-weight: 700; padding: 0 12px; }"
-            "QPushButton:hover { background: #213A63; }"
+            "QPushButton { background: #1C222D; color: #E2E8F0; border: 1px solid #2E3646; "
+            "border-radius: 6px; font-size: 11px; font-weight: 600; padding: 0 9px; }"
+            "QPushButton:hover { background: #252D3B; }"
         )
         back_btn.clicked.connect(on_back)
         lay.addWidget(back_btn)
 
         ico_lbl = QLabel()
-        ico_lbl.setFixedSize(22, 22)
+        ico_lbl.setFixedSize(18, 18)
         ico_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        ico_lbl.setStyleSheet(f"background: {accent}; border-radius: 6px; border: none;")
-        ico_lbl.setPixmap(svg_pixmap(icon_name, "#FFFFFF", 13))
+        ico_lbl.setStyleSheet(f"background: {accent}; border-radius: 5px; border: none;")
+        ico_lbl.setPixmap(svg_pixmap(icon_name, "#FFFFFF", 11))
         lay.addWidget(ico_lbl)
 
         win_title = QLabel(label)
         win_title.setStyleSheet(
-            f"font-size: 13px; font-weight: 700; color: {'#F8FAFC' if dark else '#172B4D'}; border: none;"
+            f"font-size: 12px; font-weight: 700; color: {'#E2E8F0' if dark else '#172B4D'}; border: none;"
         )
         lay.addWidget(win_title)
         lay.addStretch()
@@ -661,11 +661,15 @@ class MainWindow(QMainWindow):
         self.desktop_canvas.lower()
 
     def _build_menu(self):
+        # Hide redundant File/Apps/Window/Help bar — all actions live in Start Menu & desktop icons.
+        # Keep key shortcuts registered directly on MainWindow so Ctrl+M / Ctrl+Q / F11 / Ctrl+2..9 work.
         mb = self.menuBar()
+        mb.setVisible(False)
         fm = mb.addMenu("File")
         a_desk = QAction("Show Desktop", self)
         a_desk.setShortcut(QKeySequence("Ctrl+M"))
         a_desk.triggered.connect(self._show_desktop)
+        self.addAction(a_desk)
         fm.addAction(a_desk)
         fm.addSeparator()
         a_out = QAction("Sign Out", self)
@@ -674,6 +678,7 @@ class MainWindow(QMainWindow):
         a_quit = QAction("Quit", self)
         a_quit.setShortcut(QKeySequence("Ctrl+Q"))
         a_quit.triggered.connect(self.close)
+        self.addAction(a_quit)
         fm.addAction(a_quit)
 
         am = mb.addMenu("Apps")
@@ -924,6 +929,9 @@ class MainWindow(QMainWindow):
             sm = w.findChild(SettingsModule) if w else None
             if sm and settings_tab is not None:
                 sm.open_billing_tab() if settings_tab == 5 else sm.tabs.setCurrentIndex(settings_tab)
+            pos_w = w.findChild(PosBillingModule) if w else None
+            if pos_w and hasattr(pos_w, "on_show"):
+                pos_w.on_show()
             return
 
         _id, label, icon_name, c1, _c2, _sc, cls, start_max = APP_MAP[app_id]

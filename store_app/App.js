@@ -51,11 +51,11 @@ const GuardedPosQrDisplay = withStoreAccessGuard(
   'Counter QR Display Restricted',
   'Counter UPI QR Display requires Cashier, Supervisor, or Manager access.'
 );
-const GuardedShiftAudit = withStoreAccessGuard(
-  () => require('./src/screens/ShiftAuditPage').default,
-  'canShiftAudit',
-  'Shift Audit Restricted',
-  'Cash Drawer & Shift Audit requires Cashier, Supervisor, or Manager access.'
+const GuardedStorePricing = withStoreAccessGuard(
+  () => require('./src/screens/StorePricingPage').default,
+  'canManagePricing',
+  'Pricing Restricted',
+  'Store Pricing requires Inventory Manager, Supervisor, or Manager access.'
 );
 
 function RootNavigator({ user }) {
@@ -72,7 +72,7 @@ function RootNavigator({ user }) {
           <Stack.Screen name="PosQuickCatalog" component={GuardedPosQuickCatalog} />
           <Stack.Screen name="CustomerReturn" component={GuardedCustomerReturn} />
           <Stack.Screen name="PosQrDisplay" component={GuardedPosQrDisplay} />
-          <Stack.Screen name="ShiftAudit" component={GuardedShiftAudit} />
+          <Stack.Screen name="StorePricing" component={GuardedStorePricing} />
         </>
       ) : (
         <Stack.Screen name="Login" component={LoginPage} />
