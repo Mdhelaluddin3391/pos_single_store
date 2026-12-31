@@ -16,7 +16,7 @@ _defaults_cache: dict | None = None
 
 DEFAULT_SERVER_URL = os.environ.get(
     "EXIDASH_SERVER_URL",
-    "http://localhost:8010",
+    "https://exidash.feroxtimes.com",
 ).rstrip("/")
 
 
