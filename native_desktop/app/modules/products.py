@@ -6,7 +6,7 @@ Strict separation of concerns:
 Stock receiving, batches & expiry live in Inventory & GRN (never cluttering Product Master!).
 """
 import csv
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -35,7 +35,7 @@ from ..feature_flags import (
     subscribe_settings_change,
     unsubscribe_settings_change,
 )
-from ..hardware import print_barcode_labels
+from ..hardware import lookup_offline_catalog, print_barcode_labels
 from ..utils.weight_barcode import (
     build_weight_ean13,
     format_preset_qty,
@@ -597,10 +597,26 @@ class ProductsModule(QWidget):
         actions.addWidget(make_btn("Export CSV…", "", self._export_csv))
         actions.addWidget(make_btn("Edit", "", self._edit_selected))
         actions.addWidget(make_btn("Delete", "DangerBtn", self._delete_selected))
-        actions.addWidget(make_btn("Refresh", "", self.on_show, icon_name="refresh"))
+        actions.addWidget(make_btn("Refresh", "", lambda: self.on_show(force=True), icon_name="refresh"))
         root.addLayout(hdr)
 
         self.tabs = QTabWidget()
+        self._dirty_master = True
+        self._dirty_pricing = True
+        self._dirty_loose = True
+        self._meta_loaded = False
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(120)
+        self._search_timer.timeout.connect(self._render)
+        self._price_search_timer = QTimer(self)
+        self._price_search_timer.setSingleShot(True)
+        self._price_search_timer.setInterval(120)
+        self._price_search_timer.timeout.connect(self._render_pricing)
+        self._loose_search_timer = QTimer(self)
+        self._loose_search_timer.setSingleShot(True)
+        self._loose_search_timer.setInterval(120)
+        self._loose_search_timer.timeout.connect(self._render_loose)
         root.addWidget(self.tabs, 1)
 
         # Tab 1: Product Master ONLY (no selling price / opening stock clutter!)
@@ -610,7 +626,7 @@ class ProductsModule(QWidget):
         l1.setSpacing(8)
         self.search_in = QLineEdit()
         self.search_in.setPlaceholderText("Search product master by name, GTIN, SKU, category, or brand…")
-        self.search_in.textChanged.connect(self._render)
+        self.search_in.textChanged.connect(lambda _: self._search_timer.start())
         l1.addWidget(self.search_in)
         self.table = make_table(
             ["Product Name", "GTIN", "SKU ID", "Extra GTINs", "Category", "Brand", "Unit", "MRP", "GST %", "HSN", "Returnable", "Loose"],
@@ -647,7 +663,7 @@ class ProductsModule(QWidget):
         pb = QHBoxLayout()
         self.price_search = QLineEdit()
         self.price_search.setPlaceholderText("Search by product name or barcode to update selling price / margin…")
-        self.price_search.textChanged.connect(self._render_pricing)
+        self.price_search.textChanged.connect(lambda _: self._price_search_timer.start())
         pb.addWidget(self.price_search, 1)
         pb.addWidget(make_btn("Edit Pricing", "SuccessBtn", self._edit_pricing))
         l3.addLayout(pb)
@@ -668,7 +684,7 @@ class ProductsModule(QWidget):
         lb = QHBoxLayout()
         self.loose_search = QLineEdit()
         self.loose_search.setPlaceholderText("Search loose items by name, PLU code, GTIN, SKU, category, or brand…")
-        self.loose_search.textChanged.connect(self._render_loose)
+        self.loose_search.textChanged.connect(lambda _: self._loose_search_timer.start())
         lb.addWidget(self.loose_search, 1)
         lb.addWidget(make_btn("Edit Base Rate", "", self._edit_loose_rate))
         lb.addWidget(make_btn("Print Weight Sticker (20…)", "PrimaryBtn", self._print_loose_sticker, icon_name="barcode"))
@@ -683,8 +699,17 @@ class ProductsModule(QWidget):
         self.loose_tbl.doubleClicked.connect(lambda _: self._print_loose_sticker())
         l4.addWidget(self.loose_tbl, 1)
         self.tabs.addTab(t4, "Loose && Bulk Items")
+        self.tabs.currentChanged.connect(self._on_tab_changed)
         self._apply_feature_flags()
         subscribe_settings_change(self._apply_feature_flags)
+
+    def _on_tab_changed(self, idx: int):
+        if idx == 0 and self._dirty_master:
+            self._render()
+        elif idx == 2 and self._dirty_pricing:
+            self._render_pricing()
+        elif idx == 3 and self._dirty_loose:
+            self._render_loose()
 
     def _apply_feature_flags(self, store_data: dict | None = None):
         feats = resolve_features(store_data)
@@ -695,28 +720,42 @@ class ProductsModule(QWidget):
         if not self.tabs.isTabVisible(self.tabs.currentIndex()):
             self.tabs.setCurrentIndex(0)
 
-    def on_show(self):
+    def on_show(self, force: bool = False):
         sid = load_config().get("active_store_id")
         self._apply_feature_flags()
-        params = {"page_size": 300}
+        # Instant <15ms render from local SQLite cache while refreshing full list in background!
+        if not self.items:
+            cached = lookup_offline_catalog("", limit=5000)
+            if cached:
+                self.items = [it for it in cached if it.get("pos_item_id") or it.get("id")]
+                self._dirty_master = self._dirty_pricing = self._dirty_loose = True
+                self._on_tab_changed(self.tabs.currentIndex())
+        params = {"page_size": 1000}
         if sid:
             params["store"] = sid
-            run_async(api.get, on_success=self._on_store_cfg, on_error=lambda _: None, path=f"/admin/stores/{sid}/")
         run_async(api.get, on_success=self._on_loaded, on_error=lambda m: show_error(self, "Products Error", m), path="/pos/items/", params=params)
-        run_async(api.get, on_success=self._on_cats, on_error=lambda _: None, path="/admin/categories/")
-        run_async(api.get, on_success=self._on_brands, on_error=lambda _: None, path="/admin/brands/")
+        if force or not self._meta_loaded:
+            self._meta_loaded = True
+            if sid:
+                run_async(api.get, on_success=self._on_store_cfg, on_error=lambda _: None, path=f"/admin/stores/{sid}/")
+            run_async(api.get, on_success=self._on_cats, on_error=lambda _: None, path="/admin/categories/")
+            run_async(api.get, on_success=self._on_brands, on_error=lambda _: None, path="/admin/brands/")
 
     def _on_store_cfg(self, data):
         if isinstance(data, dict):
             persist_store_features_locally(data)
             self._apply_feature_flags(data)
-            self._render_loose()
+            if self.tabs.currentIndex() == 3:
+                self._render_loose()
+            else:
+                self._dirty_loose = True
 
     def _on_loaded(self, data):
         self.items = unwrap_list(data)
-        self._render()
-        self._render_pricing()
-        self._render_loose()
+        self._dirty_master = True
+        self._dirty_pricing = True
+        self._dirty_loose = True
+        self._on_tab_changed(self.tabs.currentIndex())
 
     def _on_cats(self, data):
         self.categories = unwrap_list(data)
@@ -733,6 +772,7 @@ class ProductsModule(QWidget):
             set_cell(self.brand_tbl, i, 1, str(b.get("slug") or b.get("id") or "—"))
 
     def _render(self):
+        self._dirty_master = False
         q = self.search_in.text().strip().lower()
         rows = [
             it for it in self.items
@@ -745,50 +785,60 @@ class ProductsModule(QWidget):
             or q in str(it.get("brand_name") or "").lower()
             or q in str(it.get("search_keywords") or "").lower()
         ]
-        self.table.setRowCount(len(rows))
-        for i, it in enumerate(rows):
-            ret = bool(it.get("is_returnable", True))
-            ret_txt = f"Yes ({it.get('return_window_days', 7)}d)" if ret else "No"
-            extras = it.get("extra_gtins") or []
-            set_cell(self.table, i, 0, it.get("name") or "—", bold=True, user_data=it)
-            set_cell(self.table, i, 1, it.get("barcode") or "—")
-            set_cell(self.table, i, 2, it.get("sku") or it.get("barcode") or "—")
-            set_cell(self.table, i, 3, f"+{len(extras)}" if extras else "—", align_right=True, bold=bool(extras), color="#16A34A" if extras else None)
-            set_cell(self.table, i, 4, it.get("category_name") or "—")
-            set_cell(self.table, i, 5, it.get("brand_name") or "—")
-            set_cell(self.table, i, 6, it.get("unit") or "pcs")
-            set_cell(self.table, i, 7, fmt_inr(it.get("mrp") or 0), align_right=True)
-            set_cell(self.table, i, 8, f"{float(it.get('gst_rate') or 0):g}%", align_right=True)
-            set_cell(self.table, i, 9, it.get("hsn_code") or "—")
-            set_cell(self.table, i, 10, ret_txt, color="#4ADE80" if ret else "#F87171", bold=True)
-            set_cell(self.table, i, 11, "Yes" if it.get("is_loose_item") else "No")
+        self.table.setUpdatesEnabled(False)
+        try:
+            self.table.setRowCount(len(rows))
+            for i, it in enumerate(rows):
+                ret = bool(it.get("is_returnable", True))
+                ret_txt = f"Yes ({it.get('return_window_days', 7)}d)" if ret else "No"
+                extras = it.get("extra_gtins") or []
+                set_cell(self.table, i, 0, it.get("name") or "—", bold=True, user_data=it)
+                set_cell(self.table, i, 1, it.get("barcode") or "—")
+                set_cell(self.table, i, 2, it.get("sku") or it.get("barcode") or "—")
+                set_cell(self.table, i, 3, f"+{len(extras)}" if extras else "—", align_right=True, bold=bool(extras), color="#16A34A" if extras else None)
+                set_cell(self.table, i, 4, it.get("category_name") or "—")
+                set_cell(self.table, i, 5, it.get("brand_name") or "—")
+                set_cell(self.table, i, 6, it.get("unit") or "pcs")
+                set_cell(self.table, i, 7, fmt_inr(it.get("mrp") or 0), align_right=True)
+                set_cell(self.table, i, 8, f"{float(it.get('gst_rate') or 0):g}%", align_right=True)
+                set_cell(self.table, i, 9, it.get("hsn_code") or "—")
+                set_cell(self.table, i, 10, ret_txt, color="#4ADE80" if ret else "#F87171", bold=True)
+                set_cell(self.table, i, 11, "Yes" if it.get("is_loose_item") else "No")
+        finally:
+            self.table.setUpdatesEnabled(True)
 
     def _render_pricing(self):
+        self._dirty_pricing = False
         q = self.price_search.text().strip().lower()
         rows = [
             it for it in self.items
             if not q or q in str(it.get("name") or "").lower() or q in str(it.get("barcode") or "").lower() or q in str(it.get("sku") or "").lower() or q in str(it.get("search_keywords") or "").lower()
         ]
-        self.price_tbl.setRowCount(len(rows))
-        for i, it in enumerate(rows):
-            mrp = float(it.get("mrp") or 0)
-            cost = float(it.get("purchase_cost") or 0)
-            sell = float(it.get("selling_price") or 0)
-            margin_rs = sell - cost
-            margin_pct = (margin_rs / sell * 100.0) if sell > 0 else 0.0
-            mcol = "#F87171" if (cost > 0 and sell < cost) else ("#4ADE80" if margin_pct >= 10 else "#FBBF24")
-            set_cell(self.price_tbl, i, 0, it.get("name") or "—", bold=True, user_data=it)
-            set_cell(self.price_tbl, i, 1, it.get("barcode") or "—")
-            set_cell(self.price_tbl, i, 2, it.get("sku") or it.get("barcode") or "—")
-            set_cell(self.price_tbl, i, 3, it.get("category_name") or "—")
-            set_cell(self.price_tbl, i, 4, it.get("brand_name") or "—")
-            set_cell(self.price_tbl, i, 5, fmt_inr(mrp), align_right=True)
-            set_cell(self.price_tbl, i, 6, fmt_inr(cost), align_right=True)
-            set_cell(self.price_tbl, i, 7, fmt_inr(sell), align_right=True, bold=True)
-            set_cell(self.price_tbl, i, 8, fmt_inr(margin_rs), align_right=True, color=mcol, bold=True)
-            set_cell(self.price_tbl, i, 9, f"{margin_pct:.1f}%", align_right=True, color=mcol, bold=True)
+        self.price_tbl.setUpdatesEnabled(False)
+        try:
+            self.price_tbl.setRowCount(len(rows))
+            for i, it in enumerate(rows):
+                mrp = float(it.get("mrp") or 0)
+                cost = float(it.get("purchase_cost") or 0)
+                sell = float(it.get("selling_price") or 0)
+                margin_rs = sell - cost
+                margin_pct = (margin_rs / sell * 100.0) if sell > 0 else 0.0
+                mcol = "#F87171" if (cost > 0 and sell < cost) else ("#4ADE80" if margin_pct >= 10 else "#FBBF24")
+                set_cell(self.price_tbl, i, 0, it.get("name") or "—", bold=True, user_data=it)
+                set_cell(self.price_tbl, i, 1, it.get("barcode") or "—")
+                set_cell(self.price_tbl, i, 2, it.get("sku") or it.get("barcode") or "—")
+                set_cell(self.price_tbl, i, 3, it.get("category_name") or "—")
+                set_cell(self.price_tbl, i, 4, it.get("brand_name") or "—")
+                set_cell(self.price_tbl, i, 5, fmt_inr(mrp), align_right=True)
+                set_cell(self.price_tbl, i, 6, fmt_inr(cost), align_right=True)
+                set_cell(self.price_tbl, i, 7, fmt_inr(sell), align_right=True, bold=True)
+                set_cell(self.price_tbl, i, 8, fmt_inr(margin_rs), align_right=True, color=mcol, bold=True)
+                set_cell(self.price_tbl, i, 9, f"{margin_pct:.1f}%", align_right=True, color=mcol, bold=True)
+        finally:
+            self.price_tbl.setUpdatesEnabled(True)
 
     def _render_loose(self):
+        self._dirty_loose = False
         if not hasattr(self, "loose_tbl"):
             return
         q = self.loose_search.text().strip().lower() if hasattr(self, "loose_search") else ""
@@ -810,26 +860,30 @@ class ProductsModule(QWidget):
                 or q in str(it.get("search_keywords") or "").lower()
             ):
                 loose_rows.append(it)
-        self.loose_tbl.setRowCount(len(loose_rows))
         mode = str(load_config().get("loose_billing_mode") or "COUNTER_WEIGHT").upper()
         pref = str(load_config().get("weight_barcode_prefix") or "20")
         self.loose_mode_badge.setText(
             f"Mode: {'Pre-Packed Weight Barcode (Prefix ' + pref + ')' if mode == 'PREPACK_BARCODE' else 'Counter Weight Popup'}  ·  "
             "Editing the 1-unit rate updates all pack sizes (10g→1kg / pcs) automatically."
         )
-        for i, it in enumerate(loose_rows):
-            unit = str(it.get("unit") or "kg")
-            rate = float(it.get("selling_price") or it.get("mrp") or 0)
-            plu = plu_for_item(it)
-            presets = get_presets_for_unit(unit)
-            pack_str = " · ".join(f"{lbl} {fmt_inr(rate * q, 0)}" for lbl, q in presets)
-            set_cell(self.loose_tbl, i, 0, it.get("name") or "—", bold=True, user_data=it)
-            set_cell(self.loose_tbl, i, 1, f"{plu:05d}", bold=True, color="#60A5FA")
-            set_cell(self.loose_tbl, i, 2, unit)
-            set_cell(self.loose_tbl, i, 3, f"{fmt_inr(rate)} / {unit}", align_right=True, bold=True)
-            set_cell(self.loose_tbl, i, 4, pack_str)
-            set_cell(self.loose_tbl, i, 5, f"{float(it.get('stock_quantity') or 0):g} {unit}", align_right=True)
-            set_cell(self.loose_tbl, i, 6, it.get("barcode") or "—")
+        self.loose_tbl.setUpdatesEnabled(False)
+        try:
+            self.loose_tbl.setRowCount(len(loose_rows))
+            for i, it in enumerate(loose_rows):
+                unit = str(it.get("unit") or "kg")
+                rate = float(it.get("selling_price") or it.get("mrp") or 0)
+                plu = plu_for_item(it)
+                presets = get_presets_for_unit(unit)
+                pack_str = " · ".join(f"{lbl} {fmt_inr(rate * q, 0)}" for lbl, q in presets)
+                set_cell(self.loose_tbl, i, 0, it.get("name") or "—", bold=True, user_data=it)
+                set_cell(self.loose_tbl, i, 1, f"{plu:05d}", bold=True, color="#60A5FA")
+                set_cell(self.loose_tbl, i, 2, unit)
+                set_cell(self.loose_tbl, i, 3, f"{fmt_inr(rate)} / {unit}", align_right=True, bold=True)
+                set_cell(self.loose_tbl, i, 4, pack_str)
+                set_cell(self.loose_tbl, i, 5, f"{float(it.get('stock_quantity') or 0):g} {unit}", align_right=True)
+                set_cell(self.loose_tbl, i, 6, it.get("barcode") or "—")
+        finally:
+            self.loose_tbl.setUpdatesEnabled(True)
 
     def _edit_loose_rate(self):
         row = self.loose_tbl.currentRow()
@@ -898,12 +952,12 @@ class ProductsModule(QWidget):
     def _add_cat(self):
         name, ok = QInputDialog.getText(self, "Add Category", "Category name:")
         if ok and name.strip():
-            run_async(api.post, on_success=lambda _: self.on_show(), on_error=lambda m: show_error(self, "Error", m), path="/admin/categories/", json_body={"name": name.strip()})
+            run_async(api.post, on_success=lambda _: self.on_show(force=True), on_error=lambda m: show_error(self, "Error", m), path="/admin/categories/", json_body={"name": name.strip()})
 
     def _add_brand(self):
         name, ok = QInputDialog.getText(self, "Add Brand", "Brand name:")
         if ok and name.strip():
-            run_async(api.post, on_success=lambda _: self.on_show(), on_error=lambda m: show_error(self, "Error", m), path="/admin/brands/", json_body={"name": name.strip()})
+            run_async(api.post, on_success=lambda _: self.on_show(force=True), on_error=lambda m: show_error(self, "Error", m), path="/admin/brands/", json_body={"name": name.strip()})
 
     def _delete_selected(self):
         it = self._selected()

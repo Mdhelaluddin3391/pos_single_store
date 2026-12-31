@@ -1889,17 +1889,29 @@ class PosBillingModule(QWidget):
             )
         self.scan_input.setFocus()
         sid = load_config().get("active_store_id")
-        if sid:
+        # Instant <5ms local SQLite preload so scanning works immediately before cloud refresh completes
+        if not self.catalog:
+            cached_rows = lookup_offline_catalog("", limit=5000)
+            if cached_rows:
+                self._set_catalog([_norm_item(r) for r in cached_rows])
+        now_ts = time.time()
+        should_refresh = (now_ts - float(getattr(self, "_last_catalog_sync_ts", 0.0) or 0.0)) > 45.0 or not self.catalog
+        if sid and should_refresh:
+            self._last_catalog_sync_ts = now_ts
             run_async(api.get, on_success=self._on_store_loaded, on_error=lambda _: None, path=f"/admin/stores/{sid}/")
-            run_async(self._fetch_catalog, on_success=self._set_catalog, on_error=self._load_offline_cache, store_id=sid)
-            run_async(self._sync_offline_cache, on_success=lambda _: self._refresh_sync_badge(), on_error=lambda _: None, store_id=sid)
-        run_async(
-            api.get,
-            on_success=self._on_paylater_customers_loaded,
-            on_error=lambda _: None,
-            path="/orders/pos_customers/",
-            params={"page_size": 300},
-        )
+            run_async(
+                self._fetch_and_cache_catalog,
+                on_success=self._on_catalog_synced,
+                on_error=self._load_offline_cache,
+                store_id=sid,
+            )
+            run_async(
+                api.get,
+                on_success=self._on_paylater_customers_loaded,
+                on_error=lambda _: None,
+                path="/orders/pos_customers/",
+                params={"page_size": 300},
+            )
         if self._mobile_scan_enabled and not self._scan_timer.isActive():
             self._scan_timer.start(1600)
             self._poll_remote_scans()
@@ -1929,6 +1941,18 @@ class PosBillingModule(QWidget):
                 getattr(self, t).stop()
         super().hideEvent(event)
 
+    def _fetch_and_cache_catalog(self, store_id):
+        """Single fast cloud fetch via /pos/offline-catalog/ that updates BOTH memory & local SQLite."""
+        data = api.get("/pos/offline-catalog/", params={"store_id": store_id}, timeout=15.0)
+        if isinstance(data, dict) and isinstance(data.get("items"), list):
+            cache_offline_catalog(data)
+            return [_norm_item(r) for r in data["items"]]
+        return self._fetch_catalog(store_id)
+
+    def _on_catalog_synced(self, items):
+        self._set_catalog(items)
+        self._refresh_sync_badge()
+
     def _fetch_catalog(self, store_id):
         res = api.get("/catalog/products/pos_catalog/", params={"store_id": store_id}, timeout=12.0)
         return [_norm_item(r) for r in unwrap_list(res)]
@@ -1940,7 +1964,7 @@ class PosBillingModule(QWidget):
         return 0
 
     def _load_offline_cache(self, _err):
-        rows = lookup_offline_catalog("", limit=200)
+        rows = lookup_offline_catalog("", limit=5000)
         if rows:
             self._set_catalog([_norm_item(r) for r in rows])
 
@@ -2216,15 +2240,16 @@ class PosBillingModule(QWidget):
         sid = load_config().get("active_store_id")
 
         def lookup():
+            # Check local SQLite FIRST (<1ms) before falling back to remote server lookup!
+            hits = lookup_offline_catalog(code, limit=5)
+            if hits:
+                return _norm_item(hits[0])
             try:
                 res = api.get("/catalog/products/by_barcode/", params={"barcode": code, "store_id": sid}, timeout=6.0)
                 if isinstance(res, dict) and (res.get("id") or res.get("pos_item_id") or res.get("product_id")):
                     return _norm_item(res)
             except Exception:
                 pass
-            hits = lookup_offline_catalog(code, limit=5)
-            if hits:
-                return _norm_item(hits[0])
             raise RuntimeError(f"Item not found: {code}")
 
         run_async(
@@ -3274,6 +3299,10 @@ class PosBillingModule(QWidget):
         if not tok:
             return
         self.sync_btn.setEnabled(False)
+        self._last_catalog_sync_ts = 0.0
+        sid = load_config().get("active_store_id")
+        if sid:
+            run_async(self._fetch_and_cache_catalog, on_success=self._on_catalog_synced, on_error=lambda _: None, store_id=sid)
 
         def done(res):
             self.sync_btn.setEnabled(True)

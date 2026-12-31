@@ -47,7 +47,11 @@ class PosOfflineCatalogView(APIView):
         since_raw = (request.query_params.get('since') or '').strip()
         since_dt = parse_datetime(since_raw) if since_raw else None
 
-        pos_qs = PosItem.objects.filter(store_id=store.id, is_active=True).order_by('id')
+        pos_qs = (
+            PosItem.objects.filter(store_id=store.id, is_active=True)
+            .select_related('category', 'brand')
+            .order_by('id')
+        )
         if since_dt:
             pos_qs = pos_qs.filter(updated_at__gte=since_dt)
 
@@ -74,6 +78,7 @@ class PosOfflineCatalogView(APIView):
             if bc:
                 seen_barcodes.add(bc)
             items.append({
+                'id': pi.id,
                 'source': 'POS_ITEM',
                 'pos_item_id': pi.id,
                 'product_id': pi.linked_online_product_id,
@@ -81,12 +86,18 @@ class PosOfflineCatalogView(APIView):
                 'barcode': bc,
                 'extra_gtins': extra_gtins_map.get(pi.id, []),
                 'sku': (pi.sku or bc),
+                'category': pi.category_id,
+                'category_name': pi.category.name if pi.category_id else '',
+                'brand': pi.brand_id,
+                'brand_name': pi.brand.name if pi.brand_id else '',
                 'selling_price': float(pi.selling_price or 0),
                 'mrp': float(pi.mrp or pi.selling_price or 0),
                 'purchase_cost': float(pi.purchase_cost or 0),
                 'stock_quantity': float(pi.stock_quantity or 0),
                 'unit': pi.unit or 'pcs',
                 'is_loose_item': bool(pi.is_loose_item),
+                'is_returnable': bool(getattr(pi, 'is_returnable', True)),
+                'return_window_days': int(getattr(pi, 'return_window_days', 7) or 0),
                 'gst_rate': float(pi.gst_rate or 0),
                 'hsn_code': pi.hsn_code or '',
                 'search_keywords': pi.search_keywords or '',

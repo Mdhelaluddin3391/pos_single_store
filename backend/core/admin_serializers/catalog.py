@@ -281,10 +281,19 @@ class AdminCategorySerializer(serializers.ModelSerializer):
 
         return super().to_internal_value(data)
 
+    def _get_children_map(self):
+        if not hasattr(self, '_cached_children_map'):
+            by_parent = {}
+            for cat in Category.objects.all().order_by('display_order', 'id'):
+                if cat.parent_id is not None:
+                    by_parent.setdefault(cat.parent_id, []).append(cat)
+            self._cached_children_map = by_parent
+        return self._cached_children_map
+
     def _serialize_children(self, parent_obj, depth=0):
         if depth > 2:
             return []
-        children = Category.objects.filter(parent=parent_obj).order_by('display_order', 'id')
+        children = self._get_children_map().get(parent_obj.id, [])
         request = self.context.get('request') if hasattr(self, 'context') else None
         counts = self._get_counts_map()
         pos_counts = self._get_pos_counts_map()

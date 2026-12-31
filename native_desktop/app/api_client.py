@@ -38,8 +38,15 @@ class ExiDashApiClient:
     def _client(self) -> httpx.Client:
         with self._http_lock:
             if self._http is None or self._http.is_closed:
+                use_h2 = False
+                try:
+                    import h2  # noqa: F401
+                    use_h2 = True
+                except ImportError:
+                    use_h2 = False
                 self._http = httpx.Client(
-                    limits=httpx.Limits(max_connections=24, max_keepalive_connections=12, keepalive_expiry=30.0),
+                    http2=use_h2,
+                    limits=httpx.Limits(max_connections=24, max_keepalive_connections=12, keepalive_expiry=60.0),
                     timeout=15.0,
                     follow_redirects=False,
                 )

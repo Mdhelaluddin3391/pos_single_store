@@ -219,14 +219,20 @@ class PosCatalogMixin:
         store_obj = Store.objects.filter(id=store_id).first() if store_id else None
         store_id = store_obj.id if store_obj else None
 
-        from catalog.models import StoreProduct
+        from catalog.models import Product, StoreProduct
+        from django.db.models import Prefetch
         from django.utils import timezone
         from inventory.services import get_pos_cost_map
 
         qs = (
             StoreProduct.objects.filter(store_id=store_id, is_active=True)
-            .select_related('product', 'product__category', 'product__brand')
-            .prefetch_related('product__variants')
+            .select_related('product', 'product__category', 'product__brand', 'product__parent_product')
+            .prefetch_related(
+                Prefetch(
+                    'product__variants',
+                    queryset=Product.objects.filter(is_active=True).select_related('parent_product'),
+                )
+            )
         )
 
         from catalog.pricing_services import calculate_child_store_price

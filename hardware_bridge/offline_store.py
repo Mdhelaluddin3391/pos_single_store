@@ -151,7 +151,7 @@ def cache_catalog(payload, db_path=None):
 def lookup_catalog(query, limit=30, db_path=None):
     init_db(db_path)
     q = str(query or '').strip()
-    lim = max(1, min(100, int(limit or 30)))
+    lim = max(1, min(10000, int(limit or 30)))
     with _DB_LOCK:
         conn = _connect(db_path)
         try:
