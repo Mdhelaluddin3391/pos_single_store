@@ -2,9 +2,9 @@ from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 from rest_framework_simplejwt.views import TokenRefreshView
 from .admin_views import (
-    AdminDashboardView, 
-    AdminUserViewSet, 
-    AdminOrderViewSet, 
+    AdminDashboardView,
+    AdminUserViewSet,
+    AdminOrderViewSet,
     AdminProductViewSet,
     AdminFMCGMasterViewSet,
     AdminStoreViewSet,
@@ -14,10 +14,6 @@ from .admin_views import (
     AdminCollectionViewSet,
     AdminBrandViewSet,
     AdminBinViewSet,
-    AdminBannerViewSet,
-    AdminRiderViewSet,
-    AdminDeliveryViewSet,
-    AdminCouponViewSet,
     AdminPosDiscountTierViewSet,
     AdminPosLoyaltyMilestoneViewSet,
     AdminPosLoyaltyRedemptionViewSet,
@@ -27,7 +23,6 @@ from .admin_views import (
     BulkFMCGImportView,
     BulkFMCGExportView,
     AdminCustomerReturnExchangeViewSet,
-    AdminDeliveryZoneViewSet,
     AdminTransportExpenseViewSet,
     AdminExpenseCategoryViewSet,
     AdminStoreExpenseViewSet,
@@ -36,13 +31,9 @@ from .admin_views import (
     AdminPOSShiftViewSet,
     AdminCashBankTransferViewSet,
     AdminStaffPayrollViewSet,
-    AdminWalletViewSet,
     AdminAuditLogViewSet,
     TenantSettingsView,
     AdminClientConfigView,
-    HqOverviewView,
-    HqHierarchyView,
-    HqStaffOverviewView,
 )
 
 router = DefaultRouter()
@@ -76,7 +67,7 @@ router.register(r'audit-logs', AdminAuditLogViewSet, basename='admin-audit-log')
 
 from vendors.views import (
     VendorViewSet, VendorSettlementViewSet, DistributorInvoiceViewSet,
-    CategoryCommissionSlabViewSet, PartnerCategoryAgreementViewSet, PartnerApplicationViewSet
+    CategoryCommissionSlabViewSet, PartnerCategoryAgreementViewSet,
 )
 from core.analytics_views import (
     AnalyticsOverviewView,
