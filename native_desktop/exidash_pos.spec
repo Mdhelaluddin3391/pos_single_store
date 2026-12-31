@@ -31,6 +31,9 @@ hiddenimports = [
     "PIL.Image",
     "PIL.ImageDraw",
     "httpx",
+    "h2",
+    "hpack",
+    "hyperframe",
     "PySide6.QtSvg",
     "PySide6.QtSvgWidgets",
 ]

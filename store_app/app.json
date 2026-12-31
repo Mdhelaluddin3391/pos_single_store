@@ -2,7 +2,7 @@
   "expo": {
     "name": "ExiDash Store",
     "slug": "store_app_mobile",
-    "version": "1.1.0",
+    "version": "1.1.1",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -14,14 +14,14 @@
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.exidash.store",
-      "buildNumber": "10",
+      "buildNumber": "11",
       "infoPlist": {
         "NSCameraUsageDescription": "Allow ExiDash Store to access camera to scan barcodes."
       }
     },
     "android": {
       "package": "com.exidash.store",
-      "versionCode": 10,
+      "versionCode": 11,
       "adaptiveIcon": {
         "backgroundColor": "#0A0F1D",
         "foregroundImage": "./assets/android-icon-foreground.png",

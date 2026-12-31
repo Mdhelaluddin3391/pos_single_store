@@ -2208,11 +2208,11 @@ class PublicAppVersionView(APIView):
 
     def get(self, request):
         cfg = PlatformWebsiteConfig.get_solo()
-        ver = cfg.desktop_app_version or '1.0.0'
+        ver = cfg.desktop_app_version or '1.0.1'
         return Response({
             'windows': {'latest_version': ver, 'min_version': '1.0.0', 'force_update': False, 'store_url': cfg.download_windows_url or ''},
             'linux': {'latest_version': ver, 'min_version': '1.0.0', 'force_update': False, 'appimage_url': cfg.download_linux_url or '', 'deb_url': cfg.download_linux_deb_url or ''},
-            'android_store': {'latest_version': '1.1.0', 'min_version': '1.0.0', 'force_update': False, 'store_url': cfg.download_android_store_url or ''},
+            'android_store': {'latest_version': '1.1.1', 'min_version': '1.0.0', 'force_update': False, 'store_url': cfg.download_android_store_url or ''},
         })
 
 
