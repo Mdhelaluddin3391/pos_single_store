@@ -4,6 +4,32 @@ from decimal import Decimal
 from django.db import migrations, models
 
 
+def _alter_orderitem_qty_columns(apps, schema_editor):
+    if schema_editor.connection.vendor == 'postgresql':
+        with schema_editor.connection.cursor() as cur:
+            # Drop any legacy PositiveIntegerField >= 0 check constraints safely by inspecting pg_constraint
+            cur.execute(
+                """
+                SELECT conname
+                FROM pg_constraint c
+                JOIN pg_class t ON c.conrelid = t.oid
+                WHERE t.relname = 'orders_orderitem'
+                  AND c.contype = 'c'
+                  AND (pg_get_constraintdef(c.oid) ILIKE '%quantity%' OR conname ILIKE '%quantity%')
+                """
+            )
+            for (conname,) in cur.fetchall():
+                cur.execute(f'ALTER TABLE orders_orderitem DROP CONSTRAINT IF EXISTS "{conname}"')
+            cur.execute(
+                """
+                ALTER TABLE orders_orderitem
+                    ALTER COLUMN quantity TYPE numeric(10,3) USING quantity::numeric(10,3),
+                    ALTER COLUMN quantity SET DEFAULT 1.000,
+                    ALTER COLUMN picked_quantity TYPE numeric(10,3) USING picked_quantity::numeric(10,3)
+                """
+            )
+
+
 class Migration(migrations.Migration):
 
     dependencies = [
@@ -11,14 +37,21 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
-        migrations.AlterField(
-            model_name='orderitem',
-            name='picked_quantity',
-            field=models.DecimalField(blank=True, decimal_places=3, max_digits=10, null=True),
-        ),
-        migrations.AlterField(
-            model_name='orderitem',
-            name='quantity',
-            field=models.DecimalField(decimal_places=3, default=Decimal('1.000'), max_digits=10),
+        migrations.SeparateDatabaseAndState(
+            database_operations=[
+                migrations.RunPython(_alter_orderitem_qty_columns, migrations.RunPython.noop),
+            ],
+            state_operations=[
+                migrations.AlterField(
+                    model_name='orderitem',
+                    name='picked_quantity',
+                    field=models.DecimalField(blank=True, decimal_places=3, max_digits=10, null=True),
+                ),
+                migrations.AlterField(
+                    model_name='orderitem',
+                    name='quantity',
+                    field=models.DecimalField(decimal_places=3, default=Decimal('1.000'), max_digits=10),
+                ),
+            ],
         ),
     ]
