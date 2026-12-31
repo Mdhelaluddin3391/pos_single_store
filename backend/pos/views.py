@@ -81,8 +81,9 @@ class PosItemViewSet(viewsets.ModelViewSet):
                 Q(id__in=extra_ids) |
                 Q(search_keywords__icontains=q)
             )
-        active_only = self.request.query_params.get('active_only')
-        if active_only == 'true':
+        include_inactive = str(self.request.query_params.get('include_inactive') or '').lower() in ('true', '1')
+        active_only = str(self.request.query_params.get('active_only') or '').lower()
+        if not include_inactive and active_only not in ('false', '0'):
             qs = qs.filter(is_active=True)
         is_loose = self.request.query_params.get('is_loose_item')
         if is_loose in ('true', '1'):
