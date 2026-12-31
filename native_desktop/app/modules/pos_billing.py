@@ -29,8 +29,12 @@ from ..feature_flags import (
 )
 from ..widgets.customer_display import get_customer_display_window, open_customer_display_window
 from ..widgets.mobile_pairing_dialog import MobilePairingDialog
-from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
+from PySide6.QtCore import QEvent, QPoint, Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QImage, QKeySequence, QPixmap, QShortcut
+try:
+    from PySide6.QtWebSockets import QWebSocket
+except Exception:
+    QWebSocket = None
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QAbstractSpinBox,
@@ -535,23 +539,31 @@ class UpiQrDialog(FreeDialog):
         sl.addLayout(sr)
         lay.addWidget(self.setup_box)
 
-        # Optional UTR reference
+        # Optional UTR reference (pressing Enter completes payment!)
         self.utr_in = QLineEdit()
-        self.utr_in.setPlaceholderText("UPI UTR / Reference number (optional)")
+        self.utr_in.setPlaceholderText("UPI UTR / Reference number (optional — press Enter to complete)")
         lay.addWidget(self.utr_in)
 
-        # Actions
+        # Actions — Cancel NEVER hijacks Enter; Complete is the default Enter action!
         btn_row = QHBoxLayout()
         btn_row.setSpacing(8)
-        btn_row.addWidget(make_btn("Cancel" if require_confirm else "Close", "", self.reject))
+        self.cancel_btn = make_btn("Cancel" if require_confirm else "Close", "", self.reject)
+        self.cancel_btn.setAutoDefault(False)
+        self.cancel_btn.setDefault(False)
+        btn_row.addWidget(self.cancel_btn)
         if require_confirm:
-            self.ok_btn = make_btn("Payment Received — Complete", "SuccessBtn", self._confirm)
+            self.ok_btn = make_btn("Payment Received — Complete (Enter)", "SuccessBtn", self._confirm)
+            self.ok_btn.setAutoDefault(True)
+            self.ok_btn.setDefault(True)
+            self.utr_in.returnPressed.connect(self._confirm)
             btn_row.addWidget(self.ok_btn, 1)
         else:
             self.ok_btn = None
         lay.addLayout(btn_row)
 
         self._render_qr()
+        if self.ok_btn is not None and self.ok_btn.isEnabled():
+            self.ok_btn.setFocus()
 
     def _render_qr(self):
         has_upi = bool(self.upi_id and "@" in self.upi_id)
@@ -1082,6 +1094,7 @@ class PosBillingModule(QWidget):
         sp_foot.addWidget(self.split_status_lbl)
         sp_foot.addStretch()
         self.sp_qr_btn = make_btn("Show UPI QR", "PrimaryBtn", self._preview_upi_qr, icon_name="barcode")
+        self.sp_qr_btn.setAutoDefault(False)
         self.sp_qr_btn.setFixedHeight(28)
         self.sp_qr_btn.setEnabled(False)
         self.sp_qr_btn.setToolTip("Enter a UPI ₹ amount above to display dynamic UPI QR for the customer")
@@ -1100,8 +1113,10 @@ class PosBillingModule(QWidget):
         self.ref_in = QLineEdit()
         self.ref_in.setMinimumHeight(38)
         self.ref_in.setPlaceholderText("UPI / Card reference (optional)")
+        self.ref_in.returnPressed.connect(self._checkout)
         rf.addWidget(self.ref_in, 1)
         self.show_qr_btn = make_btn("Show QR", "PrimaryBtn", self._preview_upi_qr, icon_name="barcode")
+        self.show_qr_btn.setAutoDefault(False)
         self.show_qr_btn.setMinimumHeight(38)
         rf.addWidget(self.show_qr_btn)
         self.ref_frame.hide()
@@ -1189,6 +1204,13 @@ class PosBillingModule(QWidget):
 
         self._scan_timer = QTimer(self)
         self._scan_timer.timeout.connect(self._poll_remote_scans)
+        self._ws_scan: QWebSocket | None = None
+        self._ws_connected = False
+        self._ws_ping_timer = QTimer(self)
+        self._ws_ping_timer.timeout.connect(self._ws_send_ping)
+        self._ws_reconnect_timer = QTimer(self)
+        self._ws_reconnect_timer.setSingleShot(True)
+        self._ws_reconnect_timer.timeout.connect(self._connect_scan_ws)
         self._dev_timer = QTimer(self)
         self._dev_timer.timeout.connect(self._refresh_scanner_devices)
         self._focus_timer = QTimer(self)
@@ -1763,8 +1785,12 @@ class PosBillingModule(QWidget):
             show_info(self, "UPI QR", "Add at least one item or enter a UPI amount first.")
             return
         self._broadcast_display_sync(force_idle=False)
-        dlg = UpiQrDialog(self, amt, store=self.active_store, note="POS Bill", require_confirm=False)
-        dlg.exec()
+        dlg = UpiQrDialog(self, amt, store=self.active_store, note="POS Bill", require_confirm=True)
+        if dlg.exec():
+            if dlg.reference_text:
+                self.ref_in.setText(dlg.reference_text)
+            # Complete the bill immediately without re-opening the QR popup a second time!
+            self._checkout(skip_upi_qr=True)
 
     def _set_focus_mode(self, on: bool):
         self.focus_mode_btn.setChecked(bool(on))
@@ -1912,9 +1938,11 @@ class PosBillingModule(QWidget):
                 path="/orders/pos_customers/",
                 params={"page_size": 300},
             )
-        if self._mobile_scan_enabled and not self._scan_timer.isActive():
-            self._scan_timer.start(1600)
-            self._poll_remote_scans()
+        if self._mobile_scan_enabled:
+            self._connect_scan_ws()
+            if not self._scan_timer.isActive():
+                self._scan_timer.start(12000 if self._ws_connected else 1600)
+                self._poll_remote_scans()
         if not self._dev_timer.isActive():
             self._dev_timer.start(20000)
         if not self._focus_timer.isActive():
@@ -1927,18 +1955,21 @@ class PosBillingModule(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
-        if getattr(self, "_mobile_scan_enabled", True) and hasattr(self, "_scan_timer") and not self._scan_timer.isActive():
-            self._scan_timer.start(1600)
-            self._poll_remote_scans()
+        if getattr(self, "_mobile_scan_enabled", True):
+            self._connect_scan_ws()
+            if hasattr(self, "_scan_timer") and not self._scan_timer.isActive():
+                self._scan_timer.start(12000 if self._ws_connected else 1600)
+                self._poll_remote_scans()
         if hasattr(self, "_dev_timer") and not self._dev_timer.isActive():
             self._dev_timer.start(20000)
         if hasattr(self, "_focus_timer") and not self._focus_timer.isActive():
             self._focus_timer.start(1800)
 
     def hideEvent(self, event):
-        for t in ("_scan_timer", "_dev_timer", "_focus_timer"):
+        for t in ("_scan_timer", "_dev_timer", "_focus_timer", "_ws_ping_timer", "_ws_reconnect_timer"):
             if hasattr(self, t):
                 getattr(self, t).stop()
+        self._disconnect_scan_ws()
         super().hideEvent(event)
 
     def _fetch_and_cache_catalog(self, store_id):
@@ -1971,11 +2002,107 @@ class PosBillingModule(QWidget):
     def _set_mobile_scan(self, on: bool):
         self._mobile_scan_enabled = bool(on)
         if on:
-            self._scan_timer.start(900)
+            self._connect_scan_ws()
+            self._scan_timer.start(12000 if self._ws_connected else 1200)
             self._poll_remote_scans()
         else:
             self._scan_timer.stop()
+            self._disconnect_scan_ws()
         self._update_scanner_pills()
+
+    def _connect_scan_ws(self):
+        """Instant real-time WebSocket receiver for Android Store App scans (~150ms vs 2.5s polling)."""
+        if QWebSocket is None or not getattr(self, "_mobile_scan_enabled", True):
+            return
+        if self._ws_connected and self._ws_scan is not None:
+            return
+        cfg = load_config()
+        sid = cfg.get("active_store_id")
+        tok = (cfg.get("access_token") or "").strip()
+        if not sid or not tok:
+            return
+        root = api.server_root().rstrip("/")
+        if root.startswith("https://"):
+            ws_base = "wss://" + root[8:]
+        elif root.startswith("http://"):
+            ws_base = "ws://" + root[7:]
+        else:
+            ws_base = "wss://" + root
+        ws_url = f"{ws_base}/ws/pos_scanner/?store_id={sid}&token={quote(tok, safe='')}"
+        try:
+            if self._ws_scan is not None:
+                try:
+                    self._ws_scan.abort()
+                    self._ws_scan.deleteLater()
+                except Exception:
+                    pass
+            ws = QWebSocket("", parent=self)
+            ws.connected.connect(self._on_ws_connected)
+            ws.disconnected.connect(self._on_ws_disconnected)
+            ws.textMessageReceived.connect(self._on_ws_message)
+            ws.errorOccurred.connect(lambda _err: self._on_ws_disconnected())
+            self._ws_scan = ws
+            ws.open(QUrl(ws_url))
+        except Exception:
+            self._ws_connected = False
+
+    def _disconnect_scan_ws(self):
+        self._ws_connected = False
+        if hasattr(self, "_ws_ping_timer"):
+            self._ws_ping_timer.stop()
+        if hasattr(self, "_ws_reconnect_timer"):
+            self._ws_reconnect_timer.stop()
+        if getattr(self, "_ws_scan", None) is not None:
+            try:
+                self._ws_scan.close()
+                self._ws_scan.deleteLater()
+            except Exception:
+                pass
+            self._ws_scan = None
+
+    def _on_ws_connected(self):
+        self._ws_connected = True
+        self._store_app_ok = True
+        self._ws_ping_timer.start(25000)
+        # Switch HTTP polling to low-frequency 15s safety net while live WebSocket is active
+        if self._scan_timer.isActive():
+            self._scan_timer.start(15000)
+        self._update_scanner_pills()
+
+    def _on_ws_disconnected(self):
+        self._ws_connected = False
+        if hasattr(self, "_ws_ping_timer"):
+            self._ws_ping_timer.stop()
+        if getattr(self, "_mobile_scan_enabled", True) and self.isVisible():
+            # Fall back to faster HTTP polling while reconnecting WS in 3s
+            self._scan_timer.start(1400)
+            if not self._ws_reconnect_timer.isActive():
+                self._ws_reconnect_timer.start(3000)
+
+    def _ws_send_ping(self):
+        if self._ws_connected and self._ws_scan is not None:
+            try:
+                self._ws_scan.sendTextMessage('{"type":"ping"}')
+            except Exception:
+                pass
+
+    def _on_ws_message(self, raw_text: str):
+        try:
+            msg = json.loads(raw_text)
+        except Exception:
+            return
+        if not isinstance(msg, dict) or msg.get("type") != "scan":
+            return
+        # Counter isolation: ignore scans targeted at another billing counter
+        target_slug = str(msg.get("counter_slug") or "").strip().lower()
+        target_name = str(msg.get("counter_name") or "").strip().lower()
+        my_name = str(load_config().get("terminal_name") or "Counter 1").strip().lower()
+        my_slug = re.sub(r"[^a-z0-9]+", "_", my_name).strip("_")
+        if target_slug and my_slug and target_slug != my_slug:
+            return
+        if not target_slug and target_name and my_name and target_name != my_name:
+            return
+        self._on_remote_scans({"scans": [msg]})
 
     def _poll_remote_scans(self):
         if not self._mobile_scan_enabled or getattr(self, "_scan_poll_busy", False):
@@ -3043,7 +3170,7 @@ class PosBillingModule(QWidget):
             f"color: {'#DC2626' if is_error else '#64748B'};"
         )
 
-    def _checkout(self):
+    def _checkout(self, *_args, skip_upi_qr: bool = False):
         if not self.cart:
             self._set_status("Scan at least one item first.", True)
             return
@@ -3136,7 +3263,7 @@ class PosBillingModule(QWidget):
         qr_cfg = get_qr_display_config(self.active_store)
         if method == "UPI":
             self._broadcast_display_sync(force_idle=False)
-            if qr_cfg.get("qr_show_pos_popup", True):
+            if not skip_upi_qr and qr_cfg.get("qr_show_pos_popup", True):
                 qr_dlg = UpiQrDialog(self, grand, store=self.active_store, note="POS Bill", require_confirm=True)
                 if not qr_dlg.exec():
                     return
@@ -3177,7 +3304,7 @@ class PosBillingModule(QWidget):
                         p["transaction_id"] = upi_ref
             if u_amt > 0:
                 self._broadcast_display_sync(force_idle=False)
-                if qr_cfg.get("qr_show_pos_popup", True) and qr_cfg.get("qr_auto_on_split", True):
+                if not skip_upi_qr and qr_cfg.get("qr_show_pos_popup", True) and qr_cfg.get("qr_auto_on_split", True):
                     qr_dlg = UpiQrDialog(self, u_amt, store=self.active_store, note="Split UPI Payment", require_confirm=True)
                     if not qr_dlg.exec():
                         return
@@ -3270,17 +3397,31 @@ class PosBillingModule(QWidget):
             if cfg_now.get("receipt_logo_path"):
                 bill_store["logo"] = cfg_now["receipt_logo_path"]
 
-            if self.auto_print_cb.isChecked():
-                auto_ok, auto_msg = print_receipt_direct(order, store=bill_store)
-                self._set_status(f"Bill {inv} saved ({mode})" + ("" if auto_ok else f" · Print note: {auto_msg}"), is_error=not auto_ok)
+            want_print = self.auto_print_cb.isChecked()
+            if want_print:
+                def _bg_print():
+                    ok, msg = print_receipt_direct(order, store=bill_store)
+                    if cash_used:
+                        open_cash_drawer()
+                    return ok, msg
+
+                run_async(
+                    _bg_print,
+                    on_success=lambda r: self._set_status(
+                        f"Bill {inv} saved ({mode})" + ("" if r[0] else f" · Print note: {r[1]}"),
+                        is_error=not r[0],
+                    ),
+                    on_error=lambda m: self._set_status(f"Bill {inv} saved ({mode}) · Print note: {m}", is_error=True),
+                )
+                self._set_status(f"Bill {inv} saved ({mode}) · Printing in background…")
             else:
+                if cash_used:
+                    run_async(open_cash_drawer, on_success=lambda _: None, on_error=lambda _: None)
                 self._set_status(f"Bill {inv} completed ({mode}).")
-            if cash_used:
-                open_cash_drawer()
             self._reset_bill_state(clear_draft=True)
             self._refresh_sync_badge()
-            # Always open Bill Preview after Charge (P = Print, Space = New Sale!)
-            ReceiptDialog(self, order, store=bill_store, auto_printed=auto_ok, print_msg=auto_msg).exec()
+            # Open Bill Preview IMMEDIATELY without blocking on printer spooler! (P = Print, Space = New Sale)
+            ReceiptDialog(self, order, store=bill_store, auto_printed=want_print, print_msg="").exec()
             self.scan_input.setFocus()
 
         def on_err(msg):

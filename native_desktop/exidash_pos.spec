@@ -36,6 +36,7 @@ hiddenimports = [
     "hyperframe",
     "PySide6.QtSvg",
     "PySide6.QtSvgWidgets",
+    "PySide6.QtWebSockets",
 ]
 if sys.platform == "win32":
     hiddenimports.extend(["win32print", "win32api"])
