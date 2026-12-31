@@ -157,9 +157,9 @@ class InventoryModule(QWidget):
         l2.setSpacing(12)
 
         grn_card = QFrame()
-        grn_card.setObjectName("SurfaceCard")
+        grn_card.setObjectName("FlatPane")
         g_lay = QVBoxLayout(grn_card)
-        g_lay.setContentsMargins(20, 18, 20, 18)
+        g_lay.setContentsMargins(6, 6, 6, 6)
         g_lay.setSpacing(12)
         g_title = QLabel("Receive Stock / Goods Receipt Note (GRN)")
         g_title.setStyleSheet("font-size: 15px; font-weight: 700;")

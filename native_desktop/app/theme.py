@@ -202,6 +202,40 @@ QFrame#SurfaceCard {{
     border: 1px solid {t["border"]};
     border-radius: 12px;
 }}
+QFrame#FlatPane {{
+    background-color: {t["bg"]};
+    border: none;
+    border-radius: 0px;
+}}
+QFrame#FlatPaneAlt {{
+    background-color: #131E31;
+    border: none;
+    border-radius: 0px;
+}}
+QFrame#HairlineV {{
+    background-color: {t["border"]};
+    border: none;
+    min-width: 1px;
+    max-width: 1px;
+}}
+QFrame#HairlineH {{
+    background-color: {t["border"]};
+    border: none;
+    min-height: 1px;
+    max-height: 1px;
+}}
+QSplitter::handle {{
+    background-color: {t["border"]};
+}}
+QSplitter::handle:horizontal {{
+    width: 1px;
+}}
+QSplitter::handle:vertical {{
+    height: 1px;
+}}
+QSplitter::handle:hover {{
+    background-color: {t["border_strong"]};
+}}
 QFrame#SubtleCard {{
     background-color: {t["surface_alt"]};
     border: 1px solid {t["border"]};

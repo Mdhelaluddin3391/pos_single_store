@@ -694,19 +694,20 @@ class PosBillingModule(QWidget):
         self._loyalty_discount_amt: float = 0.0
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(14, 12, 14, 12)
+        root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        # ── Locked Two-Column Enterprise Layout:
-        #    LEFT (63%): Search/Scan Box aligned strictly over Bill Table
-        #    RIGHT (37%): 4 Cashier Action Buttons aligned strictly over Checkout Card
-        # ──
+        # ── Unified Edge-to-Edge Two-Pane POS Layout separated by a single 1px hairline divider ──
         main_panes = QHBoxLayout()
-        main_panes.setSpacing(12)
+        main_panes.setContentsMargins(0, 0, 0, 0)
+        main_panes.setSpacing(0)
 
-        # LEFT COLUMN: Search Box + Bill Table (exact matching width!)
-        left_col = QVBoxLayout()
-        left_col.setContentsMargins(0, 0, 0, 0)
+        # LEFT PANE (63%): Search Box + Current Bill Table
+        left_pane = QFrame()
+        left_pane.setObjectName("FlatPane")
+        left_pane.setMinimumWidth(520)
+        left_col = QVBoxLayout(left_pane)
+        left_col.setContentsMargins(14, 12, 14, 12)
         left_col.setSpacing(10)
 
         self.scan_input = QLineEdit()
@@ -762,13 +763,12 @@ class PosBillingModule(QWidget):
         self._search_timer.setSingleShot(True)
         self._search_timer.timeout.connect(self._run_advanced_search)
 
-        # LEFT CARD: SINGLE BILL TABLE (Supermarket Standard)
+        # LEFT BODY: SINGLE BILL TABLE (borderless inside flat pane — no double-box clutter)
         left_card = QFrame()
-        left_card.setObjectName("SurfaceCard")
-        left_card.setMinimumWidth(520)
+        left_card.setObjectName("FlatPane")
         l_lay = QVBoxLayout(left_card)
-        l_lay.setContentsMargins(14, 12, 14, 12)
-        l_lay.setSpacing(10)
+        l_lay.setContentsMargins(0, 4, 0, 0)
+        l_lay.setSpacing(8)
 
         lh = QHBoxLayout()
         self.bill_hdr = QLabel("Current Bill (0 items)")
@@ -838,11 +838,19 @@ class PosBillingModule(QWidget):
         self.bill_tbl.hide()
 
         left_col.addWidget(left_card, 1)
-        main_panes.addLayout(left_col, 12)
+        main_panes.addWidget(left_pane, 12)
 
-        # RIGHT COLUMN: 4 Cashier Action Buttons + Spacious Locked Checkout Panel
-        right_col = QVBoxLayout()
-        right_col.setContentsMargins(0, 0, 0, 0)
+        # Single crisp 1px vertical divider between Bill Pane and Checkout Pane
+        pos_div = QFrame()
+        pos_div.setObjectName("HairlineV")
+        main_panes.addWidget(pos_div)
+
+        # RIGHT PANE (37%): Cashier Action Buttons + Checkout Panel (subtle slate surface step)
+        right_pane = QFrame()
+        right_pane.setObjectName("FlatPaneAlt")
+        right_pane.setMinimumWidth(440)
+        right_col = QVBoxLayout(right_pane)
+        right_col.setContentsMargins(14, 12, 14, 12)
         right_col.setSpacing(10)
 
         top_actions = QHBoxLayout()
@@ -862,12 +870,15 @@ class PosBillingModule(QWidget):
         top_actions.addWidget(self.sync_btn, 1)
         right_col.addLayout(top_actions)
 
-        # RIGHT CARD: CHECKOUT & PAYMENT PANEL ONLY (scrollable body + pinned bottom Grand Total & Charge!)
+        top_div = QFrame()
+        top_div.setObjectName("HairlineH")
+        right_col.addWidget(top_div)
+
+        # RIGHT BODY: CHECKOUT & PAYMENT PANEL (borderless flat pane — scrollable body + pinned bottom Charge!)
         right_card = QFrame()
-        right_card.setObjectName("SurfaceCard")
-        right_card.setMinimumWidth(440)
+        right_card.setStyleSheet("background: transparent; border: none;")
         r_outer = QVBoxLayout(right_card)
-        r_outer.setContentsMargins(14, 12, 14, 12)
+        r_outer.setContentsMargins(0, 2, 0, 0)
         r_outer.setSpacing(10)
 
         ch = QHBoxLayout()
@@ -1196,7 +1207,7 @@ class PosBillingModule(QWidget):
         r_outer.addWidget(self.charge_btn)
 
         right_col.addWidget(right_card, 1)
-        main_panes.addLayout(right_col, 7)
+        main_panes.addWidget(right_pane, 7)
         root.addLayout(main_panes, 1)
 
         self._apply_pos_theme()

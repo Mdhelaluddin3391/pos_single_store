@@ -298,15 +298,16 @@ class CustomersModule(QWidget):
             kr.addWidget(c, 1)
         credit_lay.addLayout(kr)
 
-        # Master-Detail Splitter
+        # Master-Detail Splitter (single 1px hairline divider — zero double-box gap!)
         splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setHandleWidth(1)
         credit_lay.addWidget(splitter, 1)
 
         # ── Left Master Panel ────────────────────────────────────────────────
         left = QFrame()
-        left.setObjectName("SurfaceCard")
+        left.setObjectName("FlatPane")
         ll = QVBoxLayout(left)
-        ll.setContentsMargins(12, 12, 12, 12)
+        ll.setContentsMargins(8, 10, 12, 10)
         ll.setSpacing(8)
 
         self._cust_search_timer = QTimer(self)
@@ -361,9 +362,9 @@ class CustomersModule(QWidget):
 
         # ── Right Detail Panel ───────────────────────────────────────────────
         right = QFrame()
-        right.setObjectName("SurfaceCard")
+        right.setObjectName("FlatPaneAlt")
         rl = QVBoxLayout(right)
-        rl.setContentsMargins(16, 14, 16, 14)
+        rl.setContentsMargins(16, 12, 14, 12)
         rl.setSpacing(10)
 
         self.empty_lbl = QLabel("No Customer Selected\n\nSelect any customer from the list on the left to inspect their ledger, past bills, or update credit limit.")

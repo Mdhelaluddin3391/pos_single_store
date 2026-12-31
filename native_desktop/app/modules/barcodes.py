@@ -547,15 +547,15 @@ class BarcodesModule(QWidget):
     def _build_products_tab(self) -> QWidget:
         tab = QWidget()
         tl = QVBoxLayout(tab)
-        tl.setContentsMargins(8, 8, 8, 8)
+        tl.setContentsMargins(0, 0, 0, 0)
         splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.setHandleWidth(10)
+        splitter.setHandleWidth(1)
 
         # LEFT: Search + Filters + Multi-Select Bulk Table
         left_card = QFrame()
-        left_card.setObjectName("SurfaceCard")
+        left_card.setObjectName("FlatPane")
         ll = QVBoxLayout(left_card)
-        ll.setContentsMargins(14, 12, 14, 12)
+        ll.setContentsMargins(12, 12, 12, 12)
         ll.setSpacing(8)
 
         filter_row = QHBoxLayout()
@@ -623,7 +623,7 @@ class BarcodesModule(QWidget):
 
         # RIGHT: Printer, Industry Size Template & Live Preview (scrollable on short screens!)
         right_card = QFrame()
-        right_card.setObjectName("SurfaceCard")
+        right_card.setObjectName("FlatPaneAlt")
         right_card.setMinimumWidth(390)
         right_outer = QVBoxLayout(right_card)
         right_outer.setContentsMargins(0, 0, 0, 14)
@@ -777,14 +777,14 @@ class BarcodesModule(QWidget):
     def _build_bins_tab(self) -> QWidget:
         tab = QWidget()
         tl = QVBoxLayout(tab)
-        tl.setContentsMargins(8, 8, 8, 8)
+        tl.setContentsMargins(0, 0, 0, 0)
         splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.setHandleWidth(10)
+        splitter.setHandleWidth(1)
 
         left_card = QFrame()
-        left_card.setObjectName("SurfaceCard")
+        left_card.setObjectName("FlatPane")
         ll = QVBoxLayout(left_card)
-        ll.setContentsMargins(14, 12, 14, 12)
+        ll.setContentsMargins(12, 12, 12, 12)
         ll.setSpacing(8)
 
         top_bar = QHBoxLayout()
@@ -842,7 +842,7 @@ class BarcodesModule(QWidget):
         splitter.addWidget(left_card)
 
         right_card = QFrame()
-        right_card.setObjectName("SurfaceCard")
+        right_card.setObjectName("FlatPaneAlt")
         right_card.setMinimumWidth(360)
         right_outer = QVBoxLayout(right_card)
         right_outer.setContentsMargins(0, 0, 0, 14)
@@ -931,8 +931,8 @@ class BarcodesModule(QWidget):
     def _build_apparel_tab(self) -> QWidget:
         tab = QWidget()
         tl = QHBoxLayout(tab)
-        tl.setContentsMargins(10, 10, 10, 10)
-        tl.setSpacing(14)
+        tl.setContentsMargins(0, 0, 0, 0)
+        tl.setSpacing(0)
 
         # LEFT: Scrollable Customizer Form
         left_sc = QScrollArea()
@@ -1025,9 +1025,13 @@ class BarcodesModule(QWidget):
 
         tl.addWidget(left_sc, 6)
 
+        ap_div = QFrame()
+        ap_div.setObjectName("HairlineV")
+        tl.addWidget(ap_div)
+
         # RIGHT: Live Tag Preview + Thermal & A4 PDF Print Actions
         right = QFrame()
-        right.setObjectName("SurfaceCard")
+        right.setObjectName("FlatPaneAlt")
         right.setMinimumWidth(320)
         right.setMaximumWidth(400)
         rl = QVBoxLayout(right)
