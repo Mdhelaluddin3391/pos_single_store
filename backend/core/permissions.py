@@ -213,7 +213,9 @@ class IsPosCatalogAccess(permissions.BasePermission):
         if user.is_superuser or role in ('CASHIER', 'EMPLOYEE', 'STORE_SUPERVISOR', 'MANAGER', 'ADMIN', 'CEO'):
             return True
         if role == 'INVENTORY_MANAGER':
-            return request.method in permissions.SAFE_METHODS or getattr(view, 'action', None) in ('inbound', 'create', 'update', 'partial_update', 'quick_create')
+            return request.method in permissions.SAFE_METHODS or getattr(view, 'action', None) in (
+                'inbound', 'create', 'update', 'partial_update', 'quick_create', 'cycle_count', 'update_batch'
+            )
         if role == 'CATALOG_MANAGER':
             return request.method in permissions.SAFE_METHODS or getattr(view, 'action', None) in ('create', 'update', 'partial_update', 'quick_create', 'promote_to_online')
         return False

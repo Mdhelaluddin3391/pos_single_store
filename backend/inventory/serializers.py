@@ -12,7 +12,10 @@ class InventoryBatchSerializer(serializers.ModelSerializer):
         fields = '__all__'
 
     def get_quantity(self, obj):
-        total = obj.inventory_records.aggregate(total=Sum('on_hand')).get('total')
+        annotated = getattr(obj, 'total_qty', None)
+        if annotated is not None:
+            return float(annotated or 0)
+        total = obj.inventory_set.aggregate(total=Sum('on_hand')).get('total')
         return float(total or 0)
 
 

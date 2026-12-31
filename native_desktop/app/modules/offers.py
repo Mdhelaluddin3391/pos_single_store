@@ -214,6 +214,16 @@ class GiftCampaignDialog(FreeDialog):
             show_error(self, "No Gift Item", "Select a store product to give free.")
             return
 
+        snap_desc = self.desc_in.text().strip()
+        snap_qty = int(self.qty_in.value())
+        snap_min_bill = float(self.min_bill.value())
+        snap_margin = float(self.margin_in.value())
+        snap_min_prof = float(self.min_prof.value())
+        snap_cap = int(self.cap_in.value()) if self.cap_in.value() > 0 else None
+        snap_auto = self.auto_cb.isChecked()
+        snap_active = self.active_cb.isChecked()
+        snap_store_id = load_config().get("active_store_id")
+
         def save_campaign():
             gift_pid = (self.campaign or {}).get("gift_product")
             if picked:
@@ -225,17 +235,17 @@ class GiftCampaignDialog(FreeDialog):
                 raise RuntimeError("Could not link gift product.")
             payload = {
                 "name": name,
-                "description": self.desc_in.text().strip(),
-                "store": load_config().get("active_store_id"),
+                "description": snap_desc,
+                "store": snap_store_id,
                 "channel": "OFFLINE",
                 "gift_product": gift_pid,
-                "gift_quantity": int(self.qty_in.value()),
-                "min_order_amount": float(self.min_bill.value()),
-                "target_profit_margin_pct": float(self.margin_in.value()),
-                "min_profit_amount": float(self.min_prof.value()),
-                "max_redemptions_total": int(self.cap_in.value()) if self.cap_in.value() > 0 else None,
-                "auto_apply": self.auto_cb.isChecked(),
-                "is_active": self.active_cb.isChecked(),
+                "gift_quantity": snap_qty,
+                "min_order_amount": snap_min_bill,
+                "target_profit_margin_pct": snap_margin,
+                "min_profit_amount": snap_min_prof,
+                "max_redemptions_total": snap_cap,
+                "auto_apply": snap_auto,
+                "is_active": snap_active,
             }
             if self.campaign:
                 return api.patch(f"/admin/gift-campaigns/{self.campaign['id']}/", json_body=payload)

@@ -520,9 +520,7 @@ export default function InboundPage({ navigation, route }) {
       if (isNotFound) {
         Alert.alert(
           'Item Not Found',
-          isSuperStore
-            ? `Barcode "${cleanCode}" is not registered yet.\n\nFor counter / loose POS items, add it via POS Items.`
-            : `Barcode "${cleanCode}" is not registered in Online SKUs yet. Add Online SKUs from Admin Web.`,
+          `Barcode "${cleanCode}" is not registered yet.\n\nAdd it via POS Items or Products Master.`,
           [
             { text: 'Cancel', style: 'cancel' },
             (navigation && isSuperStore) ? {
@@ -531,7 +529,7 @@ export default function InboundPage({ navigation, route }) {
             } : null
           ].filter(Boolean)
         );
-        useToastStore.getState().showToast('Item not found — register POS Item or add SKU in Admin Web', 'error');
+        useToastStore.getState().showToast('Item not found — add it in POS Items first', 'error');
       } else {
         const msg = serverMsg || error.message || 'Failed to scan product.';
         useToastStore.getState().showToast(msg, 'error');
@@ -579,7 +577,7 @@ export default function InboundPage({ navigation, route }) {
     if (!isCostSkipped && (!totalPrice || parseFloat(totalPrice) <= 0)) {
       Alert.alert(
         "Purchase Price Required",
-        "Enter the total purchase price, or enable 'Skip Cost (Challan Only)' if the invoice rate is pending."
+        "Enter the total purchase price, or enable 'Skip Cost (Price Pending)' if the invoice rate is not finalized yet."
       );
       return;
     }
@@ -680,10 +678,10 @@ export default function InboundPage({ navigation, route }) {
         const res = await api.procurement.dockReceiving(invPayload);
         playScanBeep();
         const resData = res?.data || res || {};
-        const dmgBin = resData?.damaged_bin || 'BRS-DMG-BIN';
+        const dmgBin = resData?.damaged_bin || 'STR-DMG-BIN';
         let alertMsg = `Received ${goodQty} sound units into Dock Staging Area for Shelf Put-Away.`;
         if (parsedDamaged > 0) {
-          alertMsg += `\n\n[Damaged Alert] ${parsedDamaged} damaged unit(s) moved directly to Dedicated Damaged Bin: [${dmgBin}].\n(Ye put-away queue me nahi aayega aur na customer app par sell hoga).`;
+          alertMsg += `\n\n[Damaged Alert] ${parsedDamaged} damaged unit(s) moved directly to Damaged Quarantine Bin: [${dmgBin}].\n(Quarantined items are excluded from shelf put-away and active billing).`;
         }
         alertMsg += `\n\nPlease execute Shelf Put-Away to place sound stock on bins.`;
         Alert.alert("Gate Inward Received (Staged)", alertMsg);
@@ -1800,7 +1798,7 @@ export default function InboundPage({ navigation, route }) {
                   POS Counter Stock (Direct POS Inventory)
                 </Text>
                 <Text style={{ color: '#A7F3D0', fontSize: 11, marginTop: 3 }}>
-                  Stock sidha POS Counter Inventory aur FIFO batch me add hoga (warehouse Bin scan ki zaroorat nahi). Loose items bhi POS counter par seedha sell honge.
+                  Stock will be added directly to POS Counter Inventory and FIFO batches (no bin scan required). Loose items are immediately ready for counter billing.
                 </Text>
               </View>
             ) : (
@@ -1860,7 +1858,7 @@ export default function InboundPage({ navigation, route }) {
                       const code = (typeof val === 'string' ? val : binLocation).trim().toUpperCase();
                       setBinLocation(code);
                     }}
-                    placeholder="Scan Bin Barcode (e.g. BRS-A-1-A-1)"
+                    placeholder="Scan Bin Barcode (e.g. STR-A-1-A-1)"
                     icon={Box}
                     title="Scan Bin Location Barcode"
                     showCamera={true}
@@ -1874,7 +1872,7 @@ export default function InboundPage({ navigation, route }) {
                       <Text style={{ color: '#ccc', fontSize: 12 }}>
                         {productData.suggested_bin
                           ? `Previous Shelf Bin: ${productData.suggested_bin}. Scan any secondary bin if full.`
-                          : 'Scan or enter a target shelf bin barcode (e.g. BRS-A-1-A-1).'}
+                          : 'Scan or enter a target shelf bin barcode (e.g. STR-A-1-A-1).'}
                       </Text>
                       {productData.suggested_bin && binLocation !== productData.suggested_bin && (
                         <TouchableOpacity

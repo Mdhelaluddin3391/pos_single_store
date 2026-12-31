@@ -99,11 +99,18 @@ def summarize_transfers(store, start_date, end_date, channel='CONSOLIDATED'):
     totals = {
         'cash_to_bank': Decimal('0.00'),
         'bank_to_cash': Decimal('0.00'),
+        'safe_drops': Decimal('0.00'),
+        'safe_to_bank': Decimal('0.00'),
+        'safe_to_drawer': Decimal('0.00'),
+        'bank_to_safe': Decimal('0.00'),
         'owner_drawings_cash': Decimal('0.00'),
+        'owner_drawings_safe': Decimal('0.00'),
         'owner_drawings_bank': Decimal('0.00'),
         'owner_drawings_total': Decimal('0.00'),
         'capital_cash': Decimal('0.00'),
+        'capital_safe': Decimal('0.00'),
         'capital_bank': Decimal('0.00'),
+        'safe_net_change': Decimal('0.00'),
         'by_purpose': [],
     }
     purpose_map = {}
@@ -117,19 +124,29 @@ def summarize_transfers(store, start_date, end_date, channel='CONSOLIDATED'):
         elif tr.transfer_type == 'BANK_TO_CASH':
             totals['bank_to_cash'] += amt
         elif tr.transfer_type == 'SAFE_DROP':
-            totals['owner_drawings_cash'] += amt
+            totals['safe_drops'] += amt
+        elif tr.transfer_type == 'SAFE_TO_BANK':
+            totals['safe_to_bank'] += amt
+        elif tr.transfer_type == 'SAFE_TO_DRAWER':
+            totals['safe_to_drawer'] += amt
+        elif tr.transfer_type == 'BANK_TO_SAFE':
+            totals['bank_to_safe'] += amt
         elif tr.transfer_type == 'OWNER_DRAWING':
             if tr.account_mode == 'BANK':
                 totals['owner_drawings_bank'] += amt
+            elif tr.account_mode == 'STORE_SAFE':
+                totals['owner_drawings_safe'] += amt
             else:
                 totals['owner_drawings_cash'] += amt
         elif tr.transfer_type == 'CAPITAL_ADDED':
             if tr.account_mode == 'BANK':
                 totals['capital_bank'] += amt
+            elif tr.account_mode == 'STORE_SAFE':
+                totals['capital_safe'] += amt
             else:
                 totals['capital_cash'] += amt
 
-        if tr.transfer_type in ('SAFE_DROP', 'OWNER_DRAWING', 'CASH_TO_BANK', 'BANK_TO_CASH'):
+        if tr.transfer_type in ('SAFE_DROP', 'SAFE_TO_BANK', 'SAFE_TO_DRAWER', 'BANK_TO_SAFE', 'OWNER_DRAWING', 'CASH_TO_BANK', 'BANK_TO_CASH'):
             pkey = tr.purpose_category or 'OTHER'
             if pkey not in purpose_map:
                 purpose_map[pkey] = {
@@ -141,7 +158,17 @@ def summarize_transfers(store, start_date, end_date, channel='CONSOLIDATED'):
             purpose_map[pkey]['total_amount'] += amt
             purpose_map[pkey]['count'] += 1
 
-    totals['owner_drawings_total'] = totals['owner_drawings_cash'] + totals['owner_drawings_bank']
+    totals['owner_drawings_total'] = (
+        totals['owner_drawings_cash'] + totals['owner_drawings_safe'] + totals['owner_drawings_bank']
+    )
+    totals['safe_net_change'] = (
+        totals['safe_drops']
+        + totals['bank_to_safe']
+        + totals['capital_safe']
+        - totals['safe_to_bank']
+        - totals['safe_to_drawer']
+        - totals['owner_drawings_safe']
+    )
     totals['by_purpose'] = [
         {
             'purpose_category': v['purpose_category'],

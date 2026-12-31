@@ -153,8 +153,8 @@ class ExiDashApiClient:
             raise ApiError(msg, status_code=resp.status_code, data=data)
         return data
 
-    def get(self, path: str, params=None, timeout: float = 15.0):
-        return self.request("GET", path, params=params, timeout=timeout)
+    def get(self, path: str, params=None, timeout: float = 15.0, auth: bool = True):
+        return self.request("GET", path, params=params, timeout=timeout, auth=auth)
 
     def post(self, path: str, json_body=None, timeout: float = 20.0, auth: bool = True):
         return self.request("POST", path, json_body=json_body, timeout=timeout, auth=auth)

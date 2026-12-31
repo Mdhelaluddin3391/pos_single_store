@@ -21,7 +21,7 @@ export default function SettingsPage({ navigation }) {
     toggleBeep,
     counterName,
     setCounterName,
-    availableCounters,
+    counters: availableCounters,
   } = useSettingsStore();
   const logout = useAuthStore((state) => state.logout);
   const user = useAuthStore((state) => state.user);

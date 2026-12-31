@@ -7,7 +7,8 @@ from django.utils import timezone
 from .models import Account, JournalEntry, JournalLine
 
 DEFAULT_COA = [
-    ('1000', 'Cash in Hand', 'ASSET', True),
+    ('1000', 'POS Cash Drawer', 'ASSET', True),
+    ('1005', 'Store Safe / Cash Locker', 'ASSET', True),
     ('1010', 'Bank / UPI Account', 'ASSET', True),
     ('1100', 'Accounts Receivable (Pay Later)', 'ASSET', True),
     ('1200', 'Inventory Asset', 'ASSET', True),
@@ -130,13 +131,18 @@ def sync_operations_to_ledger(tenant, store=None, user=None) -> dict:
     coa = ensure_default_coa(tenant, store)
     created = {'orders': 0, 'expenses': 0, 'transfers': 0, 'payroll': 0, 'recoveries': 0}
 
-    # 1. POS Orders -> Dr Cash/Bank/Receivable, Cr Sales Revenue + CGST + SGST
-    orders_qs = Order.objects.filter(status__in=['COMPLETED', 'DELIVERED', 'PAID'])
+    def _posted_id_set(ref_type: str) -> set[int]:
+        raw = JournalEntry.objects.filter(
+            tenant=tenant, store=store, reference_type=ref_type
+        ).values_list('reference_id', flat=True)
+        return {int(x) for x in raw if str(x).isdigit()}
+
+    # 1. POS Orders -> Dr Cash/Bank/Receivable, Cr Sales Revenue + Carry Bag + CGST + SGST (and COGS / Inventory)
+    posted_orders = _posted_id_set('ORDER')
+    orders_qs = Order.objects.filter(status__in=['COMPLETED', 'DELIVERED', 'PAID']).exclude(id__in=posted_orders).prefetch_related('items', 'payments')
     if store is not None:
         orders_qs = orders_qs.filter(store=store)
-    for o in orders_qs.order_by('id')[:500]:
-        if _already_posted(tenant, store, 'ORDER', str(o.id)):
-            continue
+    for o in orders_qs.order_by('id')[:1000]:
         total = _q2(o.total_amount)
         if total <= 0:
             continue
@@ -147,10 +153,13 @@ def sync_operations_to_ledger(tenant, store=None, user=None) -> dict:
         if gst_tot > total:
             gst_tot = Decimal('0.00')
             cgst = sgst = Decimal('0.00')
-        sales_net = total - gst_tot
+        carry_fee = _q2(getattr(o, 'handling_fee', 0) or 0)
+        if carry_fee < 0 or carry_fee > (total - gst_tot):
+            carry_fee = Decimal('0.00')
+        sales_net = total - gst_tot - carry_fee
 
         lines = []
-        pays = list(OrderPayment.objects.filter(order=o))
+        pays = list(o.payments.all())
         if pays:
             rem = total
             for idx, p in enumerate(pays):
@@ -168,11 +177,27 @@ def sync_operations_to_ledger(tenant, store=None, user=None) -> dict:
             acc = coa['1000'] if pm == 'CASH' else (coa['1100'] if pm == 'PAY_LATER' else coa['1010'])
             lines.append({'account': acc, 'debit': total, 'credit': 0, 'narration': pm})
 
-        lines.append({'account': coa['4000'], 'debit': 0, 'credit': sales_net, 'narration': o.invoice_number or o.order_id})
+        if sales_net > 0:
+            lines.append({'account': coa['4000'], 'debit': 0, 'credit': sales_net, 'narration': o.invoice_number or o.order_id})
+        if carry_fee > 0:
+            lines.append({'account': coa['4200'], 'debit': 0, 'credit': carry_fee, 'narration': 'Carry Bag / Handling'})
         if cgst > 0:
             lines.append({'account': coa['2100'], 'debit': 0, 'credit': cgst, 'narration': 'CGST Output'})
         if sgst > 0:
             lines.append({'account': coa['2110'], 'debit': 0, 'credit': sgst, 'narration': 'SGST Output'})
+
+        # Wire COGS (5000) / Inventory Asset (1200) from frozen OrderItem cost snapshots
+        order_cogs = Decimal('0.00')
+        for oi in o.items.all():
+            if getattr(oi, 'is_cancelled', False):
+                continue
+            c_unit = _q2(getattr(oi, 'cost_price', 0) or 0)
+            q_unit = Decimal(str(getattr(oi, 'quantity', 0) or 0))
+            if c_unit > 0 and q_unit > 0:
+                order_cogs += _q2(c_unit * q_unit)
+        if order_cogs > 0:
+            lines.append({'account': coa['5000'], 'debit': order_cogs, 'credit': 0, 'narration': 'COGS'})
+            lines.append({'account': coa['1200'], 'debit': 0, 'credit': order_cogs, 'narration': 'Inventory Sold'})
 
         post_journal(
             tenant=tenant,
@@ -186,13 +211,16 @@ def sync_operations_to_ledger(tenant, store=None, user=None) -> dict:
         )
         created['orders'] += 1
 
-    # 2. Store Expenses -> Dr Expense, Cr Cash (CASH_DRAWER/PETTY_CASH) or Bank/UPI (all others)
-    exp_qs = StoreExpense.objects.all()
+    # 2. Store Expenses -> Dr Expense, Cr Drawer (1000), Store Safe (1005), or Bank/UPI (1010)
+    # Exclude payroll-linked StoreExpense rows so salaries are NEVER double-counted!
+    payroll_linked_exp_ids = set(
+        StaffPayrollEntry.objects.filter(linked_expense__isnull=False).values_list('linked_expense_id', flat=True)
+    )
+    posted_exps = _posted_id_set('EXPENSE')
+    exp_qs = StoreExpense.objects.exclude(id__in=posted_exps).exclude(id__in=payroll_linked_exp_ids)
     if store is not None:
         exp_qs = exp_qs.filter(store=store)
-    for e in exp_qs.order_by('id')[:500]:
-        if _already_posted(tenant, store, 'EXPENSE', str(e.id)):
-            continue
+    for e in exp_qs.order_by('id')[:1000]:
         pay_status = str(getattr(e, 'payment_status', 'PAID') or 'PAID').upper()
         if pay_status == 'PENDING':
             continue
@@ -201,7 +229,12 @@ def sync_operations_to_ledger(tenant, store=None, user=None) -> dict:
         if amt <= 0:
             continue
         pmode = str(getattr(e, 'payment_mode', 'CASH_DRAWER') or 'CASH_DRAWER').upper()
-        cr_acc = coa['1000'] if pmode in ('CASH_DRAWER', 'PETTY_CASH') else coa['1010']
+        if pmode == 'CASH_DRAWER':
+            cr_acc = coa['1000']
+        elif pmode in ('STORE_SAFE', 'PETTY_CASH'):
+            cr_acc = coa['1005']
+        else:
+            cr_acc = coa['1010']
         post_journal(
             tenant=tenant,
             store=store,
@@ -217,27 +250,34 @@ def sync_operations_to_ledger(tenant, store=None, user=None) -> dict:
         )
         created['expenses'] += 1
 
-    # 3. Cash <-> Bank Transfers / Drawings / Capital
-    tx_qs = CashBankTransfer.objects.all()
+    # 3. 3-Tier Treasury Transfers: Drawer (1000) <-> Store Safe (1005) <-> Bank (1010) / Drawings / Capital
+    posted_txs = _posted_id_set('TRANSFER')
+    tx_qs = CashBankTransfer.objects.exclude(id__in=posted_txs)
     if store is not None:
         tx_qs = tx_qs.filter(store=store)
-    for t in tx_qs.order_by('id')[:500]:
-        if _already_posted(tenant, store, 'TRANSFER', str(t.id)):
-            continue
+    for t in tx_qs.order_by('id')[:1000]:
         amt = _q2(t.amount)
         if amt <= 0:
             continue
         tt = str(t.transfer_type or '').upper()
-        if tt in ('CASH_TO_BANK', 'SAFE_DROP'):
+        am = str(t.account_mode or 'CASH_DRAWER').upper()
+        mode_acc = coa['1010'] if am == 'BANK' else (coa['1005'] if am == 'STORE_SAFE' else coa['1000'])
+        if tt == 'SAFE_DROP':
+            dr_acc, cr_acc = coa['1005'], coa['1000']
+        elif tt == 'SAFE_TO_BANK':
+            dr_acc, cr_acc = coa['1010'], coa['1005']
+        elif tt == 'SAFE_TO_DRAWER':
+            dr_acc, cr_acc = coa['1000'], coa['1005']
+        elif tt == 'BANK_TO_SAFE':
+            dr_acc, cr_acc = coa['1005'], coa['1010']
+        elif tt == 'CASH_TO_BANK':
             dr_acc, cr_acc = coa['1010'], coa['1000']
         elif tt == 'BANK_TO_CASH':
             dr_acc, cr_acc = coa['1000'], coa['1010']
         elif tt == 'OWNER_DRAWING':
-            dr_acc = coa['3100']
-            cr_acc = coa['1000'] if t.account_mode == 'CASH_DRAWER' else coa['1010']
+            dr_acc, cr_acc = coa['3100'], mode_acc
         elif tt == 'CAPITAL_ADDED':
-            dr_acc = coa['1000'] if t.account_mode == 'CASH_DRAWER' else coa['1010']
-            cr_acc = coa['3000']
+            dr_acc, cr_acc = mode_acc, coa['3000']
         else:
             continue
         post_journal(
@@ -255,17 +295,17 @@ def sync_operations_to_ledger(tenant, store=None, user=None) -> dict:
         )
         created['transfers'] += 1
 
-    # 4. Staff Payroll -> Dr Salaries, Cr Cash/Bank
-    pr_qs = StaffPayrollEntry.objects.all()
+    # 4. Staff Payroll -> Dr Salaries (5200), Cr Drawer/Safe/Bank
+    posted_pr = _posted_id_set('PAYROLL')
+    pr_qs = StaffPayrollEntry.objects.exclude(id__in=posted_pr)
     if store is not None:
         pr_qs = pr_qs.filter(store=store)
-    for p in pr_qs.order_by('id')[:500]:
-        if _already_posted(tenant, store, 'PAYROLL', str(p.id)):
-            continue
+    for p in pr_qs.order_by('id')[:1000]:
         amt = _q2(p.paid_amount)
         if amt <= 0:
             continue
-        cr_acc = coa['1000'] if p.payment_mode in ('CASH_DRAWER', 'PETTY_CASH') else coa['1010']
+        pmode = str(getattr(p, 'payment_mode', 'CASH_DRAWER') or 'CASH_DRAWER').upper()
+        cr_acc = coa['1000'] if pmode == 'CASH_DRAWER' else (coa['1005'] if pmode in ('STORE_SAFE', 'PETTY_CASH') else coa['1010'])
         post_journal(
             tenant=tenant,
             store=store,
@@ -275,17 +315,21 @@ def sync_operations_to_ledger(tenant, store=None, user=None) -> dict:
             description=f"Payroll: {p.entry_type} ({p.billing_period})",
             lines=[
                 {'account': coa['5200'], 'debit': amt, 'credit': 0, 'narration': p.billing_period},
-                {'account': cr_acc, 'debit': 0, 'credit': amt, 'narration': p.payment_mode},
+                {'account': cr_acc, 'debit': 0, 'credit': amt, 'narration': pmode},
             ],
             created_by=user,
         )
         created['payroll'] += 1
 
-    # 5. Customer Pay Later Recoveries (CREDIT entries) -> Dr Cash/Bank, Cr Accounts Receivable (1100)
-    rec_qs = PayLaterLedger.objects.filter(type='CREDIT', customer__tenant=tenant)
-    for r in rec_qs.order_by('id')[:500]:
-        if _already_posted(tenant, store, 'PAY_LATER_RECOVERY', str(r.id)):
-            continue
+    # 5. Customer Pay Later Recoveries (CREDIT entries, EXCLUDING Return/Refund credits!) -> Dr Cash/Bank, Cr AR (1100)
+    posted_rec = _posted_id_set('PAY_LATER_RECOVERY')
+    rec_qs = (
+        PayLaterLedger.objects.filter(type='CREDIT', customer__tenant=tenant)
+        .exclude(id__in=posted_rec)
+        .exclude(description__istartswith='Return/Refund')
+        .exclude(description__icontains='Reversed')
+    )
+    for r in rec_qs.order_by('id')[:1000]:
         amt = _q2(r.amount)
         if amt <= 0:
             continue
@@ -298,7 +342,7 @@ def sync_operations_to_ledger(tenant, store=None, user=None) -> dict:
             entry_date=r.created_at.date() if r.created_at else timezone.localdate(),
             reference_type='PAY_LATER_RECOVERY',
             reference_id=str(r.id),
-            description=f"Credit Recovery: {r.description or 'Customer Payment'}",
+            description=f"Pay Later Recovery: {r.description or 'Customer Payment'}",
             lines=[
                 {'account': dr_acc, 'debit': amt, 'credit': 0, 'narration': 'UPI/Bank' if is_digital else 'Cash'},
                 {'account': coa['1100'], 'debit': 0, 'credit': amt, 'narration': 'Pay Later Settled'},

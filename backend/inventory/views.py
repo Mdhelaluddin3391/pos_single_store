@@ -6,7 +6,7 @@ from rest_framework.permissions import SAFE_METHODS
 from rest_framework.response import Response
 from rest_framework.decorators import action
 from core.permissions import IsEmployee, IsManagerOrAdmin, IsInventoryOrAdmin, IsPickerOrWarehouse
-from django.db.models import Q
+from django.db.models import Q, Sum
 from django.utils import timezone
 from .models import InventoryBatch, Inventory, StockMovement, CycleCount, CycleCountItem
 from .serializers import (
@@ -30,7 +30,7 @@ class InventoryBatchViewSet(viewsets.ModelViewSet):
         return [IsInventoryOrAdmin()]
 
     def get_queryset(self):
-        qs = super().get_queryset().order_by('-id')
+        qs = super().get_queryset().select_related('product').annotate(total_qty=Sum('inventory__on_hand')).order_by('-id')
         allowed = get_user_allowed_store_ids(self.request.user)
         if allowed is not None:
             if not allowed:

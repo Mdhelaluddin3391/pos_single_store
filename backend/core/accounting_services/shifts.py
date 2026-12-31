@@ -56,7 +56,7 @@ def sync_store_expense_to_shift(expense, user=None):
     tag = f"[EXP#{expense.id}]"
     existing_tx = ShiftTransaction.objects.filter(shift__store=expense.store, reason__contains=tag).first()
 
-    if expense.payment_status != 'PAID' or expense.payment_mode not in ('CASH_DRAWER', 'PETTY_CASH'):
+    if expense.payment_status != 'PAID' or expense.payment_mode != 'CASH_DRAWER':
         if existing_tx and existing_tx.shift.status == 'OPEN':
             existing_tx.delete()
         return None
@@ -133,12 +133,13 @@ def sync_transfer_to_shift(transfer, user=None):
     tx_type = None
     if transfer.transfer_type in ('CASH_TO_BANK', 'SAFE_DROP'):
         tx_type = 'CASH_OUT'
-    elif transfer.transfer_type == 'BANK_TO_CASH':
+    elif transfer.transfer_type in ('BANK_TO_CASH', 'SAFE_TO_DRAWER'):
         tx_type = 'CASH_IN'
     elif transfer.transfer_type == 'OWNER_DRAWING' and transfer.account_mode == 'CASH_DRAWER':
         tx_type = 'CASH_OUT'
     elif transfer.transfer_type == 'CAPITAL_ADDED' and transfer.account_mode == 'CASH_DRAWER':
         tx_type = 'CASH_IN'
+    # SAFE_TO_BANK, BANK_TO_SAFE, and STORE_SAFE drawings/capital affect Store Safe (1005), NOT the open POS counter drawer!
 
     if not tx_type:
         if existing_tx and existing_tx.shift.status == 'OPEN':

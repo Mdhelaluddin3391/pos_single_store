@@ -314,7 +314,7 @@ def _windows_write_usbprint(raw_bytes: bytes, target: str) -> tuple[bool, str]:
         OPEN_EXISTING = 3
         INVALID_HANDLE_VALUE = wintypes.HANDLE(-1).value
 
-        kernel32 = ctypes.windll.kernel32
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel32.CreateFileW.argtypes = [
             wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
             ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
@@ -338,13 +338,13 @@ def _windows_write_usbprint(raw_bytes: bytes, target: str) -> tuple[bool, str]:
             None,
         )
         if not h or h == INVALID_HANDLE_VALUE:
-            err = ctypes.GetLastError()
+            err = ctypes.get_last_error()
             return False, f"Could not open Direct USB printer ({chosen['target']}, Win32 error {err}). Close other apps using the printer."
         try:
             written = wintypes.DWORD(0)
             ok = kernel32.WriteFile(h, raw_bytes, len(raw_bytes), ctypes.byref(written), None)
             if not ok or written.value == 0:
-                err = ctypes.GetLastError()
+                err = ctypes.get_last_error()
                 return False, f"Direct USB write failed (Win32 error {err})."
         finally:
             kernel32.CloseHandle(h)
@@ -540,6 +540,14 @@ def _get_local_ipv4() -> str | None:
             return ip
     except Exception:
         pass
+    # Air-gapped / offline local-only shop LAN fallback
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if ip and not ip.startswith("127."):
+                return ip
+    except Exception:
+        pass
     return None
 
 
@@ -624,11 +632,21 @@ def check_direct_transport_status(target: str | None) -> tuple[str, str] | None:
             return "disconnected", f"Direct USB unplugged ({usb_t})"
         else:
             dev_path = usb_t[6:] if usb_t.lower().startswith("usb://") else usb_t
-            if os.path.exists(dev_path):
+            if dev_path in ("", "auto", "first"):
+                cands = sorted(glob.glob("/dev/usb/lp*"))
+                dev_path = cands[0] if cands else ""
+            elif re.match(r"^[0-9a-f]{4}:[0-9a-f]{4}$", dev_path, re.IGNORECASE):
+                want = dev_path.lower()
+                dev_path = ""
+                for d in _linux_enumerate_usb_printers():
+                    if f"{d['vid']}:{d['pid']}".lower() == want:
+                        dev_path = d["device_path"]
+                        break
+            if dev_path and os.path.exists(dev_path):
                 if os.access(dev_path, os.W_OK):
                     return "connected", f"Direct USB Online ({os.path.basename(dev_path)}, driverless)"
                 return "disconnected", f"USB detected ({dev_path}) — needs 'lp' group permission"
-            return "disconnected", f"Direct USB unplugged ({dev_path})"
+            return "disconnected", f"Direct USB unplugged ({usb_t})"
 
     ser_port, baud = parse_serial_target(raw)
     if ser_port:

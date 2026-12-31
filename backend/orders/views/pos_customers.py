@@ -662,7 +662,7 @@ class PosCustomerViewSet(viewsets.ModelViewSet):
         from django.http import HttpResponse
         qs = self.get_queryset()
         response = HttpResponse(content_type='text/csv; charset=utf-8')
-        response['Content-Disposition'] = f'attachment; filename="customer_credit_khata_{timezone.localtime(timezone.now()).strftime("%Y%m%d")}.csv"'
+        response['Content-Disposition'] = f'attachment; filename="customer_pay_later_ledger_{timezone.localtime(timezone.now()).strftime("%Y%m%d")}.csv"'
         response.write('\ufeff')
         writer = csv.writer(response)
         writer.writerow([
@@ -1012,7 +1012,7 @@ class PosCustomerViewSet(viewsets.ModelViewSet):
         message_text = (
             f"Dear {customer.name},\n"
             f"Greetings from {store_name}.\n"
-            f"Your total outstanding balance (PayLater Due) is Rs. {due_formatted}.\n"
+            f"Your total outstanding balance (Pay Later Due) is Rs. {due_formatted}.\n"
             f"Kindly clear the pending dues before day {end_day_label} of this month to continue enjoying your credit facility without interruption.\n"
             f"If you have already made the payment, please disregard this message.\n"
             f"Thank you for your cooperation!\n"
@@ -1143,7 +1143,7 @@ class PosCustomerViewSet(viewsets.ModelViewSet):
             msg = (
                 f"Dear {c.name},\n"
                 f"Greetings from {store_name}.\n"
-                f"Your total outstanding balance (PayLater Due) is Rs. {due_fmt}.\n"
+                f"Your total outstanding balance (Pay Later Due) is Rs. {due_fmt}.\n"
                 f"Kindly clear the pending dues before day {end_day_label} of this month to continue enjoying your credit facility without interruption.\n"
                 f"If you have already made the payment, please disregard this message.\n"
                 f"Thank you for your cooperation!\n"

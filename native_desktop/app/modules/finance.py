@@ -44,7 +44,8 @@ from ..workers import run_async
 class ExpenseDialog(FreeDialog):
     MODES = (
         ("UPI", "UPI / QR Code"),
-        ("CASH_DRAWER", "Store Physical Cash Drawer"),
+        ("CASH_DRAWER", "POS Counter Cash Drawer"),
+        ("STORE_SAFE", "Store Safe / Cash Locker"),
         ("PETTY_CASH", "Store Petty Cash"),
         ("BANK_TRANSFER", "Bank Transfer (Current Account)"),
         ("CHEQUE", "Bank Cheque"),
@@ -202,9 +203,12 @@ class TransferDialog(FreeDialog):
 
         self.type_cb = QComboBox()
         for code, lbl in (
-            ("SAFE_DROP", "Cash Drawer → Locker / Safe Drop"),
-            ("CASH_TO_BANK", "Cash Drawer → Bank Deposit"),
-            ("BANK_TO_CASH", "Bank → Cash Drawer Withdrawal"),
+            ("SAFE_DROP", "POS Cash Drawer → Store Safe / Locker"),
+            ("SAFE_TO_BANK", "Store Safe / Locker → Bank Deposit"),
+            ("SAFE_TO_DRAWER", "Store Safe / Locker → POS Drawer (Float)"),
+            ("BANK_TO_SAFE", "Bank → Store Safe / Locker Withdrawal"),
+            ("CASH_TO_BANK", "POS Cash Drawer → Bank Deposit"),
+            ("BANK_TO_CASH", "Bank → POS Cash Drawer Withdrawal"),
             ("OWNER_DRAWING", "Owner Drawing / Personal Withdrawal"),
             ("CAPITAL_ADDED", "Owner Capital Added"),
         ):
@@ -214,7 +218,8 @@ class TransferDialog(FreeDialog):
             self.type_cb.setCurrentIndex(idx)
 
         self.mode_cb = QComboBox()
-        self.mode_cb.addItem("Cash Drawer", "CASH_DRAWER")
+        self.mode_cb.addItem("POS Cash Drawer", "CASH_DRAWER")
+        self.mode_cb.addItem("Store Safe / Cash Locker", "STORE_SAFE")
         self.mode_cb.addItem("Bank Current Account", "BANK")
 
         self.amt_in = QDoubleSpinBox()
@@ -397,7 +402,8 @@ class ShiftCashTxDialog(FreeDialog):
         self.reason_in.setPlaceholderText("Reason (required for Cash Out)")
 
         self.also_exp_chk = QCheckBox("Also record as Store Expense (updates P&&L)")
-        self.also_exp_chk.setChecked(True)
+        self.also_exp_chk.setChecked(False)
+        self.purpose_cb.currentIndexChanged.connect(self._on_purpose_change)
 
         form.addRow("Transaction Type:", self.type_cb)
         form.addRow("Purpose Category:", self.purpose_cb)
@@ -429,7 +435,17 @@ class ShiftCashTxDialog(FreeDialog):
         is_out = tx_type == "CASH_OUT"
         self.also_exp_chk.setVisible(is_out)
         self.reason_in.setPlaceholderText("Reason required for Cash Out" if is_out else "Optional note (e.g. Rs. 10/20 change)")
+        self._on_purpose_change()
         self._update_preview()
+
+    def _on_purpose_change(self):
+        purp = str(self.purpose_cb.currentData() or "").upper()
+        is_transfer_out = purp in ("SAFE_DROP_LOCKER", "BANK_DEPOSIT", "OWNER_PERSONAL_DRAWING", "OWNER_HOUSEHOLD")
+        if is_transfer_out:
+            self.also_exp_chk.setChecked(False)
+            self.also_exp_chk.setEnabled(False)
+        else:
+            self.also_exp_chk.setEnabled(True)
 
     def _update_preview(self):
         amt = float(self.amt_in.value())
@@ -449,13 +465,23 @@ class ShiftCashTxDialog(FreeDialog):
         if tx_type == "CASH_OUT" and not reason:
             show_error(self, "Validation", "Please enter a reason for withdrawing cash.")
             return
+        purp = str(self.purpose_cb.currentData() or "").upper()
+        inferred_tt = None
+        if tx_type == "CASH_OUT":
+            if purp == "SAFE_DROP_LOCKER":
+                inferred_tt = "SAFE_DROP"
+            elif purp == "BANK_DEPOSIT":
+                inferred_tt = "CASH_TO_BANK"
+            elif purp in ("OWNER_PERSONAL_DRAWING", "OWNER_HOUSEHOLD"):
+                inferred_tt = "OWNER_DRAWING"
         payload = {
             "transaction_type": tx_type,
             "amount": amt,
-            "purpose_category": self.purpose_cb.currentData(),
+            "purpose_category": purp,
             "payee_name": self.payee_in.text().strip(),
             "reason": reason or "Change added to drawer",
-            "also_record_expense": bool(tx_type == "CASH_OUT" and self.also_exp_chk.isChecked()),
+            "also_record_expense": bool(tx_type == "CASH_OUT" and not inferred_tt and self.also_exp_chk.isChecked()),
+            **({"transfer_type": inferred_tt} if inferred_tt else {}),
         }
         run_async(
             api.post,
@@ -1729,11 +1755,10 @@ class FinanceModule(QWidget):
 
         summary_cards = []
         for attr, lbl in (
-            ("k_cash", "Cash In Hand"),
-            ("k_bank", "Bank Balance"),
-            ("k_exp", "Expenses"),
+            ("k_rev", "Revenue"),
+            ("k_prof", "Net Profit"),
+            ("k_exp", "Operating Expenses"),
             ("k_pay", "Payroll"),
-            ("k_net", "Net Profit"),
         ):
             w = getattr(self, attr, None)
             if w is not None and hasattr(w, "text"):

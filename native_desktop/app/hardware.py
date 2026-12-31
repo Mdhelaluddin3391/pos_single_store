@@ -1,6 +1,8 @@
 """Direct native Python integration with ../hardware_bridge (ZERO HTTP sidecar needed!)."""
 import os
 import sys
+import threading
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -94,17 +96,14 @@ def init_offline_db():
         offline_store.init_db(str(get_offline_db_path()))
 
 
-_PRINTER_CACHE_LOCK = None
+_PRINTER_CACHE_LOCK = threading.Lock()
 _PRINTER_CACHE_TS: float = 0.0
 _PRINTER_CACHE_VAL: tuple[list[str], str | None] = ([], None)
 
 
 def list_printers(force: bool = False) -> tuple[list[str], str | None]:
-    import threading
     import time
-    global _PRINTER_CACHE_LOCK, _PRINTER_CACHE_TS, _PRINTER_CACHE_VAL
-    if _PRINTER_CACHE_LOCK is None:
-        _PRINTER_CACHE_LOCK = threading.Lock()
+    global _PRINTER_CACHE_TS, _PRINTER_CACHE_VAL
     now = time.monotonic()
     if not force and (now - _PRINTER_CACHE_TS) < 15.0 and _PRINTER_CACHE_TS > 0:
         p_list, d_p = _PRINTER_CACHE_VAL
@@ -397,7 +396,7 @@ def print_test_receipt(
     pref = ("".join(w[0] for w in words[:4])[:6] if len(words) >= 2 else (words[0][:4] if words else "STR")) or "STR"
     sample_order = {
         "invoice_number": f"{pref}-POS-TEST01",
-        "created_at": "2026-12-31T15:00:00+05:30",
+        "created_at": datetime.now().isoformat(),
         "payment_method": "CASH",
         "total_amount": 100.00,
         "subtotal": 100.00,
@@ -550,7 +549,7 @@ def get_offline_stats() -> dict:
 
 def sync_pending_offline_bills(api_base_url: str, jwt_token: str, terminal_code: str | None = None) -> dict:
     if not offline_store:
-        return {"synced": 0, "failed": 0}
+        return {"synced_count": 0, "duplicate_count": 0, "error_count": 0}
     cfg = load_config()
     t_code = terminal_code or cfg.get("terminal_id") or "POS-001"
     s_id = cfg.get("active_store_id")
@@ -577,4 +576,4 @@ def sync_pending_offline_bills(api_base_url: str, jwt_token: str, terminal_code:
                     )
         return res
     except Exception as exc:
-        return {"synced": 0, "failed": 0, "error": str(exc)}
+        return {"synced_count": 0, "duplicate_count": 0, "error_count": 0, "error": str(exc)}

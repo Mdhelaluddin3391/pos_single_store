@@ -60,7 +60,11 @@ class PosItemViewSet(viewsets.ModelViewSet):
         sid, err = resolve_authorized_store_id(self.request, allow_global_for_admin=True)
         if err:
             return PosItem.objects.none()
-        qs = PosItem.objects.select_related('category', 'brand', 'vendor', 'linked_online_product').prefetch_related('batches', 'batches__vendor')
+        from django.db.models import Prefetch
+        from .models import PosItemBatch
+        qs = PosItem.objects.select_related('category', 'brand', 'vendor', 'linked_online_product').prefetch_related(
+            Prefetch('batches', queryset=PosItemBatch.objects.filter(quantity__gt=0).select_related('vendor'))
+        )
         if sid:
             qs = qs.filter(store_id=sid)
         q = (self.request.query_params.get('q') or self.request.query_params.get('search') or '').strip()

@@ -571,12 +571,14 @@ class ReportsModule(QWidget):
         in_sp = QSplitter(Qt.Orientation.Horizontal)
         in_sp.setHandleWidth(1)
         self.exp_bkt_tbl = make_table(["Expiry Bucket", "Items", "Qty", "Value"], stretch_cols=[0], row_height=32)
-        self.exp_item_tbl = make_table(["Item", "Batch", "Expiry", "Qty", "Value"], stretch_cols=[0], row_height=32)
+        self.exp_item_tbl = make_table(["Expiring Item", "Batch", "Expiry", "Qty", "Value"], stretch_cols=[0], row_height=32)
+        self.dead_stock_tbl = make_table(["Dead Stock Item", "SKU", "Stock", "Tied-Up Value"], stretch_cols=[0], row_height=32)
         in_sp.addWidget(self.exp_bkt_tbl)
         in_sp.addWidget(self.exp_item_tbl)
+        in_sp.addWidget(self.dead_stock_tbl)
         in_l.addWidget(in_sp, 1)
         idx = self.tabs.addTab(in_w, "Inventory Health")
-        self._tab_primary_table[idx] = self.exp_bkt_tbl
+        self._tab_primary_table[idx] = self.dead_stock_tbl
 
         # 7. Discounts & Vendors
         dv_w = QWidget()
@@ -600,6 +602,23 @@ class ReportsModule(QWidget):
         ac_l.addWidget(self.acc_tbl, 1)
         idx = self.tabs.addTab(ac_w, "Double-Entry Snapshot")
         self._tab_primary_table[idx] = self.acc_tbl
+
+        # 9. Operations: Peak Hours (24h) & Cashier Performance
+        op_w = QWidget()
+        op_l = QVBoxLayout(op_w)
+        op_l.setContentsMargins(10, 10, 10, 10)
+        op_l.setSpacing(8)
+        self.op_sum_lbl = QLabel("")
+        op_l.addWidget(self.op_sum_lbl)
+        op_sp = QSplitter(Qt.Orientation.Horizontal)
+        op_sp.setHandleWidth(1)
+        self.cashier_tbl = make_table(["Cashier", "Bills", "Revenue", "Discounts", "Avg Bill"], stretch_cols=[0], row_height=32)
+        self.hourly_tbl = make_table(["Hour", "Bills", "Sales Revenue"], stretch_cols=[0], row_height=30)
+        op_sp.addWidget(self.cashier_tbl)
+        op_sp.addWidget(self.hourly_tbl)
+        op_l.addWidget(op_sp, 1)
+        idx = self.tabs.addTab(op_w, "Operations && Cashiers")
+        self._tab_primary_table[idx] = self.cashier_tbl
         self._apply_feature_flags()
         subscribe_settings_change(self._apply_feature_flags)
 
@@ -629,7 +648,7 @@ class ReportsModule(QWidget):
         if sid:
             params["store_id"] = sid
 
-        endpoints = ["overview", "gst", "skus", "customers", "inventory", "discounts", "vendors", "accounting"]
+        endpoints = ["overview", "gst", "skus", "customers", "inventory", "discounts", "vendors", "accounting", "operations"]
         if feats.get("use_brands", True):
             endpoints.append("brands")
         if feats.get("use_categories", True):
@@ -884,6 +903,41 @@ class ReportsModule(QWidget):
             set_cell(self.exp_item_tbl, i, 2, str(it.get("expiry_date") or "—"))
             set_cell(self.exp_item_tbl, i, 3, str(it.get("qty") or it.get("quantity") or 0), align_right=True)
             set_cell(self.exp_item_tbl, i, 4, fmt_inr(it.get("value") or 0), align_right=True)
+
+        ditems = inv.get("dead_stock") or []
+        self.dead_stock_tbl.setRowCount(len(ditems))
+        for i, d_it in enumerate(ditems[:200]):
+            set_cell(self.dead_stock_tbl, i, 0, d_it.get("name") or "—", bold=True)
+            set_cell(self.dead_stock_tbl, i, 1, d_it.get("sku") or "—")
+            set_cell(self.dead_stock_tbl, i, 2, f"{float(d_it.get('on_hand') or 0):g}", align_right=True)
+            set_cell(self.dead_stock_tbl, i, 3, fmt_inr(d_it.get("tied_up_value") or 0), align_right=True, bold=True, color=amber)
+
+        # 9. Operations & Cashiers
+        op = data.get("operations") or {}
+        osum = op.get("summary") or {}
+        self.op_sum_lbl.setText(
+            f"Peak Hour: {osum.get('peak_hour_label') or '—'}   ·   "
+            f"Active Cashiers: {int(osum.get('active_cashiers') or len(op.get('cashiers') or []))}   ·   "
+            f"Cancelled Bills: {int(osum.get('cancelled_orders') or 0)}   ·   "
+            f"Returns Processed: {int(osum.get('returns_count') or 0)}"
+        )
+        cashiers = op.get("cashiers") or op.get("cashier_performance") or []
+        self.cashier_tbl.setRowCount(len(cashiers))
+        for i, c in enumerate(cashiers):
+            set_cell(self.cashier_tbl, i, 0, c.get("name") or c.get("cashier_name") or "Cashier", bold=True)
+            set_cell(self.cashier_tbl, i, 1, str(int(c.get("orders") or c.get("bills") or 0)), align_right=True)
+            set_cell(self.cashier_tbl, i, 2, fmt_inr(c.get("revenue") or c.get("sales") or 0), align_right=True, bold=True, color=green)
+            set_cell(self.cashier_tbl, i, 3, fmt_inr(c.get("discounts") or 0), align_right=True)
+            set_cell(self.cashier_tbl, i, 4, fmt_inr(c.get("aov") or 0), align_right=True)
+
+        hours = op.get("hourly_sales") or op.get("peak_hours") or []
+        active_hours = [h for h in hours if int(h.get("orders") or h.get("bills") or 0) > 0] or hours
+        self.hourly_tbl.setRowCount(len(active_hours))
+        for i, h in enumerate(active_hours):
+            hlbl = h.get("label") or h.get("hour_label") or f"{int(h.get('hour') or 0):02d}:00"
+            set_cell(self.hourly_tbl, i, 0, str(hlbl), bold=True)
+            set_cell(self.hourly_tbl, i, 1, str(int(h.get("orders") or h.get("bills") or 0)), align_right=True)
+            set_cell(self.hourly_tbl, i, 2, fmt_inr(h.get("revenue") or h.get("sales") or 0), align_right=True, bold=True)
 
         # 7. Discounts & Vendors
         ds = (data.get("discounts") or {}).get("summary") or {}

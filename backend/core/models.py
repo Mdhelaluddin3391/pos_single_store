@@ -106,7 +106,8 @@ class StoreExpense(models.Model):
     PAYMENT_MODES = (
         ('BANK_TRANSFER', 'Bank Transfer (Current Account)'),
         ('UPI', 'UPI / QR Code'),
-        ('CASH_DRAWER', 'Store Physical Cash Drawer'),
+        ('CASH_DRAWER', 'POS Counter Cash Drawer'),
+        ('STORE_SAFE', 'Store Safe / Cash Locker'),
         ('PETTY_CASH', 'Store Petty Cash'),
         ('CHEQUE', 'Bank Cheque'),
         ('STAFF_PAID', 'Paid by Staff / Reimbursement'),
@@ -362,14 +363,18 @@ class CashBankTransfer(models.Model):
     so cash drawer & bank balances always reconcile without distorting P&L.
     """
     TRANSFER_TYPES = (
-        ('CASH_TO_BANK', 'Cash Drawer -> Bank Deposit'),
-        ('BANK_TO_CASH', 'Bank -> Cash Drawer Withdrawal'),
-        ('SAFE_DROP', 'Cash Drawer -> Locker / Safe Drop'),
+        ('SAFE_DROP', 'POS Cash Drawer -> Store Safe / Locker'),
+        ('SAFE_TO_BANK', 'Store Safe / Locker -> Bank Deposit'),
+        ('SAFE_TO_DRAWER', 'Store Safe / Locker -> POS Cash Drawer (Float)'),
+        ('BANK_TO_SAFE', 'Bank -> Store Safe / Locker Withdrawal'),
+        ('CASH_TO_BANK', 'POS Cash Drawer -> Bank Deposit'),
+        ('BANK_TO_CASH', 'Bank -> POS Cash Drawer Withdrawal'),
         ('OWNER_DRAWING', 'Owner Drawing / Personal Withdrawal'),
         ('CAPITAL_ADDED', 'Owner Capital Added'),
     )
     ACCOUNT_MODES = (
-        ('CASH_DRAWER', 'Cash Drawer'),
+        ('CASH_DRAWER', 'POS Cash Drawer'),
+        ('STORE_SAFE', 'Store Safe / Cash Locker'),
         ('BANK', 'Bank Current Account'),
     )
     CHANNEL_CHOICES = (

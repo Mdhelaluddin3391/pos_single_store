@@ -851,15 +851,17 @@ class CustomersModule(QWidget):
                 disc = float(o.get("discount_amount") or 0)
                 rev_sum += amt
                 pm = str(o.get("payment_method") or "—").upper()
-                if pm in ("PAY_LATER", "KHATA", "CREDIT"):
+                is_pl = pm in ("PAY_LATER", "KHATA", "CREDIT")
+                if is_pl:
                     pl_cnt += 1
+                pm_disp = "Pay Later" if is_pl else pm
                 set_cell(self.wi_tbl, i, 0, nm, bold=(nm != "Walk-in Customer"), user_data=o)
                 set_cell(self.wi_tbl, i, 1, ph or "Unspecified", color=None if ph else "#64748B")
                 set_cell(self.wi_tbl, i, 2, o.get("order_id") or f"#{o.get('id')}", bold=True)
                 set_cell(self.wi_tbl, i, 3, o.get("invoice_number") or "—")
                 set_cell(self.wi_tbl, i, 4, fmt_inr(amt), align_right=True, bold=True)
                 set_cell(self.wi_tbl, i, 5, f"−{fmt_inr(disc)}" if disc > 0 else "—", align_right=True, color=amber if disc > 0 else "#64748B")
-                set_cell(self.wi_tbl, i, 6, pm, bold=(pm in ("PAY_LATER", "KHATA", "CREDIT")), color=amber if pm in ("PAY_LATER", "KHATA", "CREDIT") else None)
+                set_cell(self.wi_tbl, i, 6, pm_disp, bold=is_pl, color=amber if is_pl else None)
                 set_cell(self.wi_tbl, i, 7, str(o.get("created_at") or "")[:16].replace("T", " "))
         finally:
             self.wi_tbl.setUpdatesEnabled(True)

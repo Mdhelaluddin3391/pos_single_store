@@ -23,7 +23,7 @@ class Command(BaseCommand):
             # Here you would integrate with your SMS provider (Twilio, MSG91, Textlocal, etc.)
             # Example message:
             message = (f"Dear {name}, your total outstanding balance is Rs. {customer.total_due}. "
-                       f"Please pay within 35 days from purchase. Thank you for shopping with ExiDash!")
+                       f"Please settle your Pay Later balance at your convenience. Thank you for shopping with us!")
             
             # mock sending SMS
             self.stdout.write(self.style.SUCCESS(f"Sending SMS to {phone}: {message}"))

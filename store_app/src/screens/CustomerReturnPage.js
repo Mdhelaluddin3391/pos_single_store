@@ -23,8 +23,12 @@ export default function CustomerReturnPage({ navigation }) {
   const showToast = useToastStore(state => state.showToast);
 
   const handleSearch = async (scannedBarcode) => {
-    const q = (typeof scannedBarcode === 'string' ? scannedBarcode : searchInput).trim();
+    let q = (typeof scannedBarcode === 'string' ? scannedBarcode : searchInput).trim();
     if (!q) return;
+    const urlMatch = q.match(/\/(?:bill|receipt)\/([^/?#]+)/i);
+    if (urlMatch && urlMatch[1]) {
+      q = decodeURIComponent(urlMatch[1]).trim();
+    }
     
     setLoading(true);
     try {

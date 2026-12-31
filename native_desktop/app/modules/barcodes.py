@@ -912,7 +912,7 @@ class BarcodesModule(QWidget):
         self.bpv_store = QLabel("STORE BIN LOCATION")
         self.bpv_store.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.bpv_store.setStyleSheet("font-size: 9.5px; font-weight: 700; color: #64748B; border: none;")
-        self.bpv_code = QLabel("BRS-A-1-A-1")
+        self.bpv_code = QLabel("STR-A-1-A-1")
         self.bpv_code.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.bpv_code.setStyleSheet("font-size: 20px; font-weight: 800; color: #0F172A; border: none;")
         self.bpv_sub = QLabel("Aisle A · Rack 1 · Shelf A · Bin 1")
@@ -1548,6 +1548,8 @@ class BarcodesModule(QWidget):
             self.pv_price.setText("")
 
     def _print_payload(self, labels: list[dict], printer_name: str, protocol: str, w: int, h: int, gap: int, cols: int, ok_title: str):
+        store_nm = self.store_in.text().strip()
+
         def do_print():
             return print_barcode_labels(
                 labels,
@@ -1557,7 +1559,7 @@ class BarcodesModule(QWidget):
                 height_mm=h,
                 gap_mm=gap,
                 columns=cols,
-                store_name=self.store_in.text().strip(),
+                store_name=store_nm,
             )
 
         run_async(
@@ -1714,13 +1716,19 @@ class BarcodesModule(QWidget):
             show_error(self, "Sticker Sheet Error", str(exc))
 
     def _test_label(self):
+        p_name = self.printer_cb.currentText().strip() or None
+        proto = self.proto_cb.currentText()
+        w_mm = int(self.w_spin.value())
+        h_mm = int(self.h_spin.value())
+        store_nm = self.store_in.text().strip()
+
         def do_test():
             return print_test_label(
-                printer_name=self.printer_cb.currentText().strip() or None,
-                protocol=self.proto_cb.currentText(),
-                width_mm=int(self.w_spin.value()),
-                height_mm=int(self.h_spin.value()),
-                store_name=self.store_in.text().strip(),
+                printer_name=p_name,
+                protocol=proto,
+                width_mm=w_mm,
+                height_mm=h_mm,
+                store_name=store_nm,
             )
 
         run_async(

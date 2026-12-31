@@ -854,7 +854,7 @@ class SettingsModule(QWidget):
         self.round_off_cb.toggled.connect(self.round_mode_cb.setEnabled)
         ro_row.addWidget(self.round_off_cb)
         ro_row.addWidget(self.round_mode_cb, 1)
-        g_rc.addWidget(_make_field("Cash Paise Round-Off", ro_row), 2, 0, 1, 2)
+        g_rc.addWidget(_make_field("Cash Coin Round-Off", ro_row), 2, 0, 1, 2)
 
         self.st_footer = QLineEdit()
         self.st_footer.setPlaceholderText("Thank you for shopping with us!")
@@ -1301,7 +1301,7 @@ class SettingsModule(QWidget):
 
         # Card 3: Server Connection
         c_srv, b_srv = _make_card(
-            "Backend Server Connection",
+            "Server Connection",
             "Cloud or local server address used by this desktop POS counter.",
         )
         self.server_in = QLineEdit()

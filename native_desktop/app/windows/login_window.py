@@ -267,7 +267,7 @@ class _AuthHeroRail(QWidget):
         p.drawText(
             QRectF(24, rect.height() - 56, rect.width() - 48, 36),
             Qt.TextFlag.TextWordWrap,
-            "5 synced counters · Offline SQLite · 58/80mm receipts & Android scanner",
+            "5 synced counters · Offline Billing · 58/80mm receipts & Android scanner",
         )
         p.end()
 
@@ -903,7 +903,7 @@ class LoginWindow(QDialog):
         items = [
             ("pos", "Fast counter billing", "USB & phone scanner, loose weights, split & Dynamic UPI QR"),
             ("printer", "Thermal & hang-tag printing", "58/80mm receipts, weight stickers, garment tags & rack labels"),
-            ("refresh", "Offline-first SQLite engine", "Keep billing with zero internet — pending bills auto-sync safely"),
+            ("refresh", "Offline-first billing engine", "Keep billing with zero internet — pending bills auto-sync safely"),
             ("wallet", "Pay Later credit ledger", "Customer limits, passbook PDFs, undo & 5-minute revert audit"),
             ("chart", "Inventory, GST & shift close", "Suppliers, expiry alerts, HSN tax reports & cashier X/Z close"),
         ]
@@ -1508,7 +1508,7 @@ class LoginWindow(QDialog):
             self.send_otp_btn.setEnabled(True); self.send_otp_btn.setText("Send OTP")
             self.su_err.setText(msg); self.su_err.show()
 
-        run_async(api.post, on_success=on_ok, on_error=on_err, path="/saas/signup/send-otp/", json_body={"email": email}, auth=False)
+        run_async(api.post, on_success=on_ok, on_error=on_err, path="/saas/signup/send-email-otp/", json_body={"email": email}, auth=False)
 
     def _verify_signup_otp(self):
         email = self.su_email.text().strip().lower()
@@ -1521,7 +1521,7 @@ class LoginWindow(QDialog):
 
         def on_ok(data):
             self.verify_otp_btn.setEnabled(True)
-            self._email_verified_token = (data or {}).get("verification_token") or ""
+            self._email_verified_token = (data or {}).get("email_verification_token") or (data or {}).get("verification_token") or ""
             self._verified_email = email
             self.verify_otp_btn.setText("Verified")
             self.su_ok.setText("Email verified. Complete the remaining fields to create your store.")
@@ -1531,7 +1531,7 @@ class LoginWindow(QDialog):
             self.verify_otp_btn.setEnabled(True)
             self.su_err.setText(msg); self.su_err.show()
 
-        run_async(api.post, on_success=on_ok, on_error=on_err, path="/saas/signup/verify-otp/", json_body={"email": email, "otp": otp}, auth=False)
+        run_async(api.post, on_success=on_ok, on_error=on_err, path="/saas/signup/verify-email-otp/", json_body={"email": email, "otp": otp}, auth=False)
 
     def _do_signup(self):
         self.su_err.hide(); self.su_ok.hide()

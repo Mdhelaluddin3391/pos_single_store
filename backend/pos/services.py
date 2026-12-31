@@ -106,6 +106,8 @@ def serialize_pos_item_for_billing(item, batches_override=None, extra_gtins_over
         'in_stock': item.stock_quantity > 0,
         'unit': item.unit or 'pcs',
         'is_loose_item': item.is_loose_item,
+        'is_returnable': bool(getattr(item, 'is_returnable', True)),
+        'return_window_days': int(getattr(item, 'return_window_days', 7) or 7),
         'hsn_code': item.hsn_code or '',
         'gst_rate': float(item.gst_rate or Decimal('0.00')),
         'category_id': item.category_id,

@@ -43,14 +43,20 @@ class AnalyticsGstReportView(AnalyticsBaseAPIView):
                 continue
             total_gross += line_gross
 
-            hsn = ''
-            rate = Decimal('0.00')
-            if it.product_id:
-                hsn = (it.product.hsn_code or '').strip()
-                rate = Decimal(str(it.product.gst_rate or 0))
-            elif it.pos_item_id:
-                hsn = (it.pos_item.hsn_code or '').strip()
-                rate = Decimal(str(it.pos_item.gst_rate or 0))
+            # Prefer frozen sale-time HSN & GST rate snapshot on OrderItem so historical GST never drifts!
+            hsn = (getattr(it, 'hsn_code', None) or '').strip()
+            raw_rate = getattr(it, 'gst_rate', None)
+            if raw_rate is None:
+                if it.product_id:
+                    raw_rate = it.product.gst_rate
+                elif it.pos_item_id:
+                    raw_rate = it.pos_item.gst_rate
+            if not hsn:
+                if it.product_id:
+                    hsn = (it.product.hsn_code or '').strip()
+                elif it.pos_item_id:
+                    hsn = (it.pos_item.hsn_code or '').strip()
+            rate = Decimal(str(raw_rate or 0))
 
             if rate <= Decimal('0.00'):
                 exempt_sales += line_gross
@@ -330,9 +336,72 @@ class AnalyticsInventoryHealthView(AnalyticsBaseAPIView):
                         'value': round(val, 2),
                     })
 
+        # Also include single-store POS Items & PosItemBatches so Dead Stock & Expiry work 100% on POS-only stores!
+        from pos.models import PosItem, PosItemBatch
+        pos_q = PosItem.objects.filter(is_active=True, stock_quantity__gt=0)
+        if store_id:
+            pos_q = pos_q.filter(store_id=store_id)
+        pos_stock_map = {}
+        for pi in pos_q.values('id', 'name', 'sku', 'barcode', 'stock_quantity', 'purchase_cost', 'selling_price', 'mrp', 'expiry_date'):
+            qty = float(pi['stock_quantity'] or 0)
+            if qty <= 0:
+                continue
+            mrp = float(pi['mrp'] or pi['selling_price'] or 0)
+            cost = float(pi['purchase_cost'] or 0) or round(mrp * 0.75, 2)
+            val = qty * cost
+            total_cost_val += val
+            total_mrp_val += qty * mrp
+            pos_stock_map[pi['id']] = {
+                'pos_item_id': pi['id'],
+                'name': pi['name'],
+                'sku': pi['sku'] or pi['barcode'] or '',
+                'on_hand': qty,
+                'stock_value': val,
+            }
+            exp = pi.get('expiry_date')
+            if exp:
+                bkey = 'expired' if exp < today else ('0_15d' if exp <= d15 else ('16_30d' if exp <= d30 else ('31_60d' if exp <= d60 else None)))
+                if bkey:
+                    expiry_buckets[bkey]['count'] += 1
+                    expiry_buckets[bkey]['qty'] += qty
+                    expiry_buckets[bkey]['value'] += val
+                    expiring_items.append({
+                        'product_name': pi['name'],
+                        'batch_number': 'POS-STOCK',
+                        'expiry_date': str(exp),
+                        'bucket': bkey,
+                        'qty': round(qty, 2),
+                        'value': round(val, 2),
+                    })
+
+        pb_q = PosItemBatch.objects.filter(quantity__gt=0, expiry_date__isnull=False).select_related('pos_item')
+        if store_id:
+            pb_q = pb_q.filter(pos_item__store_id=store_id)
+        for pb in pb_q:
+            exp = pb.expiry_date
+            bkey = 'expired' if exp < today else ('0_15d' if exp <= d15 else ('16_30d' if exp <= d30 else ('31_60d' if exp <= d60 else None)))
+            if bkey:
+                qty = float(pb.quantity or 0)
+                val = qty * float(pb.purchase_cost or pb.pos_item.purchase_cost or 0)
+                expiry_buckets[bkey]['count'] += 1
+                expiry_buckets[bkey]['qty'] += qty
+                expiry_buckets[bkey]['value'] += val
+                expiring_items.append({
+                    'product_name': pb.pos_item.name,
+                    'batch_number': pb.batch_number or 'BATCH',
+                    'expiry_date': str(exp),
+                    'bucket': bkey,
+                    'qty': round(qty, 2),
+                    'value': round(val, 2),
+                })
+
         delivered_orders = self.get_delivered_orders(start_date, end_date, store_id, channel=channel)
+        deliv_items_qs = self.get_delivered_items(delivered_orders)
         sold_product_ids = set(
-            self.get_delivered_items(delivered_orders).exclude(product_id__isnull=True).values_list('product_id', flat=True).distinct()
+            deliv_items_qs.exclude(product_id__isnull=True).values_list('product_id', flat=True).distinct()
+        )
+        sold_pos_item_ids = set(
+            deliv_items_qs.exclude(pos_item_id__isnull=True).values_list('pos_item_id', flat=True).distinct()
         )
 
         dead_stock = [
@@ -346,6 +415,15 @@ class AnalyticsInventoryHealthView(AnalyticsBaseAPIView):
             for pid, p in stock_by_product.items()
             if pid not in sold_product_ids
         ]
+        for pid, p in pos_stock_map.items():
+            if pid not in sold_pos_item_ids:
+                dead_stock.append({
+                    'pos_item_id': pid,
+                    'name': p['name'],
+                    'sku': p['sku'],
+                    'on_hand': round(p['on_hand'], 2),
+                    'tied_up_value': round(p['stock_value'], 2),
+                })
         dead_stock.sort(key=lambda x: x['tied_up_value'], reverse=True)
         expiring_items.sort(key=lambda x: x['expiry_date'])
 

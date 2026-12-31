@@ -562,7 +562,7 @@ class InventoryModule(QWidget):
                 qty_txt = f"{round(qty, 3):g}" + (f" {unit}" if unit and qty > 0 else "")
                 set_cell(self.stock_tbl, i, 0, name, bold=True, user_data=(r, is_pos))
                 set_cell(self.stock_tbl, i, 1, bc or "—")
-                set_cell(self.stock_tbl, i, 2, "Store Stock" if is_pos else "Warehouse")
+                set_cell(self.stock_tbl, i, 2, "Counter Stock" if is_pos else "Main Stock")
                 set_cell(self.stock_tbl, i, 3, qty_txt, align_right=True, bold=True, color=scol)
                 set_cell(self.stock_tbl, i, 4, fmt_inr(r.get("purchase_cost") or r.get("purchase_price") or r.get("cost_price") or 0), align_right=True)
                 set_cell(self.stock_tbl, i, 5, fmt_inr(r.get("selling_price") or r.get("price") or 0), align_right=True)

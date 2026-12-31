@@ -405,8 +405,8 @@ class SalesHistoryModule(QWidget):
                 cname = o.get("customer_name") or o.get("user_name") or "Walk-in Customer"
                 cphone = o.get("customer_phone") or o.get("user_phone") or "—"
                 pm = str(o.get("payment_method") or "—").upper()
-                pm_lbl = "Credit Due" if pm in ("PAY_LATER", "KHATA", "CREDIT") else pm
-                if pm_lbl == "Credit Due":
+                pm_lbl = "Pay Later" if pm in ("PAY_LATER", "KHATA", "CREDIT") else pm
+                if pm_lbl == "Pay Later":
                     due_cnt += 1
                 amt = float(o.get("total_amount") or 0)
                 disc = float(o.get("discount_amount") or 0)

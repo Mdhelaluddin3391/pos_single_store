@@ -380,11 +380,12 @@ def a4_gst_invoice_view(request, invoice_id):
     """Printable A4 B2B/B2C GST Tax Invoice with HSN/CGST/SGST breakdown & QR code."""
     from html import escape
     from django.db.models import Q
-    order = Order.objects.select_related('store').prefetch_related('items', 'payments').filter(
-        Q(invoice_number__iexact=invoice_id) | Q(order_id__iexact=invoice_id)
-    ).first()
-    if not order and str(invoice_id).isdigit():
-        order = Order.objects.select_related('store').prefetch_related('items', 'payments').filter(id=int(invoice_id)).first()
+    order = (
+        Order.objects.select_related('store')
+        .prefetch_related('items__product', 'items__pos_item', 'payments')
+        .filter(Q(invoice_number__iexact=invoice_id) | Q(order_id__iexact=invoice_id))
+        .first()
+    )
     if not order:
         return HttpResponse("<h2>Invoice not found</h2>", status=404)
 

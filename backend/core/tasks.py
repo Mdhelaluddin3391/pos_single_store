@@ -322,7 +322,7 @@ def send_paylater_monthly_due_reminders_task(dry_run=True, store_id=None, respec
                 message_text = (
                     f"Dear {customer.name},\n"
                     f"Greetings from {store_name}.\n"
-                    f"Your total outstanding balance (PayLater Due) is Rs. {due_formatted}.\n"
+                    f"Your total outstanding balance (Pay Later Due) is Rs. {due_formatted}.\n"
                     f"Kindly clear the pending dues before day {end_day_label} of this month to continue enjoying your credit facility without interruption.\n"
                     f"If you have already made the payment, please disregard this message.\n"
                     f"Thank you for your cooperation!\n"

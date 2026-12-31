@@ -535,13 +535,13 @@ class AdminOrderViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         qs = Order.objects.all().select_related(
-            'user', 'store', 'cashier', 'pick_task__assigned_to', 'pos_discount_tier'
+            'user', 'store', 'cashier', 'pick_task__assigned_to', 'pos_discount_tier', 'loyalty_milestone'
         ).prefetch_related(
             'payments',
             Prefetch(
                 'items',
                 queryset=OrderItem.objects.select_related(
-                    'product__parent_product', 'product__brand', 'product__category'
+                    'product__parent_product', 'product__brand', 'product__category', 'pos_item'
                 )
             ),
             Prefetch(

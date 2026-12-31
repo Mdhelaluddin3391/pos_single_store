@@ -404,7 +404,12 @@ class StoreAppPairLoginView(APIView):
             'role': role,
             'counter_name': counter_name,
             'counter_slug': counter_slug,
+            'terminal_id': str(payload.get('terminal_id') or '').strip().upper(),
+            'session_id': str(payload.get('session_id') or '').strip(),
+            'cashier_id': user.id,
+            'cashier_name': (user.name or user.email or '').strip(),
             'paired_at': timezone.now().isoformat(),
+            'last_seen_ts': timezone.now().timestamp(),
         }
         devices = [d for d in devices if not (d.get('email') == user.email and d.get('device_name') == device_name)]
         devices.insert(0, dev_entry)
@@ -434,6 +439,8 @@ class StoreAppPairLoginView(APIView):
             'device_id': device_id,
             'counter_name': counter_name,
             'counter_slug': counter_slug,
+            'terminal_id': dev_entry['terminal_id'],
+            'session_id': dev_entry['session_id'],
             'store': {
                 'id': store.id,
                 'name': store.pos_display_name or store.name,

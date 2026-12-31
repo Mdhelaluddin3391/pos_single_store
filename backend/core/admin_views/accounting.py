@@ -1541,8 +1541,10 @@ class AdminMonthlyAccountReconciliationViewSet(viewsets.ModelViewSet):
             + other_cash
             + tr_totals['capital_cash']
             + tr_totals['bank_to_cash']
+            + tr_totals.get('safe_to_drawer', Decimal('0.00'))
             - cash_outflows
             - tr_totals['cash_to_bank']
+            - tr_totals.get('safe_drops', Decimal('0.00'))
             - tr_totals['owner_drawings_cash']
         )
         recon.expected_closing_bank = (
@@ -1552,11 +1554,15 @@ class AdminMonthlyAccountReconciliationViewSet(viewsets.ModelViewSet):
             + other_bank
             + tr_totals['capital_bank']
             + tr_totals['cash_to_bank']
+            + tr_totals.get('safe_to_bank', Decimal('0.00'))
             - bank_outflows
             - tr_totals['bank_to_cash']
+            - tr_totals.get('bank_to_safe', Decimal('0.00'))
             - tr_totals['owner_drawings_bank']
         )
-        recon.expected_total_closing = recon.expected_closing_cash + recon.expected_closing_bank
+        # 3-Tier Treasury: Safe Drops remain liquid business cash inside Store Safe until deposited to Bank!
+        safe_net = tr_totals.get('safe_net_change', Decimal('0.00'))
+        recon.expected_total_closing = recon.expected_closing_cash + safe_net + recon.expected_closing_bank
 
         if recon.actual_closing_cash is not None and recon.actual_closing_bank is not None:
             recon.actual_total_closing = recon.actual_closing_cash + recon.actual_closing_bank
@@ -1646,8 +1652,9 @@ class AdminMonthlyAccountReconciliationViewSet(viewsets.ModelViewSet):
 
         effective_cash = recon.actual_closing_cash if recon.actual_closing_cash is not None else recon.expected_closing_cash
         effective_bank = recon.actual_closing_bank if recon.actual_closing_bank is not None else recon.expected_closing_bank
+        effective_safe = max(Decimal('0.00'), safe_net)
         recon.total_business_assets = (
-            effective_cash + effective_bank + recon.closing_stock_asset_value + recon.closing_pay_later_outstanding
+            effective_cash + effective_safe + effective_bank + recon.closing_stock_asset_value + recon.closing_pay_later_outstanding
         ).quantize(Decimal('0.01'))
         recon.total_business_liabilities = (
             recon.closing_distributor_payables + recon.closing_vendor_payables
@@ -2160,7 +2167,9 @@ class AdminCashBankTransferViewSet(viewsets.ModelViewSet):
         account_mode = serializer.validated_data.get('account_mode', 'CASH_DRAWER')
         if ttype in ('CASH_TO_BANK', 'SAFE_DROP'):
             account_mode = 'CASH_DRAWER'
-        elif ttype == 'BANK_TO_CASH':
+        elif ttype in ('SAFE_TO_BANK', 'SAFE_TO_DRAWER'):
+            account_mode = 'STORE_SAFE'
+        elif ttype in ('BANK_TO_CASH', 'BANK_TO_SAFE'):
             account_mode = 'BANK'
 
         user = self.request.user if getattr(self.request.user, 'is_authenticated', False) else None

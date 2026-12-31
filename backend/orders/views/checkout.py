@@ -974,7 +974,7 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.Li
                 return Response({'error': 'A valid customer phone number is required for Pay Later.'}, status=status.HTTP_400_BAD_REQUEST)
 
             # Fast pre-check: if customer already reached or exceeded credit limit, reject immediately
-            pre_cust = _find_pos_customer(customer_phone, clean_phone, customer_name, lock=False)
+            pre_cust = _find_pos_customer(customer_phone, clean_phone, customer_name, lock=False, tenant=store.tenant)
 
             if pre_cust and pre_cust.credit_limit is not None:
                 curr_due = pre_cust.total_due if pre_cust.total_due is not None else Decimal('0.00')
@@ -1461,7 +1461,7 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.Li
 
             customer_check = None
             if customer_phone or customer_name:
-                customer_check = _find_pos_customer(customer_phone, clean_phone, customer_name, lock=False)
+                customer_check = _find_pos_customer(customer_phone, clean_phone, customer_name, lock=False, tenant=store.tenant)
 
             if pay_later_amount > 0:
                 if len(clean_phone) < 10:
@@ -1499,6 +1499,7 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.Li
                 term_obj = PosTerminal.objects.filter(store=store, name__iexact=raw_counter).first()
             if term_obj is not None:
                 if not term_obj.is_active:
+                    transaction.set_rollback(True)
                     return Response(
                         {'error': f'Counter "{term_obj.name}" ({term_obj.terminal_id}) is disabled by Admin.'},
                         status=status.HTTP_403_FORBIDDEN,
@@ -1510,6 +1511,7 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.Li
                     and str(getattr(request.user, 'role', '')).upper() not in ('ADMIN', 'CEO', 'MANAGER', 'STORE_SUPERVISOR')
                     and request.user.id != term_obj.assigned_cashier_id
                 ):
+                    transaction.set_rollback(True)
                     return Response(
                         {'error': f'Counter "{term_obj.name}" is locked to another cashier.'},
                         status=status.HTTP_403_FORBIDDEN,
@@ -1534,6 +1536,7 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.Li
                 invoice_number = f"{term_obj.invoice_prefix_override}-{today.strftime('%Y%m%d')}-{uid_short}"
 
             order = Order.objects.create(
+                tenant=store.tenant,
                 user=None,
                 cashier=request.user,
                 store=store,
@@ -1586,7 +1589,7 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.Li
                 if customer_check and customer_check.id:
                     customer = PosCustomer.objects.select_for_update().filter(id=customer_check.id).first()
                 if not customer:
-                    customer = _find_pos_customer(customer_phone, clean_phone, customer_name, lock=True)
+                    customer = _find_pos_customer(customer_phone, clean_phone, customer_name, lock=True, tenant=store.tenant)
                     if customer and customer_phone and bool(re.search(r'[a-zA-Z\u0900-\u097F]', customer.phone)):
                         customer.phone = customer_phone
                         customer.name = customer_name or customer.name
@@ -1630,6 +1633,7 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.Li
                         final_n = f"Customer {final_p[-4:] if len(final_p) >= 4 else final_p}"
 
                     customer = PosCustomer.objects.create(
+                        tenant=store.tenant,
                         phone=final_p,
                         name=final_n
                     )

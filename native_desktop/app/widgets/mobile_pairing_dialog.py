@@ -288,7 +288,23 @@ class MobilePairingDialog(FreeDialog):
             json_body={"store_id": sid, "device_id": dev.get("device_id")},
         )
 
+    def _stop_timers(self):
+        for t in ("_tick_timer", "_hb_timer"):
+            tmr = getattr(self, t, None)
+            if tmr is not None:
+                try:
+                    tmr.stop()
+                except Exception:
+                    pass
+
+    def done(self, result):
+        self._stop_timers()
+        super().done(result)
+
+    def hideEvent(self, event):
+        self._stop_timers()
+        super().hideEvent(event)
+
     def closeEvent(self, event):
-        self._tick_timer.stop()
-        self._hb_timer.stop()
+        self._stop_timers()
         super().closeEvent(event)

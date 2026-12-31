@@ -45,9 +45,13 @@ export default function PosQuickCatalogPage({ navigation, route }) {
     ? user.registered_stores_details.find((s) => Number(s.id) === Number(user?.store))
     : null;
   const looseEnabled = Boolean(
-    pairedStore?.loose_items_enabled ?? activeStoreObj?.terminal_config?.loose_items_enabled ?? false
+    activeStoreObj?.terminal_config?.loose_items_enabled ?? pairedStore?.loose_items_enabled ?? false
   );
-  const storeFeatures = pairedStore?.terminal_config?.features || activeStoreObj?.terminal_config?.features || {};
+  const storeFeatures =
+    activeStoreObj?.terminal_config?.features ||
+    pairedStore?.features ||
+    pairedStore?.terminal_config?.features ||
+    {};
   const useCategories = storeFeatures.use_categories !== undefined ? Boolean(storeFeatures.use_categories) : true;
   const useBrands = storeFeatures.use_brands !== undefined ? Boolean(storeFeatures.use_brands) : true;
 
@@ -593,7 +597,7 @@ export default function PosQuickCatalogPage({ navigation, route }) {
                 style={styles.input}
                 value={searchKeywords}
                 onChangeText={setSearchKeywords}
-                placeholder="e.g. sugar, cheeni, refined"
+                placeholder="e.g. sugar, white sugar, refined"
                 placeholderTextColor="#64748B"
               />
 

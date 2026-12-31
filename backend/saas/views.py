@@ -537,7 +537,7 @@ class MySubscriptionCreateCheckoutView(APIView):
         gw = get_gateway_availability()
         if not gw['razorpay']['enabled']:
             return Response(
-                {'error': 'Razorpay is not configured yet in backend .env. Use Bank / UPI Transfer or Stripe if enabled, or contact Support.'},
+                {'error': 'Razorpay checkout is currently unavailable. Please use Bank / UPI Transfer or Stripe, or contact Support.'},
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
 
@@ -664,7 +664,7 @@ class MySubscriptionStripeCheckoutView(APIView):
         gw = get_gateway_availability()
         if not gw['stripe']['enabled']:
             return Response(
-                {'error': 'Stripe is not configured yet in backend .env. Use Razorpay or Bank / UPI Transfer, or contact Support.'},
+                {'error': 'Stripe checkout is currently unavailable. Please use Razorpay or Bank / UPI Transfer, or contact Support.'},
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
 
@@ -2146,7 +2146,7 @@ class PublicSignupSendEmailOtpView(APIView):
 
         if not sent and not django_settings.DEBUG:
             return Response(
-                {'error': 'Email delivery is currently unavailable. Please configure SMTP in backend/.env or contact support.'},
+                {'error': 'Email verification is temporarily unavailable. Please try again shortly or contact Support.'},
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
 
@@ -2250,7 +2250,7 @@ class GooglePlayBillingVerifyView(APIView):
         if not sa_json:
             return Response(
                 {
-                    'error': 'Google Play Billing server verification is not configured yet (set GOOGLE_PLAY_SERVICE_ACCOUNT_JSON in backend/.env).',
+                    'error': 'Google Play Billing verification is currently unavailable. Please contact Support.',
                     'code': 'PLAY_BILLING_NOT_CONFIGURED',
                 },
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,

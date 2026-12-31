@@ -81,7 +81,11 @@ export const useSettingsStore = create((set) => ({
   setCounterName: async (name) => {
     const clean = String(name || 'Counter 1').trim() || 'Counter 1';
     set({ counterName: clean });
-    usePosDisplayStore.getState().setPairedCounterName(clean);
+    const disp = usePosDisplayStore.getState();
+    disp.setPairedCounterName(clean);
+    if (typeof disp.fetchLatestState === 'function') {
+      disp.fetchLatestState();
+    }
     try {
       await AsyncStorage.setItem('counterName', clean);
     } catch (e) {

@@ -42,6 +42,9 @@ class AnalyticsBaseAPIView(APIView):
         elif time_filter in ('week', '7d'):
             start_date = (local_now - timedelta(days=6)).replace(hour=0, minute=0, second=0, microsecond=0)
             end_date = local_now.replace(hour=23, minute=59, second=59, microsecond=999999)
+        elif time_filter in ('this_month', 'current_month'):
+            start_date = local_now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+            end_date = local_now.replace(hour=23, minute=59, second=59, microsecond=999999)
         elif time_filter in ('month', '30d'):
             start_date = (local_now - timedelta(days=29)).replace(hour=0, minute=0, second=0, microsecond=0)
             end_date = local_now.replace(hour=23, minute=59, second=59, microsecond=999999)

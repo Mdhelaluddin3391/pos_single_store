@@ -57,6 +57,9 @@ class NoCacheMiddleware:
     NO_CACHE_PREFIXES = (
         '/api/auth/',
         '/api/orders/',
+        '/api/pos/',
+        '/api/accounting/',
+        '/api/saas/',
         '/api/store/',
         '/api/delivery/',
         '/api/admin/',

@@ -445,7 +445,7 @@ class CreatePoDialog(FreeDialog):
         lay.addWidget(self.tbl, 1)
 
         if not products:
-            warn = QLabel("Note: Backend POs link to Catalog Products (/admin/products/). Add a catalog product if list is empty.")
+            warn = QLabel("Note: Purchase Orders link to your Products Master catalog. Add a product in Products if the list is empty.")
             warn.setWordWrap(True); warn.setStyleSheet("color: #D97706; font-size: 11.5px;")
             lay.addWidget(warn)
 

@@ -626,7 +626,7 @@ class ExecutePutAwayView(APIView):
             return Response({'error': f'Invalid shelf bin: "{bin_barcode or bin_id}". Please scan a valid shelf bin barcode.'}, status=status.HTTP_400_BAD_REQUEST)
 
         if getattr(target_bin.shelf.rack.zone, 'code', '').upper() == 'DMG' or 'DMG' in (target_bin.barcode or '').upper():
-            return Response({'error': f'Cannot put away sound sellable stock into Damaged Quarantine Bin "{target_bin.barcode}". Please scan an active shelf bin (e.g. BRS-A-1-A-1).'}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'error': f'Cannot put away sound sellable stock into Damaged Quarantine Bin "{target_bin.barcode}". Please scan an active shelf bin (e.g. STR-A-1-A-1).'}, status=status.HTTP_400_BAD_REQUEST)
 
         remaining = grn_item.remaining_to_putaway
         if qty < Decimal('0.000'):

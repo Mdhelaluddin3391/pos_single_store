@@ -118,7 +118,12 @@ export function cleanRawBarcode(rawInput) {
     raw = rawInput.data || rawInput.rawValue || rawInput.value || '';
   }
   if (typeof raw !== 'string') return '';
-  return raw.replace(/[\r\n\t\x00-\x1f\x7f-\x9f\s]/g, '').trim();
+  const trimmed = raw.trim();
+  // Preserve spaces inside JSON pairing QR payloads (e.g. {"counter":"Counter 1"})
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    return trimmed.replace(/[\r\n\t\x00-\x1f\x7f-\x9f]/g, '');
+  }
+  return trimmed.replace(/[\r\n\t\x00-\x1f\x7f-\x9f\s]/g, '').trim();
 }
 
 /**

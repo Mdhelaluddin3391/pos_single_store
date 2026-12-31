@@ -57,7 +57,7 @@ from ..widgets.animations import (
     is_valid_widget,
     prime_hidden_fade,
 )
-from ..widgets.common import FreeDialog, make_btn
+from ..widgets.common import FreeDialog, make_btn, show_error, show_info
 from ..workers import run_async
 
 # (id, label, icon_name, tile_gradient_start, tile_gradient_end, shortcut, cls, start_maximized)
@@ -479,7 +479,7 @@ class _SystemHealthDialog(FreeDialog):
                 "border-radius: 8px; padding: 8px 12px; font-size: 12px; font-weight: 700;"
             )
         else:
-            self.summary_lbl.setText("● Backend offline — POS continues safely using local SQLite backup.")
+            self.summary_lbl.setText("● Cloud offline — POS continues safely using local offline storage.")
             self.summary_lbl.setStyleSheet(
                 "background: #450A0A; color: #FCA5A5; border: 1px solid #DC2626; "
                 "border-radius: 8px; padding: 8px 12px; font-size: 12px; font-weight: 700;"
@@ -568,7 +568,7 @@ class _MainWindowTitleBar(QFrame):
         self.max_btn = QPushButton()
         self.max_btn.setToolTip("Maximize / Restore")
         self.max_btn.setFixedSize(30, 26)
-        self.max_btn.setIcon(svg_icon("maximize", "#94A3B8", 12))
+        self.max_btn.setIcon(svg_icon("square", "#94A3B8", 12))
         self.max_btn.setIconSize(QSize(12, 12))
         self.max_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.max_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -595,7 +595,7 @@ class _MainWindowTitleBar(QFrame):
 
     def sync_max_icon(self):
         is_max = self._win.isMaximized() or self._win.isFullScreen()
-        self.max_btn.setIcon(svg_icon("restore" if is_max else "maximize", "#94A3B8", 12))
+        self.max_btn.setIcon(svg_icon("restore" if is_max else "square", "#94A3B8", 12))
 
     def toggle_maximize(self):
         if self._win.isFullScreen():

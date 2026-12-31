@@ -892,7 +892,7 @@ def build_escpos_shift_report(shift_data, store_settings=None, report_type="Z-RE
     buf += ESC + b'2'
     buf += ESC + b'a\x01'  # Center
     buf += ESC + b'E\x01'
-    brand = str(store_settings.get("pos_display_name") or store_settings.get("name") or "BR STORE").upper()
+    brand = str(store_settings.get("pos_display_name") or store_settings.get("name") or "RETAIL STORE").upper()
     buf += safe_encode_escpos(f"{brand}\n")
     buf += safe_encode_escpos(f"*** {report_type.upper()} SHIFT SLIP ***\n")
     buf += ESC + b'E\x00'
@@ -1516,12 +1516,12 @@ class ThermalPrintHandler(BaseHTTPRequestHandler):
                 test_buf += ESC + b'2'
                 test_buf += ESC + b'a\x01' # Center
                 test_buf += ESC + b'!\x10'
-                test_buf += b"BR STORE\n"
+                test_buf += b"RETAIL STORE POS\n"
                 test_buf += ESC + b'!\x00'
                 test_buf += b"*** PRINTER TEST SLIP ***\n"
                 test_buf += b"-" * 32 + b"\n"
                 test_buf += ESC + b'a\x00' # Left
-                test_buf += b"Printer: ATPOS-58 Thermal\n"
+                test_buf += b"Printer: Thermal ESC/POS\n"
                 test_buf += b"Status:  Online & Ready\n"
                 test_buf += b"-" * 32 + b"\n"
                 test_buf += ESC + b'a\x01' # Center

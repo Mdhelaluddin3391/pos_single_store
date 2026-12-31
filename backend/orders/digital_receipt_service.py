@@ -29,8 +29,8 @@ def format_whatsapp_bill_text(order, store=None):
         return ""
 
     store_obj = store or getattr(order, 'store', None)
-    store_name = getattr(store_obj, 'pos_display_name', None) or getattr(store_obj, 'name', None) or 'ExiDash Store'
-    invoice_num = getattr(order, 'invoice_number', None) or getattr(order, 'order_id', None) or f"ED-POS-{order.id}"
+    store_name = getattr(store_obj, 'pos_display_name', None) or getattr(store_obj, 'name', None) or 'Our Store'
+    invoice_num = getattr(order, 'invoice_number', None) or getattr(order, 'order_id', None) or f"INV-{order.id}"
 
     total_amount = Decimal(str(getattr(order, 'total_amount', 0.00) or getattr(order, 'payable_amount', 0.00)))
     savings = Decimal(str(getattr(order, 'savings_amount', 0.00) or 0.00))
@@ -40,19 +40,20 @@ def format_whatsapp_bill_text(order, store=None):
     sav_pct_suffix = f" ({metrics['savings_pct_label']} OFF)" if metrics['savings_pct_label'] else ""
     payment_method = str(getattr(order, 'payment_method', 'CASH')).upper()
     is_pay_later = payment_method == 'PAY_LATER'
+    pm_label = {'PAY_LATER': 'Pay Later', 'CASH': 'Cash', 'UPI': 'UPI', 'CARD': 'Card', 'CHEQUE': 'Cheque', 'MIXED': 'Split Payment'}.get(payment_method, payment_method)
 
     site_url = getattr(settings, 'SITE_URL', 'http://localhost:8000').rstrip('/')
     bill_url = f"{site_url}/bill/{invoice_num}/"
 
     msg = f"Greetings from *{store_name}*!\n\n"
-    msg += f"Thank you so much for shopping with us today. It was a pleasure serving you, and we look forward to seeing you again soon!\n\n"
-    msg += f"Your digital cash bill and verified QR code receipt are available here:\n{bill_url}\n\n"
+    msg += f"Thank you for shopping with us today. We look forward to serving you again!\n\n"
+    msg += f"Your digital invoice and verified QR receipt are available here:\n{bill_url}\n\n"
     msg += f"*Bill Summary:*\n"
-    msg += f"- Bill No: #{invoice_num}\n"
+    msg += f"- Invoice No: #{invoice_num}\n"
     msg += f"- Total Amount: Rs.{total_amount:.2f}\n"
     if discount_amt > 0:
         msg += f"- Discount Applied: Rs.{discount_amt:.2f}{disc_pct_suffix}\n"
-    msg += f"- Payment Mode: {payment_method} {'(DUE)' if is_pay_later else '(PAID)'}\n"
+    msg += f"- Payment Mode: {pm_label} {'(Due)' if is_pay_later else '(Paid)'}\n"
     if savings > 0:
         msg += f"- Total Savings: Rs.{savings:.2f}{sav_pct_suffix}\n"
     msg += f"\nWishing you a wonderful day ahead!"
@@ -63,9 +64,11 @@ def format_whatsapp_bill_text(order, store=None):
 def format_sms_bill_text(order, store=None):
     """Format short emoji-free SMS text message."""
     store_obj = store or getattr(order, 'store', None)
-    store_name = getattr(store_obj, 'pos_display_name', None) or getattr(store_obj, 'name', None) or 'ExiDash Store'
-    invoice_num = getattr(order, 'invoice_number', None) or getattr(order, 'order_id', None) or f"ED-POS-{order.id}"
+    store_name = getattr(store_obj, 'pos_display_name', None) or getattr(store_obj, 'name', None) or 'Our Store'
+    invoice_num = getattr(order, 'invoice_number', None) or getattr(order, 'order_id', None) or f"INV-{order.id}"
     total = getattr(order, 'total_amount', 0.00) or getattr(order, 'payable_amount', 0.00)
     payment_method = str(getattr(order, 'payment_method', 'CASH')).upper()
-    return f"Dear Customer, thank you for shopping at {store_name}! Your bill #{invoice_num} for Rs.{float(total):.2f} is paid via {payment_method}. Retain this SMS as invoice proof. Have a great day!"
+    pm_label = {'PAY_LATER': 'Pay Later', 'CASH': 'Cash', 'UPI': 'UPI', 'CARD': 'Card', 'CHEQUE': 'Cheque', 'MIXED': 'Split Payment'}.get(payment_method, payment_method)
+    status_phrase = "recorded on your Pay Later account" if payment_method == 'PAY_LATER' else f"paid via {pm_label}"
+    return f"Dear Customer, thank you for shopping at {store_name}! Your invoice #{invoice_num} for Rs.{float(total):.2f} is {status_phrase}. Retain this SMS as invoice proof."
 

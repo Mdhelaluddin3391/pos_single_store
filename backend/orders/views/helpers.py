@@ -59,10 +59,12 @@ def _finalize_item_mrp_and_commission(product, price, qty, cost_price, item_vend
     return final_price, effective_mrp, comm_amt, v_payout
 
 
-def _find_pos_customer(customer_phone, clean_phone, customer_name, lock=False):
-    """Resolve an existing PosCustomer safely without colliding unrelated real-phone customers by name."""
+def _find_pos_customer(customer_phone, clean_phone, customer_name, lock=False, tenant=None):
+    """Resolve an existing PosCustomer safely scoped to the active tenant without colliding unrelated phones."""
     from ..models import PosCustomer
-    qs = PosCustomer.objects.select_for_update() if lock else PosCustomer.objects
+    qs = PosCustomer.objects.select_for_update() if lock else PosCustomer.objects.all()
+    if tenant is not None:
+        qs = qs.filter(tenant=tenant)
     cust = None
     if customer_phone:
         cust = qs.filter(Q(phone=customer_phone) | Q(phone=clean_phone)).first()

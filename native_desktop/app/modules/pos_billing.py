@@ -169,15 +169,22 @@ _SCANNER_RE = re.compile(
 _NON_SCANNER_WORDS = ("mouse", "touchpad", "trackpad", "power button", "lid switch", "hdmi", "audio", "camera", "video bus")
 
 
+_WIN_SCANNER_CACHE: tuple[float, list[str], list[str]] = (0.0, [], [])
+
+
 def _detect_scanner_devices() -> tuple[list[str], list[str]]:
     """Cross-platform detector returning (dedicated_scanners, external_usb_hid_keyboards)
-    across Windows (PnP/PowerShell), Linux (sysfs/by-id), and macOS (ioreg).
+    across Windows (cached PnP/PowerShell to avoid 20s CPU spikes), Linux (sysfs/by-id), and macOS (ioreg).
     """
+    global _WIN_SCANNER_CACHE
     dedicated: list[str] = []
     usb_hid: list[str] = []
     seen: set[str] = set()
 
     if os.name == "nt":
+        now_m = time.monotonic()
+        if _WIN_SCANNER_CACHE[0] > 0 and (now_m - _WIN_SCANNER_CACHE[0]) < 300.0:
+            return list(_WIN_SCANNER_CACHE[1]), list(_WIN_SCANNER_CACHE[2])
         try:
             ps_cmd = (
                 "Get-PnpDevice -PresentOnly -Class Keyboard,HIDClass -ErrorAction SilentlyContinue "
@@ -207,6 +214,7 @@ def _detect_scanner_devices() -> tuple[list[str], list[str]]:
                         seen.add(nm)
         except Exception:
             pass
+        _WIN_SCANNER_CACHE = (now_m, list(dedicated), list(usb_hid))
         if not dedicated and not usb_hid:
             usb_hid.append("USB / Bluetooth HID Wedge Ready")
         return dedicated, usb_hid
@@ -747,7 +755,7 @@ class _QuickHoldNoteDialog(FreeDialog):
         meta.setStyleSheet("font-size: 12px; font-weight: 600; color: #94A3B8;")
         lay.addWidget(meta)
 
-        lbl = QLabel("Customer / Pehchaan Note (optional):")
+        lbl = QLabel("Customer / Reference Note (optional):")
         lbl.setStyleSheet("font-size: 12.5px; font-weight: 600; color: #F1F5F9;")
         lay.addWidget(lbl)
 
@@ -2747,13 +2755,18 @@ class PosBillingModule(QWidget):
                     self._seen_scan_ids.add(str(sc.get("scan_id") or sc.get("id") or f"{sc.get('barcode')}|{ts}"))
             self._scan_primed = True
         # Process oldest -> newest so scan order matches phone camera order
+        if not hasattr(self, "_seen_scan_order"):
+            self._seen_scan_order = []
         for sc in reversed(scans):
             key = str(sc.get("scan_id") or sc.get("id") or f"{sc.get('barcode')}|{sc.get('timestamp') or sc.get('created_at')}")
             if key in self._seen_scan_ids:
                 continue
             self._seen_scan_ids.add(key)
-            if len(self._seen_scan_ids) > 500:
-                self._seen_scan_ids = set(list(self._seen_scan_ids)[-200:])
+            self._seen_scan_order.append(key)
+            if len(self._seen_scan_order) > 500:
+                drop_keys = self._seen_scan_order[:-200]
+                self._seen_scan_order = self._seen_scan_order[-200:]
+                self._seen_scan_ids.difference_update(drop_keys)
             self._last_remote_scan_ts = time.monotonic()
             self._record_scan_source("Store App")
             prod = sc.get("product")
@@ -3444,7 +3457,7 @@ class PosBillingModule(QWidget):
         self.disc_lbl.setText(f"Discount: −{fmt_inr(item_d + bill_d + loy_d)}{ro_txt}")
         if hasattr(self, "ro_badge_lbl"):
             if self.pay_method_val != "CASH":
-                self.ro_badge_lbl.setText("Exact paise")
+                self.ro_badge_lbl.setText("Exact amount")
                 self.ro_badge_lbl.setStyleSheet("font-size: 10.5px; font-weight: 700; color: #64748B;")
             elif not self.round_off_cb.isChecked():
                 self.ro_badge_lbl.setText("OFF")
@@ -3753,14 +3766,14 @@ class PosBillingModule(QWidget):
     def closeEvent(self, event):
         self.auto_hold_if_needed("Auto-saved on POS close")
         for tname in (
-            "_poll_timer",
+            "_scan_timer",
+            "_dev_timer",
+            "_reward_timer",
+            "_search_timer",
             "_ws_reconnect_timer",
             "_ws_ping_timer",
             "_display_sync_timer",
             "_draft_save_timer",
-            "_suggest_timer",
-            "_cust_suggest_timer",
-            "_loyalty_timer",
             "_focus_timer",
         ):
             tmr = getattr(self, tname, None)
@@ -4013,6 +4026,11 @@ class PosBillingModule(QWidget):
             else 0.0
         )
 
+        snap_subtotal = self._subtotal()
+        snap_disc = float(self.bill_disc.value())
+        snap_bag = float(self.bag_fee.value())
+        snap_cart = [dict(it) for it in self.cart]
+
         self.charge_btn.setEnabled(False)
         self.charge_btn.setText("Processing…")
 
@@ -4035,9 +4053,9 @@ class PosBillingModule(QWidget):
                     "invoice_number": f"OFF-{t_id}-{datetime.now().strftime('%H%M%S')}",
                     "created_at": datetime.now().isoformat(),
                     "total_amount": grand,
-                    "subtotal": self._subtotal(),
-                    "discount_amount": float(self.bill_disc.value()),
-                    "handling_fee": float(self.bag_fee.value()),
+                    "subtotal": snap_subtotal,
+                    "discount_amount": snap_disc,
+                    "handling_fee": snap_bag,
                     "payment_method": method,
                     "payments": [
                         {
@@ -4063,7 +4081,7 @@ class PosBillingModule(QWidget):
                             "cost_price": float(it.get("cost") or 0),
                             "total_price": max(0.0, (it["price"] - float(it.get("unit_discount") or 0)) * it["quantity"]),
                         }
-                        for it in self.cart
+                        for it in snap_cart
                     ],
                     "payload": payload,
                 }

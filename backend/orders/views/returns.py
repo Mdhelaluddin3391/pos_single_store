@@ -28,6 +28,12 @@ class STORECustomerReturnLookupView(APIView):
     def get(self, request):
         query = request.query_params.get('query')
         q_clean = str(query or '').strip()
+        # Strip full Digital E-Bill QR URLs (e.g. https://.../bill/BR-POS-123/ -> BR-POS-123)
+        if '://' in q_clean or '/bill/' in q_clean.lower() or '/receipt/' in q_clean.lower():
+            import re as _re
+            m_url = _re.search(r'/(?:bill|receipt)/([^/?#]+)', q_clean, flags=_re.IGNORECASE)
+            if m_url:
+                q_clean = m_url.group(1).strip()
         if not q_clean:
             return Response({"error": "Query required"}, status=400)
         

@@ -8,7 +8,10 @@ class StandardResultsSetPagination(PageNumberPagination):
 
     def paginate_queryset(self, queryset, request, view=None):
         if request.query_params.get('paginate') == 'false':
-            return None
+            # Prevent unbounded OOM DoS while preserving full lists for small metadata lookups
+            self.page_size = 1500
+            self.max_page_size = 1500
+            return None if queryset.count() <= 1500 else super().paginate_queryset(queryset, request, view)
         return super().paginate_queryset(queryset, request, view)
 
     def get_paginated_response(self, data):
@@ -28,7 +31,10 @@ class AdminPagination(PageNumberPagination):
 
     def paginate_queryset(self, queryset, request, view=None):
         if request.query_params.get('paginate') == 'false':
-            return None
+            # Prevent unbounded OOM DoS while preserving full lists for small metadata lookups
+            self.page_size = 1500
+            self.max_page_size = 1500
+            return None if queryset.count() <= 1500 else super().paginate_queryset(queryset, request, view)
         return super().paginate_queryset(queryset, request, view)
 
     def get_paginated_response(self, data):

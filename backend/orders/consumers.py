@@ -212,7 +212,7 @@ class POSScannerConsumer(AsyncWebsocketConsumer):
         if not user:
             await self.close(code=4001)
             return
-        if getattr(user, 'role', '') not in ('ADMIN', 'CEO', 'MANAGER', 'EMPLOYEE', 'CASHIER') and not getattr(user, 'is_superuser', False) and not getattr(user, 'is_staff', False):
+        if getattr(user, 'role', '') not in ('ADMIN', 'CEO', 'MANAGER', 'STORE_SUPERVISOR', 'EMPLOYEE', 'CASHIER') and not getattr(user, 'is_superuser', False) and not getattr(user, 'is_staff', False):
             await self.close(code=4003)
             return
 
