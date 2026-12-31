@@ -32,6 +32,7 @@ from ..feature_flags import resolve_features, subscribe_settings_change, unsubsc
 from ..theme import get_tokens
 from ..widgets.common import (
     FreeDialog,
+    confirm,
     make_btn,
     make_page_header,
     make_table,
@@ -249,6 +250,148 @@ class _CustomerCard(QFrame):
         super().mousePressEvent(event)
 
 
+class FixPayLaterEntryDialog(FreeDialog):
+    """Undo or reassign a mistaken Pay Later DEBIT entry (wrong customer or wrong payment mode)."""
+    def __init__(self, parent, customer: dict, entry: dict, all_customers: list[dict]):
+        super().__init__(parent)
+        self.customer = customer
+        self.entry = entry
+        self.all_customers = [c for c in (all_customers or []) if c.get("id") != customer.get("id")]
+        self.has_order = bool(entry.get("order"))
+        amt = float(entry.get("amount") or 0)
+        ref = str(entry.get("order_number") or entry.get("invoice_number") or entry.get("order") or "Manual Debit")
+
+        self.setWindowTitle(f"Undo / Fix Pay Later Entry — {customer.get('name') or 'Customer'}")
+        self.setFixedWidth(480)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(12)
+
+        info = QLabel(
+            f"Current Account: <b>{customer.get('name') or 'Customer'}</b> ({customer.get('phone') or '—'})<br>"
+            f"Entry: <b>{ref}</b> &nbsp;·&nbsp; Amount: <b style='color:#F87171;'>{fmt_inr(amt)}</b><br>"
+            f"<span style='color:#94A3B8; font-size:11.5px;'>{entry.get('description') or ''}</span>"
+        )
+        info.setWordWrap(True)
+        info.setStyleSheet(
+            "background: #162033; border: 1px solid #334155; border-radius: 9px; padding: 10px 12px; font-size: 12.5px;"
+        )
+        lay.addWidget(info)
+
+        form = QFormLayout()
+        form.setSpacing(9)
+
+        self.action_cb = QComboBox()
+        self.action_cb.addItem("Transfer to Correct Customer (Wrong Name Selected)", "REASSIGN")
+        if self.has_order:
+            self.action_cb.addItem("Undo Pay Later → Convert Bill to Cash / UPI / Card", "UNDO_CONVERT")
+        else:
+            self.action_cb.addItem("Undo & Remove Manual Debit Entry", "UNDO_MANUAL")
+        self.action_cb.currentIndexChanged.connect(self._sync_mode)
+        form.addRow("Action:", self.action_cb)
+
+        self.target_search = QLineEdit()
+        self.target_search.setPlaceholderText("Filter target customer by name or mobile…")
+        self.target_search.setClearButtonEnabled(True)
+        self.target_search.textChanged.connect(self._populate_targets)
+        self._lbl_search = QLabel("Find Customer:")
+        form.addRow(self._lbl_search, self.target_search)
+
+        self.target_cb = QComboBox()
+        self._lbl_target = QLabel("Correct Customer *:")
+        form.addRow(self._lbl_target, self.target_cb)
+
+        self.override_cb = QCheckBox("Allow transfer even if target customer's credit limit is exceeded")
+        form.addRow("", self.override_cb)
+
+        self.mode_cb = QComboBox()
+        self.mode_cb.addItems(["CASH", "UPI", "CARD", "CHEQUE"])
+        self._lbl_mode = QLabel("Actual Payment Mode:")
+        form.addRow(self._lbl_mode, self.mode_cb)
+
+        self.reason_in = QLineEdit()
+        self.reason_in.setPlaceholderText("Reason (e.g. Wrong customer picked by mistake)")
+        form.addRow("Audit Reason:", self.reason_in)
+        lay.addLayout(form)
+
+        row = QHBoxLayout()
+        row.addStretch()
+        row.addWidget(make_btn("Cancel", "", self.reject))
+        self.apply_btn = make_btn("Apply Fix", "PrimaryBtn", self._submit, icon_name="check")
+        row.addWidget(self.apply_btn)
+        lay.addLayout(row)
+
+        self._populate_targets()
+        self._sync_mode()
+
+    def _populate_targets(self):
+        q = self.target_search.text().strip().lower()
+        self.target_cb.clear()
+        for c in self.all_customers:
+            nm = str(c.get("name") or "Customer")
+            ph = str(c.get("phone") or "")
+            if q and q not in nm.lower() and q not in ph.lower():
+                continue
+            due = float(c.get("total_due") or 0)
+            self.target_cb.addItem(f"{nm}  ·  {ph}  (Due {fmt_inr(due, 0)})", c.get("id"))
+
+    def _sync_mode(self):
+        act = self.action_cb.currentData()
+        is_reassign = act == "REASSIGN"
+        is_convert = act == "UNDO_CONVERT"
+        self._lbl_search.setVisible(is_reassign)
+        self.target_search.setVisible(is_reassign)
+        self._lbl_target.setVisible(is_reassign)
+        self.target_cb.setVisible(is_reassign)
+        self.override_cb.setVisible(is_reassign)
+        self._lbl_mode.setVisible(is_convert)
+        self.mode_cb.setVisible(is_convert)
+
+    def _submit(self):
+        act = self.action_cb.currentData()
+        cid = self.customer.get("id")
+        lid = self.entry.get("id")
+        reason = self.reason_in.text().strip()
+        if not cid or not lid:
+            show_error(self, "Error", "Invalid ledger entry.")
+            return
+
+        if act == "REASSIGN":
+            tid = self.target_cb.currentData()
+            if not tid:
+                show_error(self, "Select Customer", "Please choose the correct Pay Later customer.")
+                return
+            self.apply_btn.setEnabled(False)
+            run_async(
+                api.post,
+                on_success=lambda r: (show_info(self, "Transferred", (r or {}).get("message") or "Entry transferred successfully."), self.accept()),
+                on_error=lambda m: (self.apply_btn.setEnabled(True), show_error(self, "Transfer Failed", m)),
+                path=f"/orders/pos_customers/{cid}/reassign_debit/",
+                json_body={
+                    "ledger_id": lid,
+                    "target_customer_id": tid,
+                    "override_limit": self.override_cb.isChecked(),
+                    "reason": reason,
+                },
+            )
+            return
+
+        settled_via = self.mode_cb.currentText() if act == "UNDO_CONVERT" else "REMOVE_ONLY"
+        self.apply_btn.setEnabled(False)
+        run_async(
+            api.post,
+            on_success=lambda r: (show_info(self, "Undone", (r or {}).get("message") or "Pay Later debit undone."), self.accept()),
+            on_error=lambda m: (self.apply_btn.setEnabled(True), show_error(self, "Undo Failed", m)),
+            path=f"/orders/pos_customers/{cid}/undo_debit/",
+            json_body={
+                "ledger_id": lid,
+                "settled_via": settled_via,
+                "reason": reason,
+            },
+        )
+
+
 class CustomersModule(QWidget):
     """Master-Detail Customers & Pay Later Credit Ledgers."""
 
@@ -420,8 +563,19 @@ class CustomersModule(QWidget):
 
         # Tabs: Ledger + Past Bills
         self.d_tabs = QTabWidget()
+        ledger_w = QWidget()
+        ll_tab = QVBoxLayout(ledger_w)
+        ll_tab.setContentsMargins(6, 6, 6, 6)
+        ll_tab.setSpacing(6)
+        lb = QHBoxLayout()
+        lb.addWidget(QLabel("Select any entry to transfer a mistaken bill to the right customer or undo it."))
+        lb.addStretch()
+        lb.addWidget(make_btn("Undo / Fix Entry", "DangerBtn", self._fix_selected_ledger_entry, icon_name="refresh"))
+        ll_tab.addLayout(lb)
         self.ledger_tbl = make_table(["Date", "Type", "Order / Ref", "Description", "Amount"], stretch_cols=[3], row_height=32)
-        self.d_tabs.addTab(self.ledger_tbl, "Pay Later Ledger")
+        self.ledger_tbl.doubleClicked.connect(lambda _: self._fix_selected_ledger_entry())
+        ll_tab.addWidget(self.ledger_tbl, 1)
+        self.d_tabs.addTab(ledger_w, "Pay Later Ledger")
 
         orders_w = QWidget()
         ol = QVBoxLayout(orders_w)
@@ -788,14 +942,48 @@ class CustomersModule(QWidget):
 
     def _on_ledger(self, data):
         rows = unwrap_list(data)
-        self.ledger_tbl.setRowCount(len(rows))
-        for i, r in enumerate(rows):
-            tp = str(r.get("type") or "").upper()
-            set_cell(self.ledger_tbl, i, 0, str(r.get("created_at") or "")[:16].replace("T", " "))
-            set_cell(self.ledger_tbl, i, 1, "DEBIT (Bill)" if tp == "DEBIT" else "CREDIT (Paid)", bold=True, color="#DC2626" if tp == "DEBIT" else "#15803D")
-            set_cell(self.ledger_tbl, i, 2, str(r.get("order_number") or r.get("invoice_number") or r.get("order") or "—"))
-            set_cell(self.ledger_tbl, i, 3, r.get("description") or "—")
-            set_cell(self.ledger_tbl, i, 4, fmt_inr(r.get("amount") or 0), align_right=True, bold=True, color="#DC2626" if tp == "DEBIT" else "#15803D")
+        self.ledger_tbl.setUpdatesEnabled(False)
+        try:
+            self.ledger_tbl.setRowCount(len(rows))
+            for i, r in enumerate(rows):
+                tp = str(r.get("type") or "").upper()
+                set_cell(self.ledger_tbl, i, 0, str(r.get("created_at") or "")[:16].replace("T", " "), user_data=r)
+                set_cell(self.ledger_tbl, i, 1, "DEBIT (Bill)" if tp == "DEBIT" else "CREDIT (Paid)", bold=True, color="#DC2626" if tp == "DEBIT" else "#15803D")
+                set_cell(self.ledger_tbl, i, 2, str(r.get("order_number") or r.get("invoice_number") or r.get("order") or "—"))
+                set_cell(self.ledger_tbl, i, 3, r.get("description") or "—")
+                set_cell(self.ledger_tbl, i, 4, fmt_inr(r.get("amount") or 0), align_right=True, bold=True, color="#DC2626" if tp == "DEBIT" else "#15803D")
+        finally:
+            self.ledger_tbl.setUpdatesEnabled(True)
+
+    def _fix_selected_ledger_entry(self):
+        if not self._selected_cust:
+            return
+        row = self.ledger_tbl.currentRow()
+        if row < 0:
+            show_info(self, "Select Entry", "Click a Pay Later ledger row first to undo or transfer it.")
+            return
+        entry = self.ledger_tbl.item(row, 0).data(Qt.ItemDataRole.UserRole) or {}
+        if not entry.get("id"):
+            return
+        tp = str(entry.get("type") or "").upper()
+        if tp == "CREDIT":
+            amt = float(entry.get("amount") or 0)
+            if confirm(
+                self,
+                "Undo Payment Recovery",
+                f"Revert payment recovery of {fmt_inr(amt)} from {self._selected_cust.get('name')}?\n\n"
+                "This will restore the due balance (and reverse cash drawer entry if paid in Cash).",
+            ):
+                run_async(
+                    api.post,
+                    on_success=lambda r: (show_info(self, "Payment Reverted", (r or {}).get("message") or "Payment reverted."), self.on_show()),
+                    on_error=lambda m: show_error(self, "Undo Failed", m),
+                    path=f"/orders/pos_customers/{self._selected_cust['id']}/revert_payment/",
+                    json_body={"ledger_id": entry["id"]},
+                )
+            return
+        if FixPayLaterEntryDialog(self, self._selected_cust, entry, self.customers).exec():
+            self.on_show()
 
     def _on_orders(self, data):
         rows = unwrap_list(data)

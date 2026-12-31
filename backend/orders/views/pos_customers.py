@@ -16,7 +16,7 @@ except ImportError:
 
 from rest_framework.permissions import SAFE_METHODS
 from core.permissions import IsCashierOrAbove, IsManagerOrAdmin, IsAccountantOrAdmin
-from ..models import Order, PayLaterLedger, PayLaterReminderLog, PosCustomer
+from ..models import Order, OrderPayment, PayLaterLedger, PayLaterReminderLog, PosCustomer
 from ..loyalty_service import sync_customer_loyalty_cache
 from ..serializers import PayLaterLedgerSerializer, PayLaterReminderLogSerializer, PosCustomerSerializer
 
@@ -34,6 +34,7 @@ class PosCustomerViewSet(viewsets.ModelViewSet):
     def get_permissions(self):
         if self.action in (
             'set_credit_limit', 'bulk_set_limit', 'revert_payment',
+            'reassign_debit', 'undo_debit',
             'bulk_send_reminders', 'add_opening_balance', 'sync_from_orders',
         ):
             return [IsManagerOrAdmin()]
@@ -405,6 +406,204 @@ class PosCustomerViewSet(viewsets.ModelViewSet):
             'available_credit': float(customer.available_credit) if customer.available_credit is not None else None,
             'is_credit_exceeded': customer.is_credit_exceeded,
         }, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'], url_path='reassign_debit', permission_classes=[IsManagerOrAdmin])
+    def reassign_debit(self, request, pk=None):
+        """Transfer a mistaken Pay Later DEBIT entry (and linked Order) to the correct PosCustomer."""
+        wrong_obj = self.get_object()
+        ledger_id = _parse_pos_int(request.data.get('ledger_id'))
+        target_id = _parse_pos_int(request.data.get('target_customer_id'))
+        reason = str(request.data.get('reason') or '').strip()
+        override_limit = bool(request.data.get('override_limit', False))
+
+        if not ledger_id:
+            return Response({'error': 'Valid ledger_id is required.'}, status=status.HTTP_400_BAD_REQUEST)
+        if not target_id:
+            return Response({'error': 'Please select the correct target customer.'}, status=status.HTTP_400_BAD_REQUEST)
+        if target_id == wrong_obj.id:
+            return Response({'error': 'Target customer must be different from the current customer.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        from core.models import AuditLog
+
+        with transaction.atomic():
+            # Lock both customer rows in deterministic PK order to prevent deadlocks
+            pks = sorted([wrong_obj.pk, target_id])
+            locked = {
+                c.pk: c
+                for c in PosCustomer.objects.select_for_update().filter(pk__in=pks, tenant_id=wrong_obj.tenant_id)
+            }
+            wrong_cust = locked.get(wrong_obj.pk)
+            target_cust = locked.get(target_id)
+            if not wrong_cust or not target_cust:
+                return Response({'error': 'Target customer not found in this store.'}, status=status.HTTP_404_NOT_FOUND)
+
+            entry = PayLaterLedger.objects.select_for_update().filter(
+                id=ledger_id, customer=wrong_cust, type='DEBIT'
+            ).select_related('order').first()
+            if not entry:
+                return Response({'error': 'Pay Later debit entry not found for this customer.'}, status=status.HTTP_404_NOT_FOUND)
+
+            amount = Decimal(str(entry.amount or '0.00')).quantize(Decimal('0.01'))
+            new_target_due = (target_cust.total_due or Decimal('0.00')) + amount
+            if (
+                not override_limit
+                and target_cust.credit_limit is not None
+                and new_target_due > target_cust.credit_limit
+            ):
+                return Response({
+                    'error': (
+                        f"Transferring ₹{amount:.2f} would exceed {target_cust.name}'s credit limit "
+                        f"(₹{target_cust.credit_limit:.2f}). Enable limit override to proceed."
+                    )
+                }, status=status.HTTP_400_BAD_REQUEST)
+
+            wrong_cust.total_due = (wrong_cust.total_due or Decimal('0.00')) - amount
+            target_cust.total_due = new_target_due
+            wrong_cust.save(update_fields=['total_due', 'updated_at'])
+            target_cust.save(update_fields=['total_due', 'updated_at'])
+
+            tag = f"[Moved from {wrong_cust.name or wrong_cust.phone}" + (f" · {reason}" if reason else "") + "]"
+            base_desc = str(entry.description or 'POS Bill').strip()
+            entry.customer = target_cust
+            entry.description = f"{base_desc} {tag}"[:255]
+            entry.save(update_fields=['customer', 'description'])
+
+            order = entry.order
+            if order is not None:
+                order.customer_phone = target_cust.phone
+                order.customer_name = target_cust.name
+                order.save(update_fields=['customer_phone', 'customer_name'])
+
+            sync_customer_loyalty_cache(wrong_cust)
+            sync_customer_loyalty_cache(target_cust)
+
+            actor = request.user
+            AuditLog.objects.create(
+                tenant_id=wrong_cust.tenant_id,
+                store=order.store if order else getattr(actor, 'store', None),
+                actor=actor if getattr(actor, 'is_authenticated', False) else None,
+                actor_name=getattr(actor, 'name', '') or getattr(actor, 'username', ''),
+                actor_role=getattr(actor, 'role', ''),
+                action='PAY_LATER_REASSIGN',
+                target_model='PayLaterLedger',
+                target_id=str(entry.id),
+                summary=f"Moved ₹{amount:.2f} Pay Later debit from {wrong_cust.name} to {target_cust.name}"[:255],
+                changes={
+                    'ledger_id': entry.id,
+                    'order_id': order.order_id if order else None,
+                    'amount': float(amount),
+                    'from_customer_id': wrong_cust.id,
+                    'from_customer': wrong_cust.name,
+                    'to_customer_id': target_cust.id,
+                    'to_customer': target_cust.name,
+                    'reason': reason,
+                },
+            )
+
+        return Response({
+            'message': f'₹{amount:.2f} moved from {wrong_cust.name} to {target_cust.name}.',
+            'from_total_due': float(wrong_cust.total_due),
+            'to_total_due': float(target_cust.total_due),
+        })
+
+    @action(detail=True, methods=['post'], url_path='undo_debit', permission_classes=[IsManagerOrAdmin])
+    def undo_debit(self, request, pk=None):
+        """Undo a mistaken Pay Later DEBIT entry (convert linked bill to CASH/UPI/CARD, or remove manual debit)."""
+        cust_obj = self.get_object()
+        ledger_id = _parse_pos_int(request.data.get('ledger_id'))
+        settled_via = str(request.data.get('settled_via') or 'CASH').strip().upper()
+        reason = str(request.data.get('reason') or '').strip()
+
+        if not ledger_id:
+            return Response({'error': 'Valid ledger_id is required.'}, status=status.HTTP_400_BAD_REQUEST)
+        if settled_via not in ('CASH', 'UPI', 'CARD', 'CHEQUE', 'REMOVE_ONLY'):
+            return Response({'error': 'Invalid settlement mode.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        from core.models import AuditLog
+
+        with transaction.atomic():
+            customer = PosCustomer.objects.select_for_update().get(pk=cust_obj.pk)
+            entry = customer.ledger.select_for_update().filter(id=ledger_id, type='DEBIT').select_related('order').first()
+            if not entry:
+                return Response({'error': 'Pay Later debit entry not found for this customer.'}, status=status.HTTP_404_NOT_FOUND)
+
+            amount = Decimal(str(entry.amount or '0.00')).quantize(Decimal('0.01'))
+            order = entry.order
+            if order is not None and settled_via == 'REMOVE_ONLY':
+                return Response(
+                    {'error': 'This entry is linked to a POS bill. Choose CASH, UPI, CARD, or transfer it to another customer.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            customer.total_due = (customer.total_due or Decimal('0.00')) - amount
+            customer.save(update_fields=['total_due', 'updated_at'])
+
+            if order is not None and settled_via in ('CASH', 'UPI', 'CARD', 'CHEQUE'):
+                pl_pays = list(OrderPayment.objects.select_for_update().filter(order=order, payment_method='PAY_LATER'))
+                if pl_pays:
+                    for p in pl_pays:
+                        p.payment_method = settled_via
+                        p.save(update_fields=['payment_method'])
+                else:
+                    OrderPayment.objects.create(order=order, amount=amount, payment_method=settled_via)
+
+                distinct_methods = list(
+                    OrderPayment.objects.filter(order=order).values_list('payment_method', flat=True).distinct()
+                )
+                order.payment_method = distinct_methods[0] if len(distinct_methods) == 1 else 'MIXED'
+                order.save(update_fields=['payment_method'])
+
+                if settled_via == 'CASH':
+                    from core.accounting_services import record_shift_cash_movement
+                    record_shift_cash_movement(
+                        store=order.store or getattr(request.user, 'store', None),
+                        amount=amount,
+                        tx_type='CASH_IN',
+                        reason=f"Pay Later Undo -> CASH ({order.invoice_number or order.order_id})",
+                        user=request.user,
+                    )
+
+            entry_desc = entry.description
+            entry.delete()
+            sync_customer_loyalty_cache(customer)
+
+            actor = request.user
+            AuditLog.objects.create(
+                tenant_id=customer.tenant_id,
+                store=order.store if order else getattr(actor, 'store', None),
+                actor=actor if getattr(actor, 'is_authenticated', False) else None,
+                actor_name=getattr(actor, 'name', '') or getattr(actor, 'username', ''),
+                actor_role=getattr(actor, 'role', ''),
+                action='PAY_LATER_UNDO_DEBIT',
+                target_model='PayLaterLedger',
+                target_id=str(ledger_id),
+                summary=(
+                    f"Undid ₹{amount:.2f} Pay Later debit for {customer.name} "
+                    f"({'converted to ' + settled_via if order else 'manual debit removed'})"
+                )[:255],
+                changes={
+                    'ledger_id': ledger_id,
+                    'order_id': order.order_id if order else None,
+                    'amount': float(amount),
+                    'customer_id': customer.id,
+                    'customer': customer.name,
+                    'settled_via': settled_via,
+                    'description': entry_desc,
+                    'reason': reason,
+                },
+            )
+
+        msg = (
+            f'Pay Later debit of ₹{amount:.2f} removed and bill converted to {settled_via}.'
+            if order else
+            f'Manual Pay Later debit of ₹{amount:.2f} undone.'
+        )
+        return Response({
+            'message': msg,
+            'total_due': float(customer.total_due),
+            'available_credit': float(customer.available_credit) if customer.available_credit is not None else None,
+            'is_credit_exceeded': customer.is_credit_exceeded,
+        })
 
     @action(detail=False, methods=['get'], url_path='export_csv')
     def export_csv(self, request):
