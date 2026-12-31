@@ -80,40 +80,35 @@ WA_PROVIDERS = (
 
 
 class _CenteredScroll(QScrollArea):
-    """QScrollArea whose content fills 100% on narrow screens and centers at max_width on wide monitors."""
-    def __init__(self, max_width: int = 1180, parent=None):
+    """Full-width responsive QScrollArea — fills 100% edge-to-edge on wide screens and shrinks cleanly on small windows."""
+    def __init__(self, max_width: int = 0, parent=None):
         super().__init__(parent)
-        self._max_w = max_width
         self.setWidgetResizable(True)
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        outer = QWidget()
-        outer_l = QHBoxLayout(outer)
-        outer_l.setContentsMargins(16, 14, 16, 18)
-        outer_l.addStretch(1)
         self._body = QWidget()
+        self._body.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self.body_layout = QVBoxLayout(self._body)
-        self.body_layout.setContentsMargins(0, 0, 0, 0)
-        self.body_layout.setSpacing(12)
-        outer_l.addWidget(self._body, 0, Qt.AlignmentFlag.AlignTop)
-        outer_l.addStretch(1)
-        self.setWidget(outer)
+        self.body_layout.setContentsMargins(20, 14, 20, 18)
+        self.body_layout.setSpacing(14)
+        self.setWidget(self._body)
 
-    def _fit_body(self):
+    def _fit_viewport(self):
         vw = self.viewport().width()
         if vw > 0:
-            self._body.setFixedWidth(min(self._max_w, max(320, vw - 36)))
+            self._body.setFixedWidth(max(320, vw))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self._fit_body()
+        self._fit_viewport()
 
     def showEvent(self, event):
         super().showEvent(event)
-        self._fit_body()
+        self._fit_viewport()
+        QTimer.singleShot(0, self._fit_viewport)
 
 
-def _scroll_tab(max_width: int = 1180) -> tuple[QScrollArea, QVBoxLayout]:
+def _scroll_tab(max_width: int = 0) -> tuple[QScrollArea, QVBoxLayout]:
     sc = _CenteredScroll(max_width=max_width)
     return sc, sc.body_layout
 
@@ -265,6 +260,11 @@ class _SettingsSidebarTabs(QWidget):
             b.style().unpolish(b)
             b.style().polish(b)
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        w = self.width()
+        self._nav.setFixedWidth(168 if w < 960 else 208)
+
     def currentIndex(self) -> int:
         return self._stack.currentIndex()
 
@@ -410,15 +410,15 @@ class SettingsModule(QWidget):
         self.backup_status_lbl = QLabel("Auto Backup: Daily 2:30 AM IST (checking latest snapshot...)")
         self.backup_status_lbl.setWordWrap(True)
         self.backup_status_lbl.setStyleSheet("font-size: 11.5px; color: #94A3B8; font-weight: 600;")
-        bkp_btns = QHBoxLayout()
+        bkp_btns = QGridLayout()
+        bkp_btns.setContentsMargins(0, 0, 0, 0)
         bkp_btns.setSpacing(8)
-        self.btn_dl_cloud_bkp = make_btn("Download Store Backup (.json.gz)", "PrimaryBtn", self._download_cloud_backup)
-        self.btn_save_local_db = make_btn("Backup Local Offline DB (.db)", "", self._backup_local_sqlite)
+        self.btn_dl_cloud_bkp = make_btn("Download Backup (.json.gz)", "PrimaryBtn", self._download_cloud_backup)
+        self.btn_save_local_db = make_btn("Local Offline DB (.db)", "", self._backup_local_sqlite)
         self.btn_run_srv_bkp = make_btn("Run Server Backup Now", "", self._run_server_backup_now)
-        bkp_btns.addWidget(self.btn_dl_cloud_bkp)
-        bkp_btns.addWidget(self.btn_save_local_db)
-        bkp_btns.addWidget(self.btn_run_srv_bkp)
-        bkp_btns.addStretch()
+        bkp_btns.addWidget(self.btn_dl_cloud_bkp, 0, 0)
+        bkp_btns.addWidget(self.btn_save_local_db, 0, 1)
+        bkp_btns.addWidget(self.btn_run_srv_bkp, 1, 0, 1, 2)
         f_srv.addRow("Server Address:", self.server_in)
         f_srv.addRow("Offline Queue:", self.off_lbl)
         f_srv.addRow("Local DB File:", self.db_path_lbl)
@@ -455,9 +455,9 @@ class SettingsModule(QWidget):
             (g_rcp, False),
             (g_lbl, False),
             (g_a4, False),
-            (g_qr, True),
-            (g_srv, True),
-        ], breakpoint=980, spacing=12))
+            (g_srv, False),
+            (g_qr, False),
+        ], breakpoint=920, spacing=18))
 
         sv_row = QHBoxLayout()
         sv_row.addStretch()
@@ -605,8 +605,8 @@ class SettingsModule(QWidget):
         # ── Tab 3: Bills & Receipts (Controls + Live Visual Template Preview) ──
         rc_tab = QWidget()
         rc_outer = QHBoxLayout(rc_tab)
-        rc_outer.setContentsMargins(8, 8, 8, 8)
-        rc_outer.setSpacing(14)
+        rc_outer.setContentsMargins(0, 0, 0, 0)
+        rc_outer.setSpacing(0)
 
         rc_sc, rc_lay = _scroll_tab()
         g_rc = QGroupBox("Invoice Numbering && Receipt Layout")
@@ -694,12 +694,17 @@ class SettingsModule(QWidget):
         rc_lay.addStretch()
         rc_outer.addWidget(rc_sc, 1)
 
+        rc_div = QFrame()
+        rc_div.setObjectName("HairlineV")
+        rc_outer.addWidget(rc_div)
+
         # Right Column: Live Thermal Receipt Template Preview
         pv_scroll = QScrollArea()
         pv_scroll.setWidgetResizable(True)
         pv_scroll.setFrameShape(QFrame.Shape.NoFrame)
         pv_scroll.setFixedWidth(346)
-        pv_host = QWidget()
+        pv_host = QFrame()
+        pv_host.setObjectName("FlatPaneAlt")
         pv_lay = QVBoxLayout(pv_host)
         pv_lay.setContentsMargins(10, 8, 10, 12)
         pv_lay.setSpacing(10)
@@ -759,7 +764,6 @@ class SettingsModule(QWidget):
         f_wa.addRow("", self.wa_tok_status)
         f_wa.addRow("", self.wa_bill_cb)
         f_wa.addRow("Bill Template Name:", self.wa_bill_tpl)
-        wa_lay.addWidget(g_wa)
 
         g_pl = QGroupBox("Monthly Pay Later Due Reminder Schedule")
         f_pl = QFormLayout(g_pl)
