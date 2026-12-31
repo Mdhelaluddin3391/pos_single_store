@@ -1,14 +1,27 @@
-"""Dedicated 2nd-Screen / Mini Counter Customer Display Window (Live Cart + Dynamic UPI QR)."""
+"""Dedicated 2nd-Screen / Mini Counter Customer Display Window (Live Cart, Dynamic UPI QR & Payment Thank-You).
+
+Features:
+  • Auto-detects 2nd HDMI/USB customer monitor and opens in clean Fullscreen Kiosk Mode
+    (stays safely windowed on single-screen PCs so cashier is never blocked!)
+  • 4 polished retail states: Standby Welcome, Live Billing, UPI/Split Active, and
+    6-second Payment Received / Change Due Thank-You screen
+  • F11 / top-right button toggles Fullscreen ↔ Windowed; Esc exits Fullscreen
+"""
+from __future__ import annotations
+
 import io
 from urllib.parse import quote
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
+    QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QPushButton,
     QScrollArea,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -16,6 +29,20 @@ from PySide6.QtWidgets import (
 from ..config import fmt_inr, load_config
 
 _INSTANCE: "CustomerDisplayWindow | None" = None
+
+
+def list_available_screens() -> list[tuple[str, str]]:
+    """Returns [(key, friendly_label), ...] for Settings monitor selector."""
+    screens = QApplication.screens() if QApplication.instance() else []
+    opts: list[tuple[str, str]] = [
+        ("auto", f"Auto — 2nd Monitor if connected ({len(screens)} screen{'s' if len(screens) != 1 else ''} detected)")
+    ]
+    for idx, sc in enumerate(screens):
+        g = sc.geometry()
+        nm = (sc.name() or f"Display {idx + 1}").strip()
+        role = "Primary" if sc == QApplication.primaryScreen() else "Customer Screen"
+        opts.append((str(idx), f"Screen {idx + 1} — {nm} ({g.width()}×{g.height()} · {role})"))
+    return opts
 
 
 def _build_qr(uri: str, size: int = 260) -> QPixmap | None:
@@ -37,51 +64,80 @@ def _build_qr(uri: str, size: int = 260) -> QPixmap | None:
 
 
 class CustomerDisplayWindow(QWidget):
-    """Movable high-contrast dark customer-facing display for a second monitor / mini counter screen."""
+    """High-contrast Midnight Slate customer-facing display for 2nd monitor / mini counter screen."""
 
     def __init__(self, parent=None):
         super().__init__(parent, Qt.WindowType.Window)
         self.setWindowTitle("Customer Display — Live Bill & UPI QR")
-        self.resize(820, 540)
-        self.setMinimumSize(460, 420)
-        self.setStyleSheet(
-            "QWidget#CustDispRoot { background: #0B0F14; color: #F1F5F9; }"
-            "QLabel { background: transparent; color: #F1F5F9; border: none; }"
-        )
+        self.resize(900, 560)
+        self.setMinimumSize(480, 420)
         self.setObjectName("CustDispRoot")
+        self.setStyleSheet(
+            "QWidget#CustDispRoot { background: #0B1220; color: #F8FAFC; }"
+            "QLabel { background: transparent; color: #F8FAFC; border: none; }"
+        )
+
+        self._last_store_name = ""
+        self._last_upi_id = ""
+        self._last_counter_name = ""
+
+        # Auto-reset timer after COMPLETED Thank-You celebration screen
+        self._thankyou_timer = QTimer(self)
+        self._thankyou_timer.setSingleShot(True)
+        self._thankyou_timer.timeout.connect(self._reset_to_standby)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(24, 20, 24, 20)
-        root.setSpacing(16)
+        root.setContentsMargins(24, 18, 24, 20)
+        root.setSpacing(14)
 
-        # Header
+        # ── Top Brand Header ─────────────────────────────────────────────────
         hdr = QHBoxLayout()
+        hdr.setSpacing(10)
         left_h = QVBoxLayout()
         left_h.setSpacing(2)
         self.store_lbl = QLabel("My Retail Store")
-        self.store_lbl.setStyleSheet("font-size: 20px; font-weight: 800; color: #F8FAFC;")
+        self.store_lbl.setStyleSheet("font-size: 22px; font-weight: 800; color: #F8FAFC;")
         self.counter_lbl = QLabel("Counter 1 · Customer Display")
-        self.counter_lbl.setStyleSheet("font-size: 12px; font-weight: 600; color: #64748B;")
+        self.counter_lbl.setStyleSheet("font-size: 12px; font-weight: 600; color: #94A3B8;")
         left_h.addWidget(self.store_lbl)
         left_h.addWidget(self.counter_lbl)
         hdr.addLayout(left_h, 1)
 
         self.status_pill = QLabel("READY")
         self.status_pill.setStyleSheet(
-            "background: #0D3324; color: #4ADE80; border: 1px solid #16A34A; "
+            "background: #10241A; color: #4ADE80; border: 1px solid #1E4D31; "
             "border-radius: 12px; padding: 5px 14px; font-size: 11px; font-weight: 800;"
         )
         hdr.addWidget(self.status_pill)
+
+        self.fs_btn = QPushButton("⛶ Fullscreen")
+        self.fs_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.fs_btn.setToolTip("Toggle Fullscreen Kiosk Mode (F11)")
+        self.fs_btn.setStyleSheet(
+            "QPushButton { background: #162236; color: #CBD5E1; border: 1px solid #2A3F63; "
+            "border-radius: 8px; padding: 5px 12px; font-size: 11px; font-weight: 600; }"
+            "QPushButton:hover { background: #1E2E48; color: #F8FAFC; }"
+        )
+        self.fs_btn.clicked.connect(self.toggle_fullscreen)
+        hdr.addWidget(self.fs_btn)
         root.addLayout(hdr)
 
-        # Body split: Left live bill items, Right dynamic UPI QR
-        body = QHBoxLayout()
+        # ── Stacked Body: Page 0 = Live Billing/QR, Page 1 = Payment Thank-You ──
+        self.stack = QStackedWidget()
+        root.addWidget(self.stack, 1)
+
+        # Page 0: Split Live Bill + Dynamic UPI QR
+        page_live = QWidget()
+        page_live.setStyleSheet("background: transparent;")
+        body = QHBoxLayout(page_live)
+        body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(20)
 
         # Left panel: Cart items & total
         self.left_card = QFrame()
+        self.left_card.setObjectName("CustLeftCard")
         self.left_card.setStyleSheet(
-            "QFrame { background: #141922; border: 1px solid #232B38; border-radius: 14px; }"
+            "QFrame#CustLeftCard { background: #131E31; border: 1px solid #24344F; border-radius: 14px; }"
         )
         ll = QVBoxLayout(self.left_card)
         ll.setContentsMargins(18, 16, 18, 16)
@@ -105,15 +161,20 @@ class CustomerDisplayWindow(QWidget):
         ll.addWidget(sc, 1)
 
         self.savings_lbl = QLabel("")
-        self.savings_lbl.setStyleSheet("font-size: 13px; font-weight: 700; color: #4ADE80;")
+        self.savings_lbl.setStyleSheet("font-size: 13.5px; font-weight: 700; color: #4ADE80;")
         self.savings_lbl.hide()
         ll.addWidget(self.savings_lbl)
 
+        tot_div = QFrame()
+        tot_div.setFixedHeight(1)
+        tot_div.setStyleSheet("background: #24344F; border: none;")
+        ll.addWidget(tot_div)
+
         tot_row = QHBoxLayout()
         tl = QLabel("Total Payable")
-        tl.setStyleSheet("font-size: 15px; font-weight: 700; color: #CBD5E1;")
+        tl.setStyleSheet("font-size: 16px; font-weight: 700; color: #CBD5E1;")
         self.total_lbl = QLabel("₹0.00")
-        self.total_lbl.setStyleSheet("font-size: 32px; font-weight: 800; color: #F8FAFC;")
+        self.total_lbl.setStyleSheet("font-size: 34px; font-weight: 800; color: #F8FAFC;")
         tot_row.addWidget(tl)
         tot_row.addStretch()
         tot_row.addWidget(self.total_lbl)
@@ -122,8 +183,9 @@ class CustomerDisplayWindow(QWidget):
 
         # Right panel: Crisp white UPI QR card
         self.qr_panel = QFrame()
+        self.qr_panel.setObjectName("CustQrCard")
         self.qr_panel.setStyleSheet(
-            "QFrame { background: #141922; border: 1px solid #232B38; border-radius: 14px; }"
+            "QFrame#CustQrCard { background: #131E31; border: 1px solid #24344F; border-radius: 14px; }"
         )
         ql = QVBoxLayout(self.qr_panel)
         ql.setContentsMargins(20, 18, 20, 18)
@@ -136,12 +198,13 @@ class CustomerDisplayWindow(QWidget):
 
         self.qr_amt_lbl = QLabel("Welcome")
         self.qr_amt_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.qr_amt_lbl.setStyleSheet("font-size: 28px; font-weight: 800; color: #4ADE80;")
+        self.qr_amt_lbl.setStyleSheet("font-size: 30px; font-weight: 800; color: #4ADE80;")
         ql.addWidget(self.qr_amt_lbl)
 
         white_box = QFrame()
+        white_box.setObjectName("CustQrBox")
         white_box.setStyleSheet(
-            "QFrame { background: #FFFFFF; border-radius: 12px; border: 1px solid #E2E8F0; }"
+            "QFrame#CustQrBox { background: #FFFFFF; border-radius: 12px; border: 1px solid #E2E8F0; }"
         )
         wl = QVBoxLayout(white_box)
         wl.setContentsMargins(14, 14, 14, 12)
@@ -159,13 +222,178 @@ class CustomerDisplayWindow(QWidget):
 
         self.apps_lbl = QLabel("GPay · PhonePe · Paytm · BHIM")
         self.apps_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.apps_lbl.setStyleSheet("font-size: 11px; color: #94A3B8;")
+        self.apps_lbl.setStyleSheet("font-size: 11.5px; color: #94A3B8;")
         ql.addWidget(self.apps_lbl)
         ql.addStretch(1)
         body.addWidget(self.qr_panel, 2)
+        self.stack.addWidget(page_live)
 
-        root.addLayout(body, 1)
+        # Page 1: Payment Received & Change Thank-You Celebration Screen
+        page_done = QFrame()
+        page_done.setObjectName("CustDoneCard")
+        page_done.setStyleSheet(
+            "QFrame#CustDoneCard { background: #10201A; border: 1.5px solid #1E563B; border-radius: 16px; }"
+        )
+        dl = QVBoxLayout(page_done)
+        dl.setContentsMargins(36, 32, 36, 32)
+        dl.setSpacing(12)
+        dl.addStretch(1)
+
+        chk = QLabel("✓")
+        chk.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        chk.setFixedSize(76, 76)
+        chk.setStyleSheet(
+            "background: #16A34A; color: #FFFFFF; border-radius: 38px; "
+            "font-size: 40px; font-weight: 900;"
+        )
+        dl.addWidget(chk, 0, Qt.AlignmentFlag.AlignCenter)
+
+        self.done_title_lbl = QLabel("Payment Received")
+        self.done_title_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.done_title_lbl.setStyleSheet("font-size: 30px; font-weight: 800; color: #4ADE80;")
+        dl.addWidget(self.done_title_lbl)
+
+        self.done_amt_lbl = QLabel("₹0.00")
+        self.done_amt_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.done_amt_lbl.setStyleSheet("font-size: 44px; font-weight: 900; color: #F8FAFC;")
+        dl.addWidget(self.done_amt_lbl)
+
+        self.done_meta_lbl = QLabel("")
+        self.done_meta_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.done_meta_lbl.setStyleSheet("font-size: 14px; font-weight: 600; color: #CBD5E1;")
+        dl.addWidget(self.done_meta_lbl)
+
+        self.done_change_card = QFrame()
+        self.done_change_card.setObjectName("CustChangeBox")
+        self.done_change_card.setStyleSheet(
+            "QFrame#CustChangeBox { background: #1E293B; border: 1px solid #F59E0B; border-radius: 12px; }"
+        )
+        cl = QHBoxLayout(self.done_change_card)
+        cl.setContentsMargins(24, 12, 24, 12)
+        cl.setSpacing(12)
+        c_k = QLabel("Change to Return:")
+        c_k.setStyleSheet("font-size: 18px; font-weight: 700; color: #FDE68A;")
+        self.done_change_val = QLabel("₹0.00")
+        self.done_change_val.setStyleSheet("font-size: 26px; font-weight: 900; color: #FBBF24;")
+        cl.addWidget(c_k)
+        cl.addWidget(self.done_change_val)
+        self.done_change_card.hide()
+        dl.addWidget(self.done_change_card, 0, Qt.AlignmentFlag.AlignCenter)
+
+        self.done_thanks_lbl = QLabel("Thank you for shopping with us! Visit again.")
+        self.done_thanks_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.done_thanks_lbl.setStyleSheet("font-size: 15px; font-weight: 600; color: #94A3B8; margin-top: 8px;")
+        dl.addWidget(self.done_thanks_lbl)
+        dl.addStretch(1)
+        self.stack.addWidget(page_done)
+
+        # Keyboard shortcuts for kiosk convenience
+        QShortcut(QKeySequence("F11"), self, activated=self.toggle_fullscreen)
+        QShortcut(QKeySequence(Qt.Key.Key_Escape), self, activated=self._exit_fullscreen)
+
         self.update_state(status="STANDBY")
+
+    def toggle_fullscreen(self):
+        if self.isFullScreen():
+            self._exit_fullscreen()
+        else:
+            self.showFullScreen()
+            self.fs_btn.setText("❐ Windowed")
+
+    def _exit_fullscreen(self):
+        if self.isFullScreen():
+            self.showNormal()
+            self.fs_btn.setText("⛶ Fullscreen")
+
+    def place_on_configured_screen(self):
+        """Moves window cleanly onto configured monitor (Auto = 2nd monitor Fullscreen if available!)."""
+        screens = QApplication.screens() if QApplication.instance() else []
+        if not screens:
+            self.show()
+            return
+        cfg = load_config()
+        pref = str(cfg.get("customer_display_screen") or "auto").strip().lower()
+        want_fs = bool(cfg.get("customer_display_fullscreen", True))
+        primary = QApplication.primaryScreen()
+
+        target_screen = None
+        use_fullscreen = False
+        if pref == "auto":
+            secondary = [s for s in screens if s != primary]
+            if secondary:
+                target_screen = secondary[0]
+                use_fullscreen = want_fs
+            else:
+                target_screen = primary
+                use_fullscreen = False  # Never trap single-screen cashier in fullscreen!
+        elif pref.isdigit() and 0 <= int(pref) < len(screens):
+            target_screen = screens[int(pref)]
+            # Allow fullscreen on explicit 2nd monitor, or if user explicitly checked it
+            use_fullscreen = want_fs and (target_screen != primary or len(screens) == 1)
+        else:
+            target_screen = screens[-1] if len(screens) > 1 else primary
+            use_fullscreen = want_fs and len(screens) > 1
+
+        geom = target_screen.availableGeometry()
+        if use_fullscreen:
+            self.setGeometry(target_screen.geometry())
+            self.showFullScreen()
+            self.fs_btn.setText("❐ Windowed")
+        else:
+            self.showNormal()
+            w = min(920, max(620, geom.width() - 80))
+            h = min(580, max(460, geom.height() - 100))
+            x = geom.x() + max(20, (geom.width() - w) // 2)
+            y = geom.y() + max(20, (geom.height() - h) // 2)
+            self.setGeometry(x, y, w, h)
+            self.show()
+            self.fs_btn.setText("⛶ Fullscreen")
+
+    def show_payment_complete(
+        self,
+        paid_amount: float,
+        change_due: float = 0.0,
+        payment_method: str = "CASH",
+        invoice_number: str = "",
+        store_name: str = "",
+        auto_reset_ms: int = 6000,
+    ):
+        """Displays a crisp 6-second Payment Received + Change Due celebration screen."""
+        cfg = load_config()
+        s_name = (store_name or self._last_store_name or cfg.get("receipt_header") or "Our Store").strip()
+        self.store_lbl.setText(s_name)
+        self.status_pill.setText("✓ PAID")
+        self.status_pill.setStyleSheet(
+            "background: #10241A; color: #4ADE80; border: 1px solid #16A34A; "
+            "border-radius: 12px; padding: 5px 14px; font-size: 11px; font-weight: 800;"
+        )
+        pm = str(payment_method or "CASH").upper()
+        self.done_title_lbl.setText("Payment Received" if pm != "PAY_LATER" else "Added to Pay Later Account")
+        self.done_amt_lbl.setText(fmt_inr(float(paid_amount or 0.0)))
+        meta_parts = [f"Mode: {pm}"]
+        if invoice_number:
+            meta_parts.append(f"Bill #{invoice_number}")
+        self.done_meta_lbl.setText("   ·   ".join(meta_parts))
+
+        chg = float(change_due or 0.0)
+        if chg > 0.005:
+            self.done_change_val.setText(fmt_inr(chg))
+            self.done_change_card.show()
+        else:
+            self.done_change_card.hide()
+
+        self.done_thanks_lbl.setText(f"Thank you for shopping at {s_name}! Visit again.")
+        self.stack.setCurrentIndex(1)
+        self._thankyou_timer.start(max(2500, int(auto_reset_ms)))
+
+    def _reset_to_standby(self):
+        self.stack.setCurrentIndex(0)
+        self.update_state(
+            status="STANDBY",
+            store_name=self._last_store_name,
+            upi_id=self._last_upi_id,
+            counter_name=self._last_counter_name,
+        )
 
     def update_state(
         self,
@@ -183,6 +411,20 @@ class CustomerDisplayWindow(QWidget):
         s_name = (store_name or cfg.get("receipt_header") or "My Retail Store").strip()
         vpa = (upi_id or cfg.get("upi_id") or "").strip()
         c_name = (counter_name or cfg.get("terminal_name") or "Counter 1").strip()
+        self._last_store_name = s_name
+        self._last_upi_id = vpa
+        self._last_counter_name = c_name
+
+        # If a new bill starts while Thank-You celebration is showing, switch immediately to live cart!
+        item_list = list(items or [])
+        if item_list and self._thankyou_timer.isActive():
+            self._thankyou_timer.stop()
+            self.stack.setCurrentIndex(0)
+        elif not item_list and self._thankyou_timer.isActive():
+            # Keep showing Thank-You celebration until 6-second timer finishes!
+            return
+        else:
+            self.stack.setCurrentIndex(0)
 
         self.store_lbl.setText(s_name)
         self.counter_lbl.setText(f"{c_name} · Customer Display")
@@ -195,33 +437,38 @@ class CustomerDisplayWindow(QWidget):
                 w.setParent(None)
                 w.deleteLater()
 
-        item_list = list(items or [])
         if not item_list:
-            empty = QLabel("Thank you for visiting.\nItems will appear here as they are scanned.")
+            empty = QLabel("Welcome!\nItems will appear here as they are scanned.")
             empty.setWordWrap(True)
             empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            empty.setStyleSheet("font-size: 14px; color: #64748B; padding: 48px 16px;")
+            empty.setStyleSheet("font-size: 15px; color: #64748B; padding: 52px 18px;")
             self._items_lay.insertWidget(0, empty)
         else:
-            for row in item_list[-40:]:
+            for idx, row in enumerate(item_list[-40:]):
                 rf = QFrame()
-                rf.setStyleSheet("QFrame { background: #1A212E; border-radius: 8px; border: none; }")
+                is_top = (idx == 0)
+                rf.setObjectName("CustTopItem" if is_top else "CustRowItem")
+                rf.setStyleSheet(
+                    "QFrame#CustTopItem { background: #162B26; border: 1px solid #1E4D31; border-radius: 8px; }"
+                    if is_top
+                    else "QFrame#CustRowItem { background: #1A263C; border-radius: 8px; border: none; }"
+                )
                 rl = QHBoxLayout(rf)
                 rl.setContentsMargins(12, 8, 12, 8)
                 nm = QLabel(str(row.get("name") or "Item"))
                 nm.setWordWrap(True)
-                nm.setStyleSheet("font-size: 13px; font-weight: 600; color: #F1F5F9;")
+                nm.setStyleSheet("font-size: 13.5px; font-weight: 700; color: #F8FAFC;")
                 qty = float(row.get("quantity") or 1)
                 price = float(row.get("price") or 0)
                 q_str = f"{qty:g}"
                 meta = QLabel(f"{q_str} × {fmt_inr(price)}")
-                meta.setStyleSheet("font-size: 11px; color: #94A3B8;")
+                meta.setStyleSheet("font-size: 11.5px; color: #94A3B8;")
                 col = QVBoxLayout()
                 col.setSpacing(1)
                 col.addWidget(nm)
                 col.addWidget(meta)
                 lt = QLabel(fmt_inr(qty * price))
-                lt.setStyleSheet("font-size: 14px; font-weight: 700; color: #F8FAFC;")
+                lt.setStyleSheet("font-size: 15px; font-weight: 800; color: #F8FAFC;")
                 rl.addLayout(col, 1)
                 rl.addWidget(lt)
                 self._items_lay.insertWidget(self._items_lay.count() - 1, rf)
@@ -242,7 +489,7 @@ class CustomerDisplayWindow(QWidget):
         if is_active and pm in ("UPI", "MIXED", "SPLIT", "UPI/CARD") and qamt > 0:
             self.status_pill.setText("UPI PAYMENT ACTIVE")
             self.status_pill.setStyleSheet(
-                "background: #0D3324; color: #4ADE80; border: 1px solid #16A34A; "
+                "background: #10241A; color: #4ADE80; border: 1px solid #16A34A; "
                 "border-radius: 12px; padding: 5px 14px; font-size: 11px; font-weight: 800;"
             )
             self.qr_title_lbl.setText("UPI Split Amount" if is_split else "Scan to Pay via UPI")
@@ -260,7 +507,7 @@ class CustomerDisplayWindow(QWidget):
         else:
             self.status_pill.setText("READY")
             self.status_pill.setStyleSheet(
-                "background: #273549; color: #CBD5E1; border: 1px solid #334155; "
+                "background: #17253D; color: #CBD5E1; border: 1px solid #2A3F63; "
                 "border-radius: 12px; padding: 5px 14px; font-size: 11px; font-weight: 800;"
             )
             self.qr_title_lbl.setText("Counter UPI QR")
@@ -305,7 +552,6 @@ def close_customer_display_window() -> None:
 def open_customer_display_window(store_name: str = "", upi_id: str = "", counter_name: str = "") -> CustomerDisplayWindow:
     win = get_customer_display_window(create=True)
     win.update_state(status="STANDBY", store_name=store_name, upi_id=upi_id, counter_name=counter_name)
-    win.show()
+    win.place_on_configured_screen()
     win.raise_()
-    win.activateWindow()
     return win

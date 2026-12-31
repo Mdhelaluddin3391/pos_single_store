@@ -93,6 +93,7 @@ from ..hardware import (
     lookup_offline_catalog,
     open_cash_drawer,
     print_receipt_direct,
+    push_pole_display_state,
     queue_offline_bill,
     sync_pending_offline_bills,
 )
@@ -1303,6 +1304,10 @@ class PosBillingModule(QWidget):
         self.savings_chip = QLabel("")
         self.savings_chip.hide()
         ch.addWidget(self.savings_chip)
+        self.cust_screen_btn = make_btn("Screen", "", self._toggle_customer_display)
+        self.cust_screen_btn.setFixedHeight(26)
+        self.cust_screen_btn.setToolTip("Open / Focus 2nd-Monitor Customer Display (Live Bill & UPI QR)")
+        ch.addWidget(self.cust_screen_btn)
         r_outer.addLayout(ch)
 
         # Scrollable middle body so Split mode NEVER crushes or overlaps on 768p/900p laptops!
@@ -1863,6 +1868,37 @@ class PosBillingModule(QWidget):
                 payment_method=method if active else "",
             )
 
+        # 1b) Update Hardware VFD 2x20 Customer Pole Display (non-blocking, deduped)
+        if bool(cfg.get("pole_display_enabled", False)) and cfg.get("pole_display_port"):
+            top_item = disp_items[0] if disp_items else None
+            pole_sig = (
+                active,
+                round(grand, 2),
+                str(top_item.get("name") if top_item else ""),
+                round(float(top_item.get("price") or 0) * float(top_item.get("quantity") or 1), 2) if top_item else 0.0,
+            )
+            if pole_sig != getattr(self, "_last_pole_sig", None):
+                self._last_pole_sig = pole_sig
+                if active and top_item:
+                    run_async(
+                        push_pole_display_state,
+                        on_success=lambda _: None,
+                        on_error=lambda _: None,
+                        mode="item",
+                        store_name=store_name,
+                        item_name=str(top_item.get("name") or "Item"),
+                        item_price=float(top_item.get("price") or 0) * float(top_item.get("quantity") or 1),
+                        total_amount=grand,
+                    )
+                else:
+                    run_async(
+                        push_pole_display_state,
+                        on_success=lambda _: None,
+                        on_error=lambda _: None,
+                        mode="welcome",
+                        store_name=store_name,
+                    )
+
         # 2) Push live state to backend / Store App (deduped so zero spam)
         if not qr_cfg.get("qr_push_store_app", True):
             return
@@ -1896,6 +1932,55 @@ class PosBillingModule(QWidget):
             path="/orders/pos_display_sync/",
             json_body=payload,
         )
+
+    def _toggle_customer_display(self):
+        cfg = load_config()
+        st = self.active_store or {}
+        s_name = str(st.get("pos_display_name") or st.get("name") or cfg.get("receipt_header") or "My Retail Store")
+        upi_id = str(st.get("upi_id") or cfg.get("upi_id") or "")
+        c_name = str(cfg.get("terminal_name") or "Counter 1")
+        open_customer_display_window(store_name=s_name, upi_id=upi_id, counter_name=c_name)
+        self._broadcast_display_sync(force_idle=False)
+
+    def _notify_customer_payment_complete(
+        self,
+        paid_amount: float,
+        change_due: float = 0.0,
+        payment_method: str = "CASH",
+        invoice_number: str = "",
+        store_name: str = "",
+    ):
+        cfg = load_config()
+        s_name = store_name or str((self.active_store or {}).get("pos_display_name") or (self.active_store or {}).get("name") or cfg.get("receipt_header") or "Our Store")
+        win = get_customer_display_window(create=False)
+        if win is not None:
+            win.show_payment_complete(
+                paid_amount=paid_amount,
+                change_due=change_due,
+                payment_method=payment_method,
+                invoice_number=invoice_number,
+                store_name=s_name,
+                auto_reset_ms=6000,
+            )
+        if bool(cfg.get("pole_display_enabled", False)) and cfg.get("pole_display_port"):
+            self._last_pole_sig = None
+            run_async(
+                push_pole_display_state,
+                on_success=lambda _: None,
+                on_error=lambda _: None,
+                mode="paid",
+                store_name=s_name,
+                paid_amount=paid_amount,
+                change_due=change_due,
+            )
+            QTimer.singleShot(
+                6000,
+                lambda: (
+                    run_async(push_pole_display_state, on_success=lambda _: None, on_error=lambda _: None, mode="welcome", store_name=s_name)
+                    if not self.cart
+                    else None
+                ),
+            )
 
     def _add_summary_row_widget(self, parent_layout: QVBoxLayout, label: str, accent: str = "") -> tuple[QLabel, QWidget]:
         w = QWidget()
@@ -3922,6 +4007,12 @@ class PosBillingModule(QWidget):
         payload.setdefault("counter_name", cfg_now.get("terminal_name") or "Counter 1")
         payload.setdefault("terminal_id", cfg_now.get("terminal_id") or "POS-001")
 
+        cash_change_due = (
+            max(0.0, round(float(self.cash_recv.value()) - grand, 2))
+            if method == "CASH" and float(self.cash_recv.value()) > grand
+            else 0.0
+        )
+
         self.charge_btn.setEnabled(False)
         self.charge_btn.setText("Processing…")
 
@@ -4022,6 +4113,13 @@ class PosBillingModule(QWidget):
                     run_async(open_cash_drawer, on_success=lambda _: None, on_error=lambda _: None)
                 self._set_status(f"Bill {inv} completed ({mode}).")
             self._reset_bill_state(clear_draft=True)
+            self._notify_customer_payment_complete(
+                paid_amount=grand,
+                change_due=cash_change_due,
+                payment_method=method,
+                invoice_number=str(inv),
+                store_name=str(bill_store.get("pos_display_name") or bill_store.get("name") or ""),
+            )
             self._refresh_sync_badge()
             # Open Bill Preview IMMEDIATELY without blocking on printer spooler! (P = Print, Space = New Sale)
             ReceiptDialog(self, order, store=bill_store, auto_printed=want_print, print_msg="").exec()

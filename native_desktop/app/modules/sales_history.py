@@ -197,10 +197,10 @@ class SalesHistoryModule(QWidget):
 
         hdr, actions = make_page_header(
             "Bills, Returns & Exchanges",
-            "Immutable POS invoice ledger, discounts, thermal reprint, A4 GST & return inspection",
+            "Immutable POS invoice ledger, discounts, thermal reprint, office invoices & return inspection",
         )
         actions.addWidget(make_btn("Return / Exchange", "PrimaryBtn", self._open_return_wizard, icon_name="refresh"))
-        actions.addWidget(make_btn("A4 GST Invoice", "", self._open_a4_gst, icon_name="receipt"))
+        actions.addWidget(make_btn("Print Invoice", "", self._open_a4_gst, icon_name="receipt"))
         actions.addWidget(make_btn("View / Reprint", "", self._view_selected, icon_name="printer"))
         actions.addWidget(make_btn("Export CSV…", "", self._export_csv))
         actions.addWidget(make_btn("Refresh", "", self.on_show, icon_name="refresh"))
@@ -495,14 +495,22 @@ class SalesHistoryModule(QWidget):
             self.on_show()
 
     def _open_a4_gst(self):
+        from ..document_printer import open_invoice_document_dialog
         row = self.orders_tbl.currentRow()
         if row < 0:
             show_info(self, "Select Invoice", "Select a bill row first.")
             return
         order = self.orders_tbl.item(row, 0).data(Qt.ItemDataRole.UserRole) or {}
-        inv = order.get("invoice_number") or order.get("order_id") or order.get("id")
-        if inv:
-            webbrowser.open(f"{api.server_root()}/bill/{inv}/a4/")
+        oid = order.get("id")
+        if oid and not order.get("items"):
+            run_async(
+                api.get,
+                on_success=lambda full: open_invoice_document_dialog(full if isinstance(full, dict) else order, parent=self),
+                on_error=lambda _: open_invoice_document_dialog(order, parent=self),
+                path=f"/admin/orders/{oid}/",
+            )
+        else:
+            open_invoice_document_dialog(order, parent=self)
 
     def _view_selected(self):
         row = self.orders_tbl.currentRow()

@@ -18,6 +18,8 @@ from PySide6.QtWidgets import (
     QDialog,
     QGraphicsOpacityEffect,
     QScrollArea,
+    QScroller,
+    QScrollerProperties,
     QStackedWidget,
     QTableWidget,
     QTabWidget,
@@ -273,6 +275,22 @@ def enable_smooth_scroll(area: QAbstractScrollArea | None, duration_ms: int = 13
     flt = _SmoothWheelFilter(area, duration_ms=duration_ms)
     vp.installEventFilter(flt)
     area._exidash_smooth_scroll_filter = flt  # type: ignore[attr-defined]
+    # Enable native finger-swipe kinetic touch scrolling on Windows & Linux touchscreens
+    try:
+        vp.setAttribute(Qt.WidgetAttribute.WA_AcceptTouchEvents, True)
+        QScroller.grabGesture(vp, QScroller.ScrollerGestureType.TouchGesture)
+        props = QScroller.scroller(vp).scrollerProperties()
+        props.setScrollMetric(
+            QScrollerProperties.ScrollMetric.HorizontalOvershootPolicy,
+            QScrollerProperties.OvershootPolicy.OvershootAlwaysOff,
+        )
+        props.setScrollMetric(
+            QScrollerProperties.ScrollMetric.VerticalOvershootPolicy,
+            QScrollerProperties.OvershootPolicy.OvershootAlwaysOff,
+        )
+        QScroller.scroller(vp).setScrollerProperties(props)
+    except Exception:
+        pass
     area._exidash_smooth_scroll_wired = True  # type: ignore[attr-defined]
 
 

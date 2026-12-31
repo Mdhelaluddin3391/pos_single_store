@@ -57,13 +57,17 @@ from ..feature_flags import (
     resolve_features,
 )
 from ..hardware import (
+    discover_printers,
+    extract_printer_target,
     get_offline_stats,
     get_printer_connection_status,
     list_printers,
     open_cash_drawer,
     print_test_label,
     print_test_receipt,
+    test_pole_display,
 )
+from ..widgets.customer_display import list_available_screens, open_customer_display_window
 from ..icons import svg_icon
 from ..theme import build_qss
 from ..widgets.animations import attach_smooth_stack, enable_smooth_scroll
@@ -76,7 +80,6 @@ from ..widgets.common import (
     show_error,
     show_info,
 )
-from ..widgets.customer_display import open_customer_display_window
 from ..widgets.mobile_pairing_dialog import MobilePairingDialog
 from ..widgets.receipt_dialog import ThermalReceiptPreview
 from ..workers import run_async
@@ -398,7 +401,7 @@ class SettingsModule(QWidget):
             0: ("Store Profile", "Shop name, business type, GSTIN, UPI ID, contact & regional currency", "Save Store Profile", self._save_store),
             1: ("Features & POS", "Checkout rules, Customer UPI QR display & store modules", "Save Features && POS", self._save_features_and_qr),
             2: ("Bills & Receipts", "Logo, thermal template, round-off rules & live paper preview", "Save Receipt Settings", self._save_receipt_settings),
-            3: ("Printers & Scanner", "58/80mm bill printer, mobile barcode scanner, sticker & A4 printers", "Save Printer Settings", self._save_local),
+            3: ("Printers & Scanner", "Driver & driverless USB/LAN/BT bill printers, barcode labelers & office document printers", "Save Printer Settings", self._save_local),
             4: ("WhatsApp Alerts", "Automatic digital bills & monthly Pay Later payment reminders", "Save WhatsApp Settings", self._save_whatsapp),
             5: ("Backup & System", "Daily automatic cloud backups, local offline database & server URL", "Save Server Settings", self._save_local),
             6: ("Account & Security", "Your login profile, account password & manager override PIN", None, None),
@@ -470,7 +473,7 @@ class SettingsModule(QWidget):
         self.tabs.add_group("DEVICES & ALERTS")
         self.tabs.add_section(
             "printers", "Printers && Scanner", "printer", printers_page,
-            "bill thermal 58mm 80mm cash drawer beep auto print sticker label tspl zpl a4 office mobile qr scanner",
+            "bill thermal 58mm 80mm cash drawer beep auto print sticker label tspl zpl epl2 cpcl star raster driverless usb lan wifi bluetooth serial com document office xerox hp canon epson brother a4 a5 letter statement invoice mobile qr scanner customer display monitor screen fullscreen pole vfd cd5220 touch touchscreen keyboard numpad",
         )
         self.tabs.add_section(
             "whatsapp", "WhatsApp Alerts", "bell", whatsapp_page,
@@ -936,18 +939,21 @@ class SettingsModule(QWidget):
 
         # Top printer detection strip
         pr_bar = QHBoxLayout()
-        self.pr_count_lbl = QLabel("Checking connected USB, Office & Network printers…")
+        pr_bar.setSpacing(8)
+        self.pr_count_lbl = QLabel("Checking OS drivers, Direct USB (driverless), Bluetooth/Serial & Office printers…")
         self.pr_count_lbl.setWordWrap(True)
         self.pr_count_lbl.setStyleSheet("font-size: 12px; color: #94A3B8; font-weight: 600;")
         pr_bar.addWidget(self.pr_count_lbl, 1)
-        pr_bar.addWidget(make_btn("Refresh Printers", "", lambda: self._load_printers(force=True), icon_name="refresh"))
+        self.lan_scan_btn = make_btn("Scan LAN Printers", "", self._scan_lan_printers, icon_name="search")
+        pr_bar.addWidget(self.lan_scan_btn)
+        pr_bar.addWidget(make_btn("Refresh", "", lambda: self._load_printers(force=True), icon_name="refresh"))
         lay.addLayout(pr_bar)
 
         # Card 1: Customer Bill / Thermal Printer
         self.rcp_status_lbl = _status_pill()
         c_rcp, b_rcp = _make_card(
             "Customer Bill Printer (58mm / 80mm Thermal)",
-            "Primary receipt printer used at the billing counter and cash drawer kick.",
+            "Works with OS drivers OR driverless Direct USB, Network LAN (tcp://IP:9100), and Bluetooth/Serial COM.",
             right_widget=self.rcp_status_lbl,
         )
         g_rcp = QGridLayout()
@@ -955,13 +961,19 @@ class SettingsModule(QWidget):
         g_rcp.setVerticalSpacing(10)
         self.printer_cb = QComboBox()
         self.printer_cb.setEditable(True)
-        self.printer_cb.setPlaceholderText("Select USB printer or type tcp://192.168.1.50:9100")
+        self.printer_cb.setPlaceholderText("Select driver/Direct USB printer or type tcp://192.168.1.50:9100 or serial://COM4")
         self.paper_cb = QComboBox()
         self.paper_cb.addItems(["58mm", "80mm"])
-        g_rcp.addWidget(_make_field("Bill Printer", self.printer_cb), 0, 0)
-        g_rcp.addWidget(_make_field("Paper Roll Size", self.paper_cb), 0, 1)
-        g_rcp.setColumnStretch(0, 3)
-        g_rcp.setColumnStretch(1, 1)
+        self.receipt_proto_cb = QComboBox()
+        self.receipt_proto_cb.addItem("Auto-detect (Recommended)", "auto")
+        self.receipt_proto_cb.addItem("Universal ESC/POS (Epson / TVS / Xprinter / ATPOS / Rugtek)", "escpos")
+        self.receipt_proto_cb.addItem("Star Micronics (StarPRNT / TSP100 / TSP143)", "star")
+        self.receipt_proto_cb.addItem("Universal Image / Raster Mode (Fixes ₹ / generic printers)", "raster")
+        g_rcp.addWidget(_make_field("Bill Printer", self.printer_cb), 0, 0, 1, 2)
+        g_rcp.addWidget(_make_field("Paper Roll Size", self.paper_cb), 1, 0)
+        g_rcp.addWidget(_make_field("Printer Mode", self.receipt_proto_cb), 1, 1)
+        g_rcp.setColumnStretch(0, 1)
+        g_rcp.setColumnStretch(1, 2)
         b_rcp.addLayout(g_rcp)
 
         t_row = QHBoxLayout()
@@ -996,11 +1008,11 @@ class SettingsModule(QWidget):
         b_mob.addWidget(self.pair_badge)
         lay.addWidget(c_mob)
 
-        # Card 3: Sticker / Label Printer & A4 Office Printer (Clean 2-column paired hardware card)
+        # Card 3: Sticker / Label Printer
         self.lbl_status_lbl = _status_pill()
         c_lbl, b_lbl = _make_card(
             "Barcode Sticker & Garment Hang-Tag Printer",
-            "Optional dedicated sticker printer (leave blank to reuse your Bill Printer).",
+            "Supports TSPL, ZPL II, EPL2, CPCL & ESC/POS via OS drivers or driverless USB/LAN/Bluetooth (blank = Bill Printer).",
             right_widget=self.lbl_status_lbl,
         )
         g_lbl = QGridLayout()
@@ -1011,8 +1023,10 @@ class SettingsModule(QWidget):
         self.label_printer_cb.setPlaceholderText("Blank = use Bill Printer")
         self.label_proto_cb = QComboBox()
         self.label_proto_cb.addItem("Auto-detect (Recommended)", "auto")
-        self.label_proto_cb.addItem("TSC / TVS / Xprinter / Godex (TSPL)", "tspl")
-        self.label_proto_cb.addItem("Zebra Label Printer (ZPL)", "zpl")
+        self.label_proto_cb.addItem("TSC / TVS / Xprinter / Godex / Argox (TSPL)", "tspl")
+        self.label_proto_cb.addItem("Zebra Label Printer (ZPL II)", "zpl")
+        self.label_proto_cb.addItem("Zebra Legacy / Eltron LP2844 (EPL2)", "epl2")
+        self.label_proto_cb.addItem("Portable Bluetooth Labeler (CPCL)", "cpcl")
         self.label_proto_cb.addItem("Normal Receipt Printer (ESC/POS)", "escpos")
         g_lbl.addWidget(_make_field("Sticker Printer", self.label_printer_cb), 0, 0)
         g_lbl.addWidget(_make_field("Printer Language", self.label_proto_cb), 0, 1)
@@ -1025,18 +1039,97 @@ class SettingsModule(QWidget):
         b_lbl.addLayout(lbl_btns)
         lay.addWidget(c_lbl)
 
-        # Card 4: A4 Office / GST Printer
+        # Card 4: Document & Office Printer (Xerox, HP, Canon, Epson, Brother — Invoices, Statements & Sticker Sheets)
         self.a4_status_lbl = _status_pill()
         c_a4, b_a4 = _make_card(
-            "A4 / GST Tax Invoice Printer (Optional)",
-            "Office printer (HP / Canon / Epson) used when printing full-page A4 GST invoices from Bills & Returns.",
+            "Document & Office Printer (Invoices, Statements & Sticker Sheets)",
+            "Any Xerox, HP, Canon, Epson, Brother, or Ricoh laser/inkjet printer for formal tax invoices, customer statements, POs & sticker sheets.",
             right_widget=self.a4_status_lbl,
         )
+        g_doc = QGridLayout()
+        g_doc.setHorizontalSpacing(14)
+        g_doc.setVerticalSpacing(10)
         self.a4_printer_cb = QComboBox()
         self.a4_printer_cb.setEditable(True)
-        self.a4_printer_cb.setPlaceholderText("Select office A4 printer (optional)")
-        b_a4.addWidget(self.a4_printer_cb)
+        self.a4_printer_cb.setPlaceholderText("Select office / Xerox printer (optional — PDF always available)")
+        self.doc_paper_cb = QComboBox()
+        self.doc_paper_cb.addItems(["A4", "A5", "Letter", "Legal"])
+        g_doc.addWidget(_make_field("Document Printer", self.a4_printer_cb), 0, 0)
+        g_doc.addWidget(_make_field("Default Paper Size", self.doc_paper_cb), 0, 1)
+        g_doc.setColumnStretch(0, 3)
+        g_doc.setColumnStretch(1, 1)
+        b_a4.addLayout(g_doc)
+
+        doc_btns = QHBoxLayout()
+        doc_btns.setSpacing(8)
+        doc_btns.addWidget(make_btn("Print Test Document", "", self._test_document_printer, icon_name="printer"))
+        doc_btns.addWidget(make_btn("Preview / Save PDF", "", self._preview_document_printer, icon_name="receipt"))
+        doc_btns.addStretch()
+        b_a4.addLayout(doc_btns)
         lay.addWidget(c_a4)
+
+        # Card 5: Customer Display (2nd Monitor Fullscreen) & Hardware VFD 2x20 Pole Display
+        open_cd_btn = make_btn("Open Customer Display", "PrimaryBtn", self._open_customer_display)
+        c_disp, b_disp = _make_card(
+            "Customer Display & VFD Pole Screen (Optional)",
+            "Show live bill, savings, dynamic UPI QR & Payment Thank-You on a 2nd monitor, or drive a 2×20 USB/Serial VFD pole display.",
+            right_widget=open_cd_btn,
+        )
+        g_cd = QGridLayout()
+        g_cd.setHorizontalSpacing(14)
+        g_cd.setVerticalSpacing(10)
+        self.cd_screen_cb = QComboBox()
+        for skey, slbl in list_available_screens():
+            self.cd_screen_cb.addItem(slbl, skey)
+        self.cd_fullscreen_cb = QCheckBox("Open in Fullscreen Kiosk Mode on 2nd monitor (F11 to toggle)")
+        g_cd.addWidget(_make_field("Customer Monitor", self.cd_screen_cb), 0, 0, 1, 2)
+        g_cd.addWidget(self.cd_fullscreen_cb, 1, 0, 1, 2)
+
+        pole_div = QFrame()
+        pole_div.setFixedHeight(1)
+        pole_div.setStyleSheet("background: #24344F; border: none;")
+        g_cd.addWidget(pole_div, 2, 0, 1, 2)
+
+        self.pole_enabled_cb = QCheckBox("Enable Hardware VFD 2×20 Pole Display (USB / RS-232 COM)")
+        g_cd.addWidget(self.pole_enabled_cb, 3, 0, 1, 2)
+
+        self.pole_port_cb = QComboBox()
+        self.pole_port_cb.setEditable(True)
+        self.pole_port_cb.setPlaceholderText("e.g. COM4 (Windows) or /dev/ttyUSB0 (Linux)")
+        self.pole_proto_cb = QComboBox()
+        self.pole_proto_cb.addItem("ESC/POS (Epson DM-D110 / TVS CD-220 / Posiflex)", "escpos")
+        self.pole_proto_cb.addItem("CD5220 (Partner Tech / Generic USB VFD)", "cd5220")
+        self.pole_proto_cb.addItem("UTC (Logic Controls)", "utc")
+        g_cd.addWidget(_make_field("Pole COM / USB Port", self.pole_port_cb), 4, 0)
+        g_cd.addWidget(_make_field("Pole Protocol", self.pole_proto_cb), 4, 1)
+        g_cd.setColumnStretch(0, 1)
+        g_cd.setColumnStretch(1, 1)
+        b_disp.addLayout(g_cd)
+
+        pole_btns = QHBoxLayout()
+        pole_btns.setSpacing(8)
+        pole_btns.addWidget(make_btn("Test Pole Display", "", self._test_pole_display))
+        pole_btns.addStretch()
+        b_disp.addLayout(pole_btns)
+        lay.addWidget(c_disp)
+
+        # Card 6: Touchscreen Mode & On-Screen Keyboard
+        kb_open_btn = make_btn("Open Touch Keyboard", "", self._open_touch_keyboard)
+        kb_open_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        c_touch, b_touch = _make_card(
+            "Touchscreen & On-Screen Keyboard",
+            "Finger-friendly sizing, swipe scrolling & non-blocking QWERTY/Numpad. Physical keyboard & barcode guns always work simultaneously.",
+            right_widget=kb_open_btn,
+        )
+        self.touch_mode_cb = QCheckBox("Enable Touchscreen Mode (larger buttons, inputs & touch scrollbars)")
+        b_touch.addWidget(self.touch_mode_cb)
+
+        self.touch_kb_mode_cb = QComboBox()
+        self.touch_kb_mode_cb.addItem("Manual only — Open via taskbar ⌨ button (Never auto-popup)", "manual")
+        self.touch_kb_mode_cb.addItem("Smart Touch — Auto on main screens, NEVER auto-popup inside dialogs", "auto_main_only")
+        self.touch_kb_mode_cb.addItem("Full Kiosk Touch — Auto on all inputs (for keyboard-less counters)", "auto_all")
+        b_touch.addWidget(_make_field("On-Screen Keyboard Behavior", self.touch_kb_mode_cb))
+        lay.addWidget(c_touch)
 
         for cb in (self.printer_cb, self.label_printer_cb, self.a4_printer_cb):
             cb.currentTextChanged.connect(lambda _: self._update_printer_status_pills())
@@ -1345,9 +1438,32 @@ class SettingsModule(QWidget):
         self._update_pair_badge()
         self._load_printers()
         self.paper_cb.setCurrentText(cfg.get("paper_width") or "80mm")
+        rp_idx = self.receipt_proto_cb.findData(cfg.get("receipt_protocol") or "auto")
+        if rp_idx >= 0:
+            self.receipt_proto_cb.setCurrentIndex(rp_idx)
         lp_idx = self.label_proto_cb.findData(cfg.get("label_protocol") or "auto")
         if lp_idx >= 0:
             self.label_proto_cb.setCurrentIndex(lp_idx)
+        self.doc_paper_cb.setCurrentText(str(cfg.get("document_paper_size") or "A4"))
+        # Refresh live monitor list & Customer Display / Pole settings
+        self.cd_screen_cb.blockSignals(True)
+        self.cd_screen_cb.clear()
+        for skey, slbl in list_available_screens():
+            self.cd_screen_cb.addItem(slbl, skey)
+        cd_idx = self.cd_screen_cb.findData(str(cfg.get("customer_display_screen") or "auto"))
+        if cd_idx >= 0:
+            self.cd_screen_cb.setCurrentIndex(cd_idx)
+        self.cd_screen_cb.blockSignals(False)
+        self.cd_fullscreen_cb.setChecked(bool(cfg.get("customer_display_fullscreen", True)))
+        self.pole_enabled_cb.setChecked(bool(cfg.get("pole_display_enabled", False)))
+        pp_idx = self.pole_proto_cb.findData(str(cfg.get("pole_display_protocol") or "escpos"))
+        if pp_idx >= 0:
+            self.pole_proto_cb.setCurrentIndex(pp_idx)
+        self.pole_port_cb.setCurrentText(str(cfg.get("pole_display_port") or ""))
+        self.touch_mode_cb.setChecked(bool(cfg.get("touch_mode", False)))
+        tk_idx = self.touch_kb_mode_cb.findData(str(cfg.get("touch_keyboard_mode") or "manual"))
+        if tk_idx >= 0:
+            self.touch_kb_mode_cb.setCurrentIndex(tk_idx)
         self.auto_print_cb.setChecked(bool(cfg.get("auto_print", True)))
         self.sound_cb.setChecked(bool(cfg.get("sound_enabled", True)))
         self.server_in.setText(cfg.get("server_url") or "")
@@ -2034,31 +2150,99 @@ class SettingsModule(QWidget):
 
         run_async(_probe, on_success=_apply, on_error=lambda _: None)
 
-    def _load_printers(self, force: bool = False):
-        def _apply(res):
-            printers, default_p = res
+    def _load_printers(self, force: bool = False, include_lan: bool = False):
+        def _apply(catalog):
+            from ..document_printer import list_os_document_printers
             cfg = load_config()
-            self._detected_printers = list(printers or [])
-            self.pr_count_lbl.setText(
-                f"Detected {len(self._detected_printers)} printer(s) on this PC."
-                if self._detected_printers
-                else "No USB/office printers detected right now. You can also type a LAN printer like tcp://192.168.1.50:9100"
-            )
+            entries = list(catalog or [])
+            self._detected_printers = entries
+            n_os = sum(1 for e in entries if e.get("transport") == "os")
+            n_usb = sum(1 for e in entries if e.get("transport") == "usb_direct")
+            n_lan = sum(1 for e in entries if e.get("transport") == "lan_tcp")
+            n_ser = sum(1 for e in entries if e.get("transport") == "serial")
+            if entries:
+                parts = []
+                if n_os:
+                    parts.append(f"{n_os} OS driver")
+                if n_usb:
+                    parts.append(f"{n_usb} Direct USB (driverless)")
+                if n_lan:
+                    parts.append(f"{n_lan} Network LAN")
+                if n_ser:
+                    parts.append(f"{n_ser} Serial/BT")
+                self.pr_count_lbl.setText(f"Detected {len(entries)} printer(s): " + " · ".join(parts))
+            else:
+                self.pr_count_lbl.setText(
+                    "No printers detected right now. Plug in any USB printer (driverless supported) or type tcp://192.168.1.50:9100."
+                )
+
+            default_p = entries[0]["target"] if entries else ""
+            doc_printers = list_os_document_printers() or [e["target"] for e in entries if e.get("transport") == "os"]
+
+            # Thermal & Label dropdowns: show ALL OS + Driverless USB + LAN + Serial printers
             for cb, saved in (
                 (self.printer_cb, cfg.get("printer_name") or default_p or ""),
                 (self.label_printer_cb, cfg.get("label_printer_name") or ""),
-                (self.a4_printer_cb, cfg.get("a4_printer_name") or ""),
             ):
                 cb.blockSignals(True)
                 cb.clear()
-                for p in printers:
-                    cb.addItem(p)
+                for e in entries:
+                    cb.addItem(e.get("display") or e.get("target") or "", e.get("target"))
                 if saved:
-                    cb.setCurrentText(saved)
+                    clean_s = extract_printer_target(saved)
+                    matched = False
+                    for idx in range(cb.count()):
+                        if extract_printer_target(cb.itemData(idx) or cb.itemText(idx)) == clean_s:
+                            cb.setCurrentIndex(idx)
+                            matched = True
+                            break
+                    if not matched:
+                        cb.setCurrentText(clean_s)
                 cb.blockSignals(False)
+
+            # Document & Office Printer dropdown: show OS printers (Xerox, HP, Canon, Epson, Brother, etc.)
+            saved_doc = extract_printer_target(cfg.get("a4_printer_name") or "")
+            self.a4_printer_cb.blockSignals(True)
+            self.a4_printer_cb.clear()
+            for dp in doc_printers:
+                self.a4_printer_cb.addItem(dp, dp)
+            if saved_doc:
+                self.a4_printer_cb.setCurrentText(saved_doc)
+            self.a4_printer_cb.blockSignals(False)
+
+            # Populate Pole Display COM / USB serial port list
+            if hasattr(self, "pole_port_cb"):
+                saved_pole = str(cfg.get("pole_display_port") or "")
+                self.pole_port_cb.blockSignals(True)
+                self.pole_port_cb.clear()
+                for e in entries:
+                    if e.get("transport") == "serial":
+                        dev = e.get("device_path") or extract_printer_target(e.get("target") or "")
+                        self.pole_port_cb.addItem(e.get("display") or dev, dev)
+                if saved_pole:
+                    self.pole_port_cb.setCurrentText(saved_pole)
+                self.pole_port_cb.blockSignals(False)
+
+            if hasattr(self, "lan_scan_btn"):
+                self.lan_scan_btn.setEnabled(True)
+                self.lan_scan_btn.setText("Scan LAN Printers")
             self._update_printer_status_pills()
 
-        run_async(list_printers, on_success=_apply, on_error=lambda _: None, force=bool(force))
+        run_async(
+            discover_printers,
+            on_success=_apply,
+            on_error=lambda _: (
+                self.lan_scan_btn.setEnabled(True) if hasattr(self, "lan_scan_btn") else None
+            ),
+            force=bool(force),
+            include_lan=bool(include_lan),
+        )
+
+    def _scan_lan_printers(self):
+        self.lan_scan_btn.setEnabled(False)
+        self.lan_scan_btn.setText("Scanning LAN…")
+        self.pr_count_lbl.setText("Scanning local network (TCP port 9100) for Wi-Fi / Ethernet printers…")
+        self._load_printers(force=True, include_lan=True)
 
     def _save_local(self):
         url = self.server_in.text().strip().rstrip("/")
@@ -2068,10 +2252,12 @@ class SettingsModule(QWidget):
         save_config({
             "theme": "dark",
             "terminal_name": self.terminal_in.text().strip() or "Counter 1",
-            "printer_name": self.printer_cb.currentText().strip(),
+            "printer_name": extract_printer_target(self.printer_cb.currentText()),
             "paper_width": self.paper_cb.currentText(),
-            "label_printer_name": self.label_printer_cb.currentText().strip(),
-            "a4_printer_name": self.a4_printer_cb.currentText().strip(),
+            "receipt_protocol": str(self.receipt_proto_cb.currentData() or "auto"),
+            "label_printer_name": extract_printer_target(self.label_printer_cb.currentText()),
+            "a4_printer_name": extract_printer_target(self.a4_printer_cb.currentText()),
+            "document_paper_size": self.doc_paper_cb.currentText() or "A4",
             "label_protocol": str(self.label_proto_cb.currentData() or "auto"),
             "auto_print": self.auto_print_cb.isChecked(),
             "sound_enabled": self.sound_cb.isChecked(),
@@ -2080,7 +2266,17 @@ class SettingsModule(QWidget):
             "qr_push_store_app": self.qr_store_app_cb.isChecked(),
             "qr_show_customer_window": self.qr_cust_win_cb.isChecked(),
             "qr_auto_on_split": self.qr_split_auto_cb.isChecked(),
+            "customer_display_screen": str(self.cd_screen_cb.currentData() or "auto"),
+            "customer_display_fullscreen": self.cd_fullscreen_cb.isChecked(),
+            "pole_display_enabled": self.pole_enabled_cb.isChecked(),
+            "pole_display_port": extract_printer_target(self.pole_port_cb.currentText()),
+            "pole_display_protocol": str(self.pole_proto_cb.currentData() or "escpos"),
+            "touch_mode": self.touch_mode_cb.isChecked(),
+            "touch_keyboard_mode": str(self.touch_kb_mode_cb.currentData() or "manual"),
         })
+        app_inst = QApplication.instance()
+        if app_inst is not None:
+            app_inst.setStyleSheet(build_qss("dark", touch_mode=self.touch_mode_cb.isChecked()))
         notify_settings_changed()
         self._update_pair_badge()
         self._update_printer_status_pills()
@@ -2091,15 +2287,16 @@ class SettingsModule(QWidget):
         run_async(
             print_test_receipt,
             on_success=lambda r: show_info(self, "Test Bill Sent", r[1]) if r[0] else show_error(self, "Bill Print Failed", r[1]),
-            printer_name=self.printer_cb.currentText().strip() or None,
+            printer_name=extract_printer_target(self.printer_cb.currentText()) or None,
             paper_width=self.paper_cb.currentText(),
+            protocol=str(self.receipt_proto_cb.currentData() or "auto"),
         )
 
     def _test_label(self):
         run_async(
             print_test_label,
             on_success=lambda r: show_info(self, "Test Sticker Sent", r[1]) if r[0] else show_error(self, "Sticker Print Failed", r[1]),
-            printer_name=self.label_printer_cb.currentText().strip() or self.printer_cb.currentText().strip() or None,
+            printer_name=extract_printer_target(self.label_printer_cb.currentText()) or extract_printer_target(self.printer_cb.currentText()) or None,
             protocol=str(self.label_proto_cb.currentData() or "auto"),
         )
 
@@ -2107,7 +2304,40 @@ class SettingsModule(QWidget):
         run_async(
             open_cash_drawer,
             on_success=lambda r: show_info(self, "Cash Drawer", r[1]) if r[0] else show_error(self, "Drawer Failed", r[1]),
-            printer_name=self.printer_cb.currentText().strip() or None,
+            printer_name=extract_printer_target(self.printer_cb.currentText()) or None,
+        )
+
+    def _test_document_printer(self):
+        from ..document_printer import print_document_test_page
+        ok, msg = print_document_test_page(
+            printer_name=extract_printer_target(self.a4_printer_cb.currentText()) or None,
+            paper_size=self.doc_paper_cb.currentText() or "A4",
+            parent=self,
+        )
+        if ok:
+            show_info(self, "Document Printer", msg)
+        else:
+            show_error(self, "Document Print Failed", msg)
+
+    def _preview_document_printer(self):
+        from ..document_printer import print_document_test_page
+        print_document_test_page(printer_name=None, paper_size=self.doc_paper_cb.currentText() or "A4", parent=self)
+
+    def _open_touch_keyboard(self):
+        from ..widgets.touch_keyboard import toggle_touch_keyboard
+        toggle_touch_keyboard()
+
+    def _test_pole_display(self):
+        port = extract_printer_target(self.pole_port_cb.currentText())
+        if not port:
+            show_error(self, "Select Port", "Enter or select a COM / USB serial port (e.g. COM4 or /dev/ttyUSB0) first.")
+            return
+        proto = str(self.pole_proto_cb.currentData() or "escpos")
+        run_async(
+            test_pole_display,
+            on_success=lambda r: show_info(self, "Pole Display", r[1]) if r[0] else show_error(self, "Pole Display Failed", r[1]),
+            port=port,
+            protocol=proto,
         )
 
     def _load_backup_status(self):

@@ -30,7 +30,13 @@ from ..api_client import api
 from ..config import fmt_inr, load_config
 from ..feature_flags import persist_store_features_locally, resolve_features, subscribe_settings_change, unsubscribe_settings_change
 from ..utils.weight_barcode import get_presets_for_unit, plu_for_item
-from ..hardware import list_printers, print_apparel_hangtag, print_barcode_labels, print_test_label
+from ..hardware import (
+    discover_printers,
+    list_printers,
+    print_apparel_hangtag,
+    print_barcode_labels,
+    print_test_label,
+)
 from ..widgets.common import (
     FreeDialog,
     confirm,
@@ -656,7 +662,7 @@ class BarcodesModule(QWidget):
         form.addRow("Target Printer:", self.printer_cb)
 
         self.proto_cb = QComboBox()
-        self.proto_cb.addItems(["auto", "tspl", "zpl", "escpos"])
+        self.proto_cb.addItems(["auto", "tspl", "zpl", "epl2", "cpcl", "escpos"])
         form.addRow("Protocol:", self.proto_cb)
 
         self.tpl_cb = QComboBox()
@@ -765,6 +771,10 @@ class BarcodesModule(QWidget):
         self.print_btn = make_btn("Print Single Preview", "", self._print_single_preview, icon_name="printer")
         self.print_btn.setMinimumHeight(36)
         btn_pad.addWidget(self.print_btn)
+
+        self.sheet_print_btn = make_btn("Print Sticker Sheet (Office / PDF)…", "", self._print_office_sticker_sheet, icon_name="receipt")
+        self.sheet_print_btn.setMinimumHeight(34)
+        btn_pad.addWidget(self.sheet_print_btn)
         right_outer.addLayout(btn_pad)
 
         splitter.addWidget(right_card)
@@ -1241,18 +1251,25 @@ class BarcodesModule(QWidget):
 
     # ── Lifecycle & Loading ──────────────────────────────────────────────────
     def on_show(self):
-        def _apply_printers(res):
-            printers, default_p = res
-            cur = self.printer_cb.currentText() or load_config().get("label_printer_name") or default_p or ""
+        def _apply_printers(catalog):
+            cfg = load_config()
+            saved = cfg.get("label_printer_name") or cfg.get("printer_name") or ""
             for cb in (self.printer_cb, self.bin_printer_cb):
-                prev = cb.currentText() or cur
+                prev = cb.currentText() or saved
                 cb.clear()
-                for p in printers:
-                    cb.addItem(p)
+                for entry in (catalog or []):
+                    cb.addItem(entry.get("display") or entry.get("target") or "", entry.get("target"))
                 if prev:
-                    cb.setCurrentText(prev)
+                    matched = False
+                    for idx in range(cb.count()):
+                        if cb.itemData(idx) == prev or cb.itemText(idx) == prev:
+                            cb.setCurrentIndex(idx)
+                            matched = True
+                            break
+                    if not matched:
+                        cb.setCurrentText(prev)
 
-        run_async(list_printers, on_success=_apply_printers, on_error=lambda _: None)
+        run_async(discover_printers, on_success=_apply_printers, on_error=lambda _: None)
 
         sid = load_config().get("active_store_id")
         params = {"page_size": 300}
@@ -1607,6 +1624,94 @@ class BarcodesModule(QWidget):
             int(self.cols_spin.value()),
             "Label Printed",
         )
+
+    def _print_office_sticker_sheet(self):
+        from PySide6.QtPrintSupport import QPrintDialog, QPrinter
+        from PySide6.QtWidgets import QFileDialog, QInputDialog
+        from ..document_printer import (
+            _configure_qprinter,
+            list_os_document_printers,
+            render_sticker_sheet_to_printer,
+        )
+
+        # Build labels from selected bulk items, or fall back to single preview item
+        sel = [it for it in self.items if int(it["id"]) in self._prod_checked]
+        labels = []
+        sub = self.subtitle_in.text().strip()
+        if sel:
+            for it in sel:
+                code = str(it.get("barcode") or it.get("sku") or "").strip()
+                if not code:
+                    continue
+                labels.append({
+                    "name": str(it.get("name") or "Product"),
+                    "barcode": code,
+                    "sku": str(it.get("sku") or ""),
+                    "subtitle": sub,
+                    "mrp": str(it.get("mrp") or "") if self.show_mrp_cb.isChecked() else "",
+                    "price": str(it.get("selling_price") or it.get("mrp") or "") if self.show_sell_cb.isChecked() else "",
+                    "copies": max(1, int(self._prod_copies.get(int(it["id"]), 1))),
+                })
+        else:
+            code = self.code_in.text().strip()
+            if code:
+                mrp_val = self.mrp_in.text().strip()
+                labels.append({
+                    "name": self.name_in.text().strip() or "Product",
+                    "barcode": code,
+                    "subtitle": sub,
+                    "mrp": mrp_val if self.show_mrp_cb.isChecked() else "",
+                    "price": mrp_val if self.show_sell_cb.isChecked() else "",
+                    "copies": int(self.copies_spin.value()),
+                })
+        if not labels:
+            show_error(self, "No Stickers", "Select products or enter a barcode first.")
+            return
+
+        layout_choice, ok = QInputDialog.getItem(
+            self,
+            "Office Sticker Sheet Layout",
+            "Select sticker sheet density (for Xerox / HP / Canon / Epson / PDF):",
+            ["24-up (3 × 8 large stickers)", "40-up (4 × 10 standard)", "65-up (5 × 13 compact)"],
+            0,
+            False,
+        )
+        if not ok:
+            return
+        layout_key = layout_choice.split(" ", 1)[0]
+        cfg = load_config()
+        paper_sz = str(cfg.get("document_paper_size") or "A4")
+        store_nm = self.store_in.text().strip() or str(cfg.get("receipt_header") or "")
+
+        dest_choices = ["Print to Document & Office Printer…", "Save as PDF Sheet…"]
+        dest, ok2 = QInputDialog.getItem(self, "Sticker Sheet Destination", "Choose output:", dest_choices, 0, False)
+        if not ok2:
+            return
+
+        try:
+            printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+            if dest.startswith("Save"):
+                path, _ = QFileDialog.getSaveFileName(self, "Save Sticker Sheet PDF", f"barcode_stickers_{layout_key}.pdf", "PDF Files (*.pdf)")
+                if not path:
+                    return
+                if not path.lower().endswith(".pdf"):
+                    path += ".pdf"
+                _configure_qprinter(printer, paper_size=paper_sz, pdf_path=path)
+                n = render_sticker_sheet_to_printer(labels, printer, layout_mode=layout_key, store_name=store_nm)
+                show_info(self, "Sticker Sheet Saved", f"Saved {n} sticker(s) ({layout_key}) to:\n{path}")
+            else:
+                doc_p = str(cfg.get("a4_printer_name") or "").strip()
+                if not doc_p:
+                    avail = list_os_document_printers()
+                    doc_p = avail[0] if avail else ""
+                _configure_qprinter(printer, printer_name=doc_p, paper_size=paper_sz)
+                dlg = QPrintDialog(printer, self)
+                dlg.setWindowTitle("Print Barcode Sticker Sheet")
+                if dlg.exec() == QPrintDialog.DialogCode.Accepted:
+                    n = render_sticker_sheet_to_printer(labels, printer, layout_mode=layout_key, store_name=store_nm)
+                    show_info(self, "Sticker Sheet Printed", f"Sent {n} sticker(s) ({layout_key}) to '{printer.printerName()}'.")
+        except Exception as exc:
+            show_error(self, "Sticker Sheet Error", str(exc))
 
     def _test_label(self):
         def do_test():

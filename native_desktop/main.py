@@ -69,7 +69,9 @@ def main() -> int:
         app.setWindowIcon(QIcon(str(icon_path)))
     app.setStyle("Fusion")
     save_config({"theme": "dark"})
-    app.setStyleSheet(build_qss("dark"))
+    app.setStyleSheet(build_qss("dark", touch_mode=bool(load_config().get("touch_mode", False))))
+    from app.widgets.touch_keyboard import install_touch_keyboard_manager
+    install_touch_keyboard_manager(app)
 
     init_offline_db()
 

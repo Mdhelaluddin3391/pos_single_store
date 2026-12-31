@@ -672,6 +672,7 @@ class ReceiptDialog(FreeDialog):
         row.setSpacing(8)
         self.print_btn = make_btn("Print (P)", "DarkBtn", self._on_print)
         row.addWidget(self.print_btn)
+        row.addWidget(make_btn("Print Invoice", "", self._on_document_print, icon_name="receipt"))
         row.addWidget(make_btn("Drawer", "", self._on_drawer))
         row.addWidget(make_btn("Copy", "", self._on_copy))
         row.addStretch()
@@ -707,6 +708,10 @@ class ReceiptDialog(FreeDialog):
             order=self.order,
             store=self.store,
         )
+
+    def _on_document_print(self):
+        from ..document_printer import open_invoice_document_dialog
+        open_invoice_document_dialog(self.order, store=self.store, parent=self)
 
     def _on_drawer(self):
         from ..workers import run_async

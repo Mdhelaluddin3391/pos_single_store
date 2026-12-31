@@ -799,6 +799,20 @@ class MainWindow(QMainWindow):
         self.printer_btn.clicked.connect(lambda: self.open_app("settings", settings_tab="printers"))
         tb.addWidget(self.printer_btn)
 
+        self.kb_btn = QPushButton(" Keyboard")
+        self.kb_btn.setIcon(svg_icon("keyboard", "#93C5FD", 15))
+        self.kb_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.kb_btn.setToolTip("Open / Hide Touch Keyboard & Numpad (physical keyboard always works)")
+        self.kb_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.kb_btn.setFixedHeight(30)
+        self.kb_btn.setStyleSheet(
+            "QPushButton { background: #17253D; color: #E2E8F0; border: 1px solid #2A3F63; "
+            "border-radius: 7px; padding: 0 10px; font-size: 11px; font-weight: 700; }"
+            "QPushButton:hover { background: #1F3354; color: #FFFFFF; }"
+        )
+        self.kb_btn.clicked.connect(self._toggle_touch_keyboard)
+        tb.addWidget(self.kb_btn)
+
         self.clock_lbl = QLabel("")
         self.clock_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         tb.addWidget(self.clock_lbl)
@@ -1683,7 +1697,9 @@ class MainWindow(QMainWindow):
                     pass
         try:
             from ..widgets.customer_display import close_customer_display_window
+            from ..widgets.touch_keyboard import hide_touch_keyboard
             close_customer_display_window()
+            hide_touch_keyboard()
         except Exception:
             pass
         try:
@@ -1694,11 +1710,17 @@ class MainWindow(QMainWindow):
             pass
         super().closeEvent(event)
 
+    def _toggle_touch_keyboard(self):
+        from ..widgets.touch_keyboard import toggle_touch_keyboard
+        toggle_touch_keyboard()
+
     def _sign_out(self):
         self._auto_hold_pos_bill("Auto-saved on sign out")
         try:
             from ..widgets.customer_display import close_customer_display_window
+            from ..widgets.touch_keyboard import hide_touch_keyboard
             close_customer_display_window()
+            hide_touch_keyboard()
         except Exception:
             pass
         clear_session()

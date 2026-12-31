@@ -44,8 +44,12 @@ def _is_ean13(code):
 
 
 def detect_label_protocol(printer_name):
-    """Auto-detect thermal label language from OS printer name."""
+    """Auto-detect thermal label language from OS/USB printer name."""
     name = str(printer_name or '').lower()
+    if any(k in name for k in ('lp2844', 'tlp2844', 'eltron', 'epl2', 'epl')):
+        return 'epl2'
+    if any(k in name for k in ('cpcl', 'zebra zq', 'zq2', 'zq3', 'zq5', 'urovo', 'hprt hm', 'hm-a300')):
+        return 'cpcl'
     if any(k in name for k in ('zebra', 'zd220', 'zd230', 'zd420', 'gk420', 'gx420', 'gc420', 'zt2', 'zt4', 'zpl')):
         return 'zpl'
     if any(
@@ -60,7 +64,7 @@ def detect_label_protocol(printer_name):
 
 
 def is_label_printer(printer_name):
-    return detect_label_protocol(printer_name) in ('tspl', 'zpl')
+    return detect_label_protocol(printer_name) in ('tspl', 'zpl', 'epl2', 'cpcl')
 
 
 def _expand_labels(labels):
@@ -327,13 +331,89 @@ def build_escpos_labels(labels, paper_width='58mm', store_name=''):
     return bytes(out)
 
 
+def build_epl2_labels(labels, width_mm=50, height_mm=25, gap_mm=2, store_name=''):
+    """Generate native EPL2 commands for Zebra LP2844 / TLP2844 / Eltron legacy label printers (203 DPI)."""
+    w_dots = max(200, int(round(max(25, min(120, int(width_mm or 50))) * DOTS_PER_MM)))
+    h_dots = max(120, int(round(max(15, min(160, int(height_mm or 25))) * DOTS_PER_MM)))
+    g_dots = max(8, int(round(max(1, min(10, int(gap_mm or 2))) * DOTS_PER_MM)))
+    expanded = _expand_labels(labels)
+    out = bytearray()
+    shop = _clean_text(store_name, 24)
+    for item, code, qty in expanded:
+        name = _clean_text(item.get('name') or 'Item', 24)
+        mrp = _fmt_price(item.get('mrp'))
+        price = _fmt_price(item.get('price'))
+        price_line = f"MRP {mrp}  Sale {price}" if (mrp and price and mrp != price) else (f"MRP {price or mrp}" if (price or mrp) else "")
+        bc_type = 'E30' if _is_ean13(code) else '1'
+        bc_h = max(44, min(84, h_dots - 108))
+        epl = [
+            '',
+            'N',
+            f'q{w_dots}',
+            f'Q{h_dots},{g_dots}',
+            'D10',
+        ]
+        y = 10
+        if shop:
+            epl.append(f'A16,{y},0,2,1,1,N,"{shop}"')
+            y += 22
+        epl.append(f'A16,{y},0,3,1,1,N,"{name}"')
+        y += 26
+        epl.append(f'B16,{y},0,{bc_type},2,4,{bc_h},B,"{code}"')
+        y += bc_h + 26
+        if price_line:
+            epl.append(f'A16,{min(h_dots - 24, y)},0,3,1,1,N,"{price_line}"')
+        epl.append(f'P{qty}')
+        out += ('\n'.join(epl) + '\n').encode('ascii', errors='replace')
+    return bytes(out)
+
+
+def build_cpcl_labels(labels, width_mm=50, height_mm=25, store_name=''):
+    """Generate native CPCL commands for portable Bluetooth label printers (HPRT, Zebra ZQ, Urovo)."""
+    w_dots = max(200, int(round(max(25, min(120, int(width_mm or 50))) * DOTS_PER_MM)))
+    h_dots = max(120, int(round(max(15, min(160, int(height_mm or 25))) * DOTS_PER_MM)))
+    expanded = _expand_labels(labels)
+    out = bytearray()
+    shop = _clean_text(store_name, 24)
+    for item, code, qty in expanded:
+        name = _clean_text(item.get('name') or 'Item', 24)
+        mrp = _fmt_price(item.get('mrp'))
+        price = _fmt_price(item.get('price'))
+        price_line = f"MRP {mrp}  {price}" if (mrp and price and mrp != price) else (f"MRP {price or mrp}" if (price or mrp) else "")
+        bc_type = 'EAN13' if _is_ean13(code) else '128'
+        bc_h = max(44, min(80, h_dots - 108))
+        cpcl = [
+            f'! 0 200 200 {h_dots} {qty}',
+            f'PAGE-WIDTH {w_dots}',
+        ]
+        y = 10
+        if shop:
+            cpcl.append(f'TEXT 7 0 16 {y} {shop}')
+            y += 22
+        cpcl.append(f'TEXT 4 0 16 {y} {name}')
+        y += 28
+        cpcl.append('BARCODE-TEXT 7 0 4')
+        cpcl.append(f'BARCODE {bc_type} 2 1 {bc_h} 16 {y} {code}')
+        cpcl.append('BARCODE-TEXT OFF')
+        y += bc_h + 26
+        if price_line:
+            cpcl.append(f'TEXT 4 0 16 {min(h_dots - 26, y)} {price_line}')
+        cpcl.extend(['GAP-SENSE', 'FORM', 'PRINT'])
+        out += ('\r\n'.join(cpcl) + '\r\n').encode('ascii', errors='replace')
+    return bytes(out)
+
+
 def build_barcode_labels(labels, protocol='auto', printer_name='', width_mm=50, height_mm=25, gap_mm=2, columns=1, paper_width='58mm', store_name=''):
     """Unified entry point returning (raw_bytes, resolved_protocol)."""
     proto = str(protocol or 'auto').strip().lower()
-    if proto not in ('tspl', 'zpl', 'escpos'):
+    if proto not in ('tspl', 'zpl', 'epl2', 'cpcl', 'escpos'):
         proto = detect_label_protocol(printer_name)
     if proto == 'zpl':
         return build_zpl_labels(labels, width_mm=width_mm, height_mm=height_mm, store_name=store_name), 'zpl'
+    if proto == 'epl2':
+        return build_epl2_labels(labels, width_mm=width_mm, height_mm=height_mm, gap_mm=gap_mm, store_name=store_name), 'epl2'
+    if proto == 'cpcl':
+        return build_cpcl_labels(labels, width_mm=width_mm, height_mm=height_mm, store_name=store_name), 'cpcl'
     if proto == 'tspl':
         return build_tspl_labels(labels, width_mm=width_mm, height_mm=height_mm, gap_mm=gap_mm, columns=columns, store_name=store_name), 'tspl'
     return build_escpos_labels(labels, paper_width=paper_width, store_name=store_name), 'escpos'

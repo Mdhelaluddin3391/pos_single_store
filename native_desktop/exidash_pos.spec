@@ -15,6 +15,8 @@ datas = [
     (str(BRIDGE_DIR / "offline_store.py"), "hardware_bridge"),
     (str(BRIDGE_DIR / "barcode_labels.py"), "hardware_bridge"),
     (str(BRIDGE_DIR / "pos_thermal_service.py"), "hardware_bridge"),
+    (str(BRIDGE_DIR / "transport.py"), "hardware_bridge"),
+    (str(BRIDGE_DIR / "pole_display.py"), "hardware_bridge"),
     (str(SPEC_DIR / "assets" / "app_icon.png"), "assets"),
     (str(SPEC_DIR / "assets" / "app_icon.ico"), "assets"),
     (str(SPEC_DIR / "assets" / "welcome_hero.jpg"), "assets"),
@@ -28,11 +30,19 @@ hiddenimports = [
     "offline_store",
     "barcode_labels",
     "pos_thermal_service",
+    "transport",
+    "pole_display",
+    "serial",
+    "serial.tools",
+    "serial.tools.list_ports",
+    "serial.tools.list_ports_common",
     "certifi",
     "qrcode",
     "PIL",
     "PIL.Image",
     "PIL.ImageDraw",
+    "PIL.ImageFont",
+    "PIL.ImageOps",
     "httpx",
     "h2",
     "hpack",
@@ -40,9 +50,14 @@ hiddenimports = [
     "PySide6.QtSvg",
     "PySide6.QtSvgWidgets",
     "PySide6.QtWebSockets",
+    "PySide6.QtPrintSupport",
+    "app.document_printer",
+    "app.widgets.touch_keyboard",
 ]
 if sys.platform == "win32":
-    hiddenimports.extend(["win32print", "win32api"])
+    hiddenimports.extend(["win32print", "win32api", "serial.tools.list_ports_windows", "serial.win32"])
+else:
+    hiddenimports.extend(["serial.tools.list_ports_posix", "serial.tools.list_ports_linux"])
 
 a = Analysis(
     ["main.py"],

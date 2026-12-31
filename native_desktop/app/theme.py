@@ -113,14 +113,20 @@ def _ensure_ui_svgs(theme_name: str) -> dict[str, str]:
     return out
 
 
-def build_qss(theme_name: str = "dark") -> str:
+def build_qss(theme_name: str = "dark", touch_mode: bool | None = None) -> str:
     theme_name = "dark"
+    if touch_mode is None:
+        try:
+            from .config import load_config
+            touch_mode = bool(load_config().get("touch_mode", False))
+        except Exception:
+            touch_mode = False
     t = DARK_TOKENS
     svgs = _ensure_ui_svgs("dark")
     check_img = f'image: url("{svgs["check"]}");' if svgs.get("check") else ""
     up_img = f'image: url("{svgs["up"]}");' if svgs.get("up") else ""
     down_img = f'image: url("{svgs["down"]}");' if svgs.get("down") else ""
-    return f"""
+    base_qss = f"""
 QWidget {{
     font-family: "Segoe UI", "Inter", "SF Pro Text", "Ubuntu", "Noto Sans", sans-serif;
     font-size: 13px;
@@ -602,7 +608,39 @@ QScrollBar:horizontal {{ height: 8px; background: transparent; }}
 QScrollBar::handle:horizontal {{ background: {t["border_strong"]}; border-radius: 4px; }}
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; }}
 """
+    if touch_mode:
+        base_qss += f"""
+/* ── Full Touchscreen Ergonomics (Larger Finger Targets & Easy Scrollbars) ── */
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
+    min-height: 36px;
+    padding: 6px 10px;
+    font-size: 13.5px;
+}}
+QPushButton {{
+    min-height: 36px;
+    padding: 7px 14px;
+    font-size: 13px;
+}}
+QTabBar::tab {{
+    min-height: 36px;
+    padding: 8px 16px;
+    font-size: 13px;
+}}
+QCheckBox::indicator {{
+    width: 20px;
+    height: 20px;
+}}
+QMenu::item {{
+    padding: 10px 24px;
+    font-size: 13.5px;
+}}
+QScrollBar:vertical {{ width: 14px; }}
+QScrollBar::handle:vertical {{ border-radius: 7px; min-height: 38px; }}
+QScrollBar:horizontal {{ height: 14px; }}
+QScrollBar::handle:horizontal {{ border-radius: 7px; min-width: 38px; }}
+"""
+    return base_qss
 
 
 # Backwards-compatible default constant
-APP_QSS = build_qss("dark")
+APP_QSS = build_qss("dark", touch_mode=False)

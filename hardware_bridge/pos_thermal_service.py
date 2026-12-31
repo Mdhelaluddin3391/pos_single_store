@@ -930,6 +930,204 @@ def build_escpos_shift_report(shift_data, store_settings=None, report_type="Z-RE
 _printer_lock = threading.Lock()
 
 
+def detect_receipt_protocol(printer_name=""):
+    """Auto-detect thermal receipt language: Star Line Mode vs universal ESC/POS."""
+    name = str(printer_name or "").lower()
+    if any(k in name for k in ("star ", "star-", "tsp100", "tsp143", "tsp650", "tsp700", "mc-print", "mcprint", "starprnt")):
+        return "star"
+    return "escpos"
+
+
+def _pil_image_to_escpos_raster(img, paper_width="58mm"):
+    """Converts a PIL image into 1-bit ESC/POS GS v 0 raster command bytes."""
+    total_dots = 384 if paper_width != "80mm" else 576
+    bytes_per_row = total_dots // 8
+    bw = img.convert("L").point(lambda p: 0 if p < 180 else 255, mode="1")
+    w, h = bw.size
+    if w != total_dots:
+        canvas = Image.new("1", (total_dots, h), 1)
+        canvas.paste(bw, (max(0, (total_dots - w) // 2), 0))
+        bw = canvas
+    raster = bytearray()
+    px = bw.load()
+    for y in range(h):
+        for bx in range(bytes_per_row):
+            bval = 0
+            x0 = bx * 8
+            for bit in range(8):
+                if px[x0 + bit, y] == 0:
+                    bval |= (1 << (7 - bit))
+            raster.append(bval)
+    xL = bytes_per_row % 256
+    xH = bytes_per_row // 256
+    yL = h % 256
+    yH = h // 256
+    return bytes([0x1D, 0x76, 0x30, 0x00, xL, xH, yL, yH]) + bytes(raster)
+
+
+def build_raster_receipt(order, store_settings=None, paper_width="58mm"):
+    """
+    Universal Raster Image Mode (GS v 0 bitmap):
+    Works on 100% of generic/budget ESC/POS printers even when printer firmware
+    lacks ₹ (Rupee), UTF-8, or custom font codepages!
+    """
+    from PIL import ImageDraw, ImageFont
+    store_settings = store_settings or {}
+    total_dots = 384 if paper_width != "80mm" else 576
+    line_chars = 32 if paper_width != "80mm" else 46
+
+    def _load_font(size, bold=False):
+        candidates = (
+            [
+                "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf" if bold else "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+                "C:\\Windows\\Fonts\\consolab.ttf" if bold else "C:\\Windows\\Fonts\\consola.ttf",
+                "C:\\Windows\\Fonts\\arialbd.ttf" if bold else "C:\\Windows\\Fonts\\arial.ttf",
+            ]
+        )
+        for fp in candidates:
+            if os.path.exists(fp):
+                try:
+                    return ImageFont.truetype(fp, size)
+                except Exception:
+                    pass
+        return ImageFont.load_default()
+
+    f_title = _load_font(22 if total_dots >= 576 else 18, bold=True)
+    f_bold = _load_font(17 if total_dots >= 576 else 15, bold=True)
+    f_reg = _load_font(16 if total_dots >= 576 else 14, bold=False)
+
+    brand = str(store_settings.get("pos_display_name") or store_settings.get("name") or order.get("store_name") or "RETAIL STORE").upper()
+    addr = str(store_settings.get("address") or order.get("store_address") or "").strip()
+    phone = str(store_settings.get("phone") or order.get("store_phone") or "").strip()
+    gstin = str(store_settings.get("gstin") or order.get("store_gstin") or "").strip()
+    inv = str(order.get("invoice_number") or order.get("id") or "POS-BILL")
+    pay_mode = str(order.get("payment_method") or "CASH").upper()
+    total_amt = float(order.get("total_amount") or 0)
+    discount_amt = float(order.get("discount_amount") or 0)
+    items = order.get("items") or []
+
+    lines = []  # (text, font, align)
+    lines.append(("RETAIL TAX INVOICE" if gstin else "RETAIL BILL / RECEIPT", f_bold, "center"))
+    lines.append((brand, f_title, "center"))
+    if addr:
+        for ln in textwrap.wrap(addr, width=line_chars):
+            lines.append((ln, f_reg, "center"))
+    if phone:
+        lines.append((f"Ph: {phone}", f_reg, "center"))
+    if gstin:
+        lines.append((f"GSTIN: {gstin}", f_bold, "center"))
+    lines.append(("-" * line_chars, f_reg, "left"))
+    lines.append((f"Bill: {inv}", f_bold, "left"))
+    lines.append((f"Date: {format_datetime_ist(order.get('created_at') or order.get('date'))}", f_reg, "left"))
+    lines.append((f"Pay : {pay_mode}", f_reg, "left"))
+    lines.append(("-" * line_chars, f_reg, "left"))
+    for it in items:
+        nm = str(it.get("name") or it.get("product_name") or "Item")
+        qty = float(it.get("quantity") or 1)
+        qty_s = str(int(qty)) if abs(qty - round(qty)) < 1e-4 else f"{qty:.2f}"
+        lt = float(it.get("line_total") or it.get("total_price") or (float(it.get("unit_price") or it.get("price") or 0) * qty))
+        lines.append((nm[:line_chars], f_bold, "left"))
+        lines.append((format_two_column(f"  {qty_s} x ₹{float(it.get('unit_price') or it.get('price') or 0):.2f}", f"₹{lt:.2f}", line_chars).rstrip("\n"), f_reg, "left"))
+    lines.append(("-" * line_chars, f_reg, "left"))
+    if discount_amt > 0.005:
+        lines.append((format_two_column("Discount:", f"-₹{discount_amt:.2f}", line_chars).rstrip("\n"), f_reg, "left"))
+    lines.append((format_two_column("GRAND TOTAL:", f"₹{total_amt:.2f}", line_chars).rstrip("\n"), f_title, "left"))
+    lines.append(("=" * line_chars, f_reg, "left"))
+    footer = str(store_settings.get("receipt_footer") or "Thank you for shopping with us!").strip()
+    for ln in textwrap.wrap(footer, width=line_chars):
+        lines.append((ln, f_reg, "center"))
+
+    # Estimate canvas height generously and crop cleanly
+    est_h = max(320, len(lines) * 26 + 80)
+    img = Image.new("L", (total_dots, est_h), 255)
+    draw = ImageDraw.Draw(img)
+    y = 10
+    for txt, font, align in lines:
+        bbox = draw.textbbox((0, 0), txt, font=font)
+        tw = bbox[2] - bbox[0]
+        th = max(16, bbox[3] - bbox[1])
+        x = max(4, (total_dots - tw) // 2) if align == "center" else 6
+        draw.text((x, y), txt, fill=0, font=font)
+        y += th + 7
+    img = img.crop((0, 0, total_dots, y + 12))
+
+    buf = bytearray()
+    buf += ESC + b"@"
+    buf += _pil_image_to_escpos_raster(img, paper_width=paper_width)
+    qr_bitmap = generate_qr_escpos(inv, paper_width)
+    if qr_bitmap:
+        buf += b"\n" + qr_bitmap + b"\n"
+    buf += ESC + b"d\x04"
+    return bytes(buf)
+
+
+def build_star_receipt(order, store_settings=None, paper_width="80mm"):
+    """
+    Native Star Micronics StarPRNT / Star Line Mode receipt (TSP100, TSP143, mC-Print).
+    Translates clean receipt layout into Star Line commands + Star partial cut (ESC d 2).
+    """
+    store_settings = store_settings or {}
+    line_width = 48 if paper_width == "80mm" else 32
+    buf = bytearray()
+    buf += ESC + b"@"  # Reset Star printer
+    buf += ESC + GS + b"a\x01"  # Center align (Star Line)
+    buf += ESC + b"E"  # Bold ON
+    brand = str(store_settings.get("pos_display_name") or store_settings.get("name") or order.get("store_name") or "RETAIL STORE").upper()
+    buf += safe_encode_escpos(brand + "\n")
+    buf += ESC + b"F"  # Bold OFF
+    addr = str(store_settings.get("address") or order.get("store_address") or "").strip()
+    phone = str(store_settings.get("phone") or order.get("store_phone") or "").strip()
+    gstin = str(store_settings.get("gstin") or order.get("store_gstin") or "").strip()
+    if addr:
+        for ln in textwrap.wrap(addr, width=line_width):
+            buf += safe_encode_escpos(ln + "\n")
+    if phone:
+        buf += safe_encode_escpos(f"Ph: {phone}\n")
+    if gstin:
+        buf += safe_encode_escpos(f"GSTIN: {gstin}\n")
+    buf += ESC + GS + b"a\x00"  # Left align
+    buf += (b"-" * line_width + b"\n")
+    inv = str(order.get("invoice_number") or order.get("id") or "POS-BILL")
+    buf += safe_encode_escpos(f"Invoice : {inv}\n")
+    buf += safe_encode_escpos(f"Date    : {format_datetime_ist(order.get('created_at') or order.get('date'))}\n")
+    buf += safe_encode_escpos(f"Payment : {str(order.get('payment_method') or 'CASH').upper()}\n")
+    buf += (b"-" * line_width + b"\n")
+    for it in (order.get("items") or []):
+        nm = str(it.get("name") or it.get("product_name") or "Item")
+        qty = float(it.get("quantity") or 1)
+        qty_s = str(int(qty)) if abs(qty - round(qty)) < 1e-4 else f"{qty:.2f}"
+        rate = float(it.get("unit_price") or it.get("price") or 0)
+        lt = float(it.get("line_total") or it.get("total_price") or (rate * qty))
+        buf += safe_encode_escpos(nm[:line_width] + "\n")
+        buf += safe_encode_escpos(format_two_column(f"  {qty_s} x {rate:.2f}", f"Rs. {lt:.2f}", line_width))
+    buf += (b"-" * line_width + b"\n")
+    disc = float(order.get("discount_amount") or 0)
+    if disc > 0.005:
+        buf += safe_encode_escpos(format_two_column("Discount:", f"-Rs. {disc:.2f}", line_width))
+    buf += ESC + b"E"
+    buf += safe_encode_escpos(format_two_column("GRAND TOTAL:", f"Rs. {float(order.get('total_amount') or 0):.2f}", line_width))
+    buf += ESC + b"F"
+    buf += (b"=" * line_width + b"\n")
+    buf += ESC + GS + b"a\x01"
+    footer = str(store_settings.get("receipt_footer") or "Thank you for shopping with us!").strip()
+    buf += safe_encode_escpos(footer + "\n\n")
+    buf += ESC + b"d\x02"  # Star partial cut & feed
+    return bytes(buf)
+
+
+def build_receipt_bytes(order, store_settings=None, paper_width="58mm", protocol="auto", printer_name=""):
+    """Unified thermal receipt builder supporting ESC/POS, StarPRNT, and Universal Raster Image mode."""
+    proto = str(protocol or "auto").strip().lower()
+    if proto not in ("escpos", "star", "raster"):
+        proto = detect_receipt_protocol(printer_name)
+    if proto == "raster":
+        return build_raster_receipt(order, store_settings=store_settings, paper_width=paper_width), "raster"
+    if proto == "star":
+        return build_star_receipt(order, store_settings=store_settings, paper_width=paper_width), "star"
+    return build_escpos_receipt(order, store_settings=store_settings, paper_width=paper_width), "escpos"
+
+
 def _try_direct_usb_fallback(raw_bytes, preferred_device=None):
     import glob as _glob
     candidates = []
@@ -1017,25 +1215,56 @@ def _send_raw_tcp(raw_bytes, host, port=9100, timeout=4.0):
 
 
 def _send_raw_to_printer_locked(raw_bytes, target_printer=None, printers=None, default_printer=None):
-    tcp_host, tcp_port = _parse_tcp_printer(target_printer)
+    try:
+        import transport as _tr
+    except Exception:
+        _tr = None
+
+    clean_target = _tr.extract_printer_target(target_printer) if _tr else str(target_printer or "").strip()
+
+    # 1. Driverless LAN / Wi-Fi Raw TCP:9100
+    tcp_host, tcp_port = _parse_tcp_printer(clean_target)
     if tcp_host:
         return _send_raw_tcp(raw_bytes, tcp_host, tcp_port)
 
-    # Direct Linux USB device path selected explicitly (e.g. /dev/usb/lp0 or /dev/usb/lp1)
-    if target_printer and str(target_printer).startswith("/dev/usb/"):
-        ok_d, msg_d = _try_direct_usb_fallback(raw_bytes, preferred_device=target_printer)
+    # 2. Driverless Serial / Bluetooth SPP (COMx, /dev/ttyUSB*, /dev/rfcomm*)
+    if _tr:
+        ser_port, ser_baud = _tr.parse_serial_target(clean_target)
+        if ser_port:
+            return _tr.send_raw_serial(raw_bytes, ser_port, baudrate=ser_baud)
+
+    # 3. Driverless Direct USB (Windows native USBPRINT OR Linux /dev/usb/lp*)
+    if _tr:
+        usb_t = _tr.parse_usb_target(clean_target)
+        if usb_t:
+            return _tr.send_raw_usb_direct(raw_bytes, usb_t)
+    elif clean_target and clean_target.startswith("/dev/usb/"):
+        ok_d, msg_d = _try_direct_usb_fallback(raw_bytes, preferred_device=clean_target)
         if ok_d:
             return True, msg_d
-        return False, f"Direct USB device not writable or disconnected: {target_printer}"
+        return False, f"Direct USB device not writable or disconnected: {clean_target}"
 
     if printers is None:
         printers, default_printer = get_available_printers()
 
     # Resolve printer destination
-    printer = target_printer if (target_printer and target_printer in printers) else default_printer
+    printer = clean_target if (clean_target and clean_target in printers) else (clean_target or default_printer)
 
     if os.name == "nt":
-        return _send_raw_windows(raw_bytes, printer)
+        ok_w, msg_w = _send_raw_windows(raw_bytes, printer)
+        if ok_w:
+            return True, msg_w
+        # Helpful fallback: if Windows driver spooler failed & a direct USB printer is plugged in, help automatically!
+        if _tr:
+            usb_devs = _tr.enumerate_direct_usb_printers()
+            if usb_devs and not clean_target:
+                ok_u, msg_u = _tr.send_raw_usb_direct(raw_bytes, usb_devs[0]["target"])
+                if ok_u:
+                    return True, msg_u
+            elif usb_devs:
+                hint = usb_devs[0]["display"]
+                return False, f"{msg_w}\nTip: A driverless USB printer was detected ({hint}). Select it in Settings → Printers & Scanner to print without a vendor driver."
+        return False, msg_w
 
     # Direct USB path when default resolved to /dev/usb/lp*
     if printer and str(printer).startswith("/dev/usb/"):
@@ -1075,7 +1304,7 @@ def _send_raw_to_printer_locked(raw_bytes, target_printer=None, printers=None, d
         if proc.returncode != 0:
             err_msg = stderr.decode(errors="ignore").strip()
             # Only fall back to /dev/usb/lp* when no specific different printer was requested
-            if not target_printer:
+            if not clean_target:
                 ok_fb, msg_fb = _try_direct_usb_fallback(raw_bytes)
                 if ok_fb:
                     return True, msg_fb

@@ -37,6 +37,7 @@ SVG_PATHS = {
     "square": '<rect x="5" y="5" width="14" height="14" rx="2"/>',
     "restore": '<rect x="7" y="7" width="12" height="12" rx="1.5"/><path d="M5 15V6a1 1 0 0 1 1-1h9"/>',
     "close": '<path d="M18 6 6 18M6 6l12 12"/>',
+    "keyboard": '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M6 12h.01M10 12h.01M14 12h.01M18 12h.01M7 16h10"/>',
 }
 
 _CACHE: dict[tuple[str, str, int], QPixmap] = {}

@@ -667,6 +667,7 @@ class FinanceModule(QWidget):
         actions.addWidget(make_btn("Expense", "PrimaryBtn", self._add_expense, icon_name="plus"))
         actions.addWidget(make_btn("Transfer", "", lambda: self._add_transfer("CASH_TO_BANK"), icon_name="refresh"))
         actions.addWidget(make_btn("Payroll", "", self._add_payroll, icon_name="users"))
+        actions.addWidget(make_btn("Print Statement", "", self._print_statement, icon_name="printer"))
         actions.addWidget(make_btn("Drawer", "", self._drawer, icon_name="cash"))
         actions.addWidget(make_btn("Refresh", "", self.on_show, icon_name="refresh"))
         root.addLayout(hdr)
@@ -1700,6 +1701,54 @@ class FinanceModule(QWidget):
     def _add_payroll(self):
         if PayrollDialog(self, self._staff).exec():
             self.on_show()
+
+    def _print_statement(self):
+        from PySide6.QtWidgets import QTableWidget
+        from ..document_printer import open_report_statement_dialog
+
+        cur_idx = self.tabs.currentIndex()
+        tab_title = self.tabs.tabText(cur_idx).replace("&&", "&") or "Financial Statement"
+        cur_w = self.tabs.currentWidget()
+        tbl = cur_w.findChild(QTableWidget) if cur_w is not None else None
+
+        columns: list[str] = []
+        rows: list[list[str]] = []
+        if tbl is not None:
+            vis_cols = [c for c in range(tbl.columnCount()) if not tbl.isColumnHidden(c)]
+            columns = [
+                (tbl.horizontalHeaderItem(c).text() if tbl.horizontalHeaderItem(c) else f"Col {c + 1}")
+                for c in vis_cols
+            ]
+            for r in range(tbl.rowCount()):
+                if tbl.isRowHidden(r):
+                    continue
+                rows.append([
+                    (tbl.item(r, c).text() if tbl.item(r, c) else "")
+                    for c in vis_cols
+                ])
+
+        summary_cards = []
+        for attr, lbl in (
+            ("k_cash", "Cash In Hand"),
+            ("k_bank", "Bank Balance"),
+            ("k_exp", "Expenses"),
+            ("k_pay", "Payroll"),
+            ("k_net", "Net Profit"),
+        ):
+            w = getattr(self, attr, None)
+            if w is not None and hasattr(w, "text"):
+                summary_cards.append((lbl, w.text()))
+
+        safe_fn = "".join(ch if ch.isalnum() else "_" for ch in tab_title).strip("_") or "Finance"
+        open_report_statement_dialog(
+            title=f"{tab_title.upper()} STATEMENT",
+            subtitle=f"{len(rows)} record(s)",
+            summary_cards=summary_cards,
+            columns=columns or ["Section", "Details"],
+            rows=rows or [[tab_title, "No tabular records currently visible on this tab."]],
+            default_filename=f"ExiDash_{safe_fn}_Statement.pdf",
+            parent=self,
+        )
 
     def _drawer(self):
         run_async(

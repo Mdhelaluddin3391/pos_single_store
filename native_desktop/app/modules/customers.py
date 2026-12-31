@@ -619,6 +619,7 @@ class CustomersModule(QWidget):
         dh.addLayout(info_v, 1)
         dh.addWidget(make_btn("Collect Payment", "SuccessBtn", self._collect, icon_name="cash"))
         dh.addWidget(make_btn("Edit Profile", "", self._edit))
+        dh.addWidget(make_btn("Print Statement", "", self._print_statement, icon_name="printer"))
         dh.addWidget(make_btn("Passbook PDF", "", self._open_pdf))
         dl.addLayout(dh)
 
@@ -1097,6 +1098,24 @@ class CustomersModule(QWidget):
                 on_error=lambda _: ReceiptDialog(self, o).exec(),
                 path=f"/admin/orders/{oid}/",
             )
+
+    def _print_statement(self):
+        if not self._selected_cust:
+            return
+        from ..document_printer import open_customer_statement_dialog
+        ledger_rows = []
+        for i in range(self.ledger_tbl.rowCount()):
+            it0 = self.ledger_tbl.item(i, 0)
+            raw = it0.data(Qt.ItemDataRole.UserRole) if it0 else None
+            if isinstance(raw, dict):
+                ledger_rows.append({
+                    "created_at": raw.get("created_at") or "",
+                    "entry_type": "DEBIT (Bill)" if str(raw.get("entry_type") or raw.get("type") or "").upper() == "DEBIT" else "CREDIT (Paid)",
+                    "reference": str(raw.get("order_number") or raw.get("invoice_number") or raw.get("description") or "—"),
+                    "amount": raw.get("amount") or 0,
+                    "balance_after": raw.get("balance_after"),
+                })
+        open_customer_statement_dialog(self._selected_cust, ledger_rows, parent=self)
 
     def _open_pdf(self):
         if not self._selected_cust:

@@ -40,6 +40,54 @@ try:
 except Exception:
     thermal = None
 
+try:
+    import transport as hw_transport  # type: ignore
+except Exception:
+    hw_transport = None
+
+try:
+    import pole_display as hw_pole  # type: ignore
+except Exception:
+    hw_pole = None
+
+
+def extract_printer_target(raw_value: str | None) -> str:
+    if hw_transport and hasattr(hw_transport, "extract_printer_target"):
+        return hw_transport.extract_printer_target(raw_value)
+    return str(raw_value or "").strip()
+
+
+def discover_printers(force: bool = False, include_lan: bool = False) -> list[dict[str, Any]]:
+    """
+    Unified printer catalog combining:
+      • Installed OS printers (Windows Spooler / Linux CUPS — Thermal, Label, Xerox/HP/Canon/Epson/Brother)
+      • Driverless Direct USB printers (Windows USBPRINT / Linux /dev/usb/lp*)
+      • Driverless Bluetooth / RS-232 Serial printers (COMx / ttyUSB* / rfcomm*)
+      • Driverless Network LAN TCP:9100 printers (when include_lan=True)
+    """
+    os_printers, _ = list_printers(force=force)
+    if hw_transport and hasattr(hw_transport, "discover_all_printers"):
+        try:
+            return hw_transport.discover_all_printers(
+                os_printers=os_printers,
+                include_lan=include_lan,
+                include_serial=True,
+            )
+        except Exception:
+            pass
+    return [
+        {
+            "target": p,
+            "product": p,
+            "display": p,
+            "transport": "os",
+            "category": "unknown",
+            "online": True,
+            "detail": "System printer",
+        }
+        for p in os_printers
+    ]
+
 
 def init_offline_db():
     if offline_store:
@@ -100,9 +148,15 @@ def get_printer_connection_status(printer_name: str | None) -> tuple[str, str]:
     import subprocess
     import sys
 
-    name = str(printer_name or "").strip()
+    name = extract_printer_target(printer_name)
     if not name:
         return "not_selected", "Not selected"
+
+    # Driverless transports (LAN tcp://, Direct USB usb:// or /dev/usb/lp*, Serial/Bluetooth serial:// / COMx)
+    if hw_transport and hasattr(hw_transport, "check_direct_transport_status"):
+        direct_res = hw_transport.check_direct_transport_status(name)
+        if direct_res is not None:
+            return direct_res
 
     # Network / RAW TCP:9100 printer (tcp://IP:9100 OR bare IP:9100) — real TCP handshake check
     import re as _re
@@ -189,12 +243,24 @@ def _dispatch_raw(raw_bytes: bytes, printer_name: str | None = None, label: str 
         return False, "Thermal hardware module unavailable."
     try:
         printers, default_p = list_printers()
-        resolved = (printer_name or default_p or "").strip()
+        resolved = extract_printer_target(printer_name or default_p or "")
         if not resolved:
-            return False, "No printer configured. Select your thermal printer in Settings → Printers & Counter."
+            # Helpful driverless fallback when user hasn't picked a printer yet
+            if hw_transport:
+                usb_devs = hw_transport.enumerate_direct_usb_printers()
+                if usb_devs and usb_devs[0].get("online"):
+                    resolved = usb_devs[0]["target"]
+        if not resolved:
+            return False, "No printer configured. Select your printer in Settings → Printers & Scanner (supports OS drivers & driverless USB/LAN/Bluetooth)."
         state, detail = get_printer_connection_status(resolved)
         if state == "disconnected":
-            return False, f"Printer '{resolved}' is offline ({detail}). Please plug in / power on the printer and retry."
+            # Check if a driverless USB device is plugged in to give an actionable tip
+            tip = ""
+            if hw_transport and not resolved.lower().startswith(("usb://", "tcp://", "serial://", "/dev/usb/")):
+                usb_devs = [d for d in hw_transport.enumerate_direct_usb_printers() if d.get("online")]
+                if usb_devs:
+                    tip = f"\nTip: A driverless USB printer was detected ({usb_devs[0]['display']}). Select it in Settings → Printers & Scanner."
+            return False, f"Printer '{resolved}' is offline ({detail}). Please plug in / power on the printer and retry.{tip}"
         res = thermal.send_raw_to_printer(
             raw_bytes,
             target_printer=resolved,
@@ -217,6 +283,7 @@ def print_receipt_direct(
     store: dict | None = None,
     paper_width: str | None = None,
     printer_name: str | None = None,
+    protocol: str | None = None,
 ) -> tuple[bool, str]:
     if not thermal:
         return False, "Hardware printing module is not available."
@@ -241,8 +308,20 @@ def print_receipt_direct(
     if cfg.get("return_policy_text") and not store_info.get("return_policy_text"):
         store_info["return_policy_text"] = cfg["return_policy_text"]
     try:
-        raw = thermal.build_escpos_receipt(order, store_settings=store_info, paper_width=width)
-        return _dispatch_raw(raw, p_name, label=f"Receipt ({width})")
+        proto = str(protocol or cfg.get("receipt_protocol") or "auto").strip().lower()
+        if hasattr(thermal, "build_receipt_bytes"):
+            raw, used_proto = thermal.build_receipt_bytes(
+                order,
+                store_settings=store_info,
+                paper_width=width,
+                protocol=proto,
+                printer_name=p_name or "",
+            )
+            tag = f"Receipt ({width} · {used_proto.upper()})"
+        else:
+            raw = thermal.build_escpos_receipt(order, store_settings=store_info, paper_width=width)
+            tag = f"Receipt ({width})"
+        return _dispatch_raw(raw, p_name, label=tag)
     except Exception as exc:
         return False, str(exc)
 
@@ -262,6 +341,44 @@ def print_shift_report_direct(shift_data: dict, store: dict | None = None, repor
         return False, str(exc)
 
 
+def test_pole_display(port: str | None = None, protocol: str | None = None, baudrate: int | None = None) -> tuple[bool, str]:
+    if not hw_pole:
+        return False, "Pole display module unavailable."
+    cfg = load_config()
+    p = extract_printer_target(port or cfg.get("pole_display_port") or "")
+    proto = str(protocol or cfg.get("pole_display_protocol") or "escpos")
+    baud = int(baudrate or cfg.get("pole_display_baud") or 9600)
+    store_nm = str(cfg.get("receipt_header") or "EXIDASH POS")
+    return hw_pole.show_welcome(store_nm, port=p, protocol=proto, baudrate=baud)
+
+
+def push_pole_display_state(
+    mode: str = "welcome",
+    store_name: str = "",
+    item_name: str = "",
+    item_price: float = 0.0,
+    total_amount: float = 0.0,
+    paid_amount: float = 0.0,
+    change_due: float = 0.0,
+) -> tuple[bool, str]:
+    """Non-blocking helper called by POS when Hardware VFD 2x20 Pole Display is enabled."""
+    if not hw_pole:
+        return False, "Pole display module unavailable."
+    cfg = load_config()
+    if not bool(cfg.get("pole_display_enabled", False)):
+        return False, "Disabled"
+    port = extract_printer_target(cfg.get("pole_display_port") or "")
+    if not port:
+        return False, "No port"
+    proto = str(cfg.get("pole_display_protocol") or "escpos")
+    baud = int(cfg.get("pole_display_baud") or 9600)
+    if mode == "item":
+        return hw_pole.show_item_and_total(item_name, item_price, total_amount, port=port, protocol=proto, baudrate=baud)
+    if mode == "paid":
+        return hw_pole.show_payment_complete(paid_amount, change_due, port=port, protocol=proto, baudrate=baud)
+    return hw_pole.show_welcome(store_name or str(cfg.get("receipt_header") or "WELCOME"), port=port, protocol=proto, baudrate=baud)
+
+
 def open_cash_drawer(printer_name: str | None = None) -> tuple[bool, str]:
     cfg = load_config()
     p_name = (printer_name or cfg.get("printer_name") or "").strip() or None
@@ -269,7 +386,11 @@ def open_cash_drawer(printer_name: str | None = None) -> tuple[bool, str]:
     return _dispatch_raw(pulse, p_name, label="Cash drawer pulse")
 
 
-def print_test_receipt(printer_name: str | None = None, paper_width: str | None = None) -> tuple[bool, str]:
+def print_test_receipt(
+    printer_name: str | None = None,
+    paper_width: str | None = None,
+    protocol: str | None = None,
+) -> tuple[bool, str]:
     cfg = load_config()
     store_name = cfg.get("receipt_header") or "My Retail Store"
     words = ["".join(c for c in w if c.isalnum()) for w in store_name.upper().split() if w]
@@ -294,7 +415,13 @@ def print_test_receipt(printer_name: str | None = None, paper_width: str | None 
         "return_policy_text": cfg.get("return_policy_text") or "",
         "receipt_footer": cfg.get("receipt_footer") or "Hardware OK - ExiDash POS",
     }
-    return print_receipt_direct(sample_order, store=store, paper_width=paper_width, printer_name=printer_name)
+    return print_receipt_direct(
+        sample_order,
+        store=store,
+        paper_width=paper_width,
+        printer_name=printer_name,
+        protocol=protocol,
+    )
 
 
 def print_barcode_labels(
