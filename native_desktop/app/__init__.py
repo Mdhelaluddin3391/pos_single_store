@@ -2,7 +2,7 @@
 import sys
 from pathlib import Path
 
-__version__ = "1.0.13"
+__version__ = "1.0.14"
 APP_NAME = "ExiDash Store POS"
 
 

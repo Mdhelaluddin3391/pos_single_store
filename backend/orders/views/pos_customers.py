@@ -33,7 +33,7 @@ class PosCustomerViewSet(viewsets.ModelViewSet):
 
     def get_permissions(self):
         if self.action in (
-            'set_credit_limit', 'bulk_set_limit', 'revert_payment',
+            'set_credit_limit', 'bulk_set_limit',
             'reassign_debit', 'undo_debit',
             'bulk_send_reminders', 'add_opening_balance', 'sync_from_orders',
         ):
@@ -334,42 +334,93 @@ class PosCustomerViewSet(viewsets.ModelViewSet):
             'is_credit_exceeded': customer.is_credit_exceeded
         })
 
-    @action(detail=True, methods=['post'], url_path='revert_payment', permission_classes=[IsManagerOrAdmin])
+    @action(detail=True, methods=['post'], url_path='revert_payment', permission_classes=[IsCashierOrAbove])
     def revert_payment(self, request, pk=None):
+        """Revert a mistaken Pay Later payment recovery (Cashiers allowed within 5 minutes; Managers/Admins anytime; always logged to AuditLog)."""
         customer_obj = self.get_object()
         ledger_id = _parse_pos_int(request.data.get('ledger_id'))
+        reason = str(request.data.get('reason') or '').strip()
         if not ledger_id:
             return Response({'error': 'Valid ledger_id is required.'}, status=status.HTTP_400_BAD_REQUEST)
-        
+
+        from core.models import AuditLog
+        is_manager = bool(
+            getattr(request.user, 'is_superuser', False)
+            or getattr(request.user, 'role', '') in ('ADMIN', 'CEO', 'MANAGER')
+        )
+
         with transaction.atomic():
             customer = PosCustomer.objects.select_for_update().get(pk=customer_obj.pk)
             ledger_entry = customer.ledger.select_for_update().filter(id=ledger_id, type='CREDIT').first()
             if not ledger_entry:
                 return Response({'error': 'Credit payment transaction not found for this customer.'}, status=status.HTTP_404_NOT_FOUND)
 
+            elapsed_seconds = max(0, int((timezone.now() - ledger_entry.created_at).total_seconds()))
+            if not is_manager and elapsed_seconds > 300:
+                mins = max(5, elapsed_seconds // 60)
+                return Response(
+                    {
+                        'error': (
+                            f'5-minute self-revert window expired ({mins} min ago). '
+                            'Please ask a Manager or Admin to revert older payment entries.'
+                        )
+                    },
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
             amount = Decimal(str(ledger_entry.amount))
-            desc_upper = str(ledger_entry.description or '').upper()
+            orig_desc = str(ledger_entry.description or '')
+            desc_upper = orig_desc.upper()
             customer.total_due = (customer.total_due or Decimal('0.00')) + amount
             customer.save(update_fields=['total_due', 'updated_at'])
             ledger_entry.delete()
             sync_customer_loyalty_cache(customer)
 
+            store = getattr(request.user, 'store', None)
+            if not store:
+                last_debit = PayLaterLedger.objects.filter(customer=customer, order__store__isnull=False).select_related('order__store').order_by('-created_at').first()
+                store = last_debit.order.store if last_debit and last_debit.order else None
+
             if 'VIA CASH' in desc_upper or 'VIA COD' in desc_upper:
                 from core.accounting_services import record_shift_cash_movement
-                store = getattr(request.user, 'store', None)
-                if not store:
-                    last_debit = PayLaterLedger.objects.filter(customer=customer, order__store__isnull=False).select_related('order__store').order_by('-created_at').first()
-                    store = last_debit.order.store if last_debit and last_debit.order else None
                 record_shift_cash_movement(
                     store=store,
                     amount=amount,
                     tx_type='CASH_OUT',
-                    reason=f"Reverted Udari Cash Receipt: {customer.name or customer.phone}",
+                    reason=f"Reverted Udari Cash Receipt: {customer.name or customer.phone}" + (f" ({reason})" if reason else ""),
                     user=request.user,
                 )
-        
+
+            actor = request.user
+            AuditLog.objects.create(
+                tenant_id=customer.tenant_id,
+                store=store,
+                actor=actor if getattr(actor, 'is_authenticated', False) else None,
+                actor_name=getattr(actor, 'name', '') or getattr(actor, 'username', ''),
+                actor_role=getattr(actor, 'role', ''),
+                action='PAY_LATER_REVERT_PAYMENT',
+                target_model='PayLaterLedger',
+                target_id=str(ledger_id),
+                summary=(
+                    f"Reverted ₹{amount:.2f} Pay Later payment for {customer.name} ({customer.phone})"
+                    + (f" — {reason}" if reason else "")
+                )[:255],
+                changes={
+                    'ledger_id': ledger_id,
+                    'customer_id': customer.id,
+                    'customer': customer.name,
+                    'phone': customer.phone,
+                    'reverted_amount': float(amount),
+                    'new_total_due': float(customer.total_due),
+                    'original_description': orig_desc,
+                    'elapsed_seconds': elapsed_seconds,
+                    'within_5min_window': elapsed_seconds <= 300,
+                    'reason': reason,
+                },
+            )
+
         return Response({
-            'message': f'Payment of ₹{amount:.2f} successfully reverted.',
+            'message': f'Payment of ₹{amount:.2f} successfully reverted and recorded in Audit Logs.',
             'total_due': float(customer.total_due),
             'available_credit': float(customer.available_credit) if customer.available_credit is not None else None,
             'is_credit_exceeded': customer.is_credit_exceeded

@@ -392,6 +392,89 @@ class FixPayLaterEntryDialog(FreeDialog):
         )
 
 
+class RevertPaymentDialog(FreeDialog):
+    """Revert a mistaken Pay Later payment entry (5-min window for staff; anytime for Manager/Admin; always audited)."""
+    def __init__(self, parent, customer: dict, entry: dict):
+        super().__init__(parent)
+        self.customer = customer
+        self.entry = entry
+        amt = float(entry.get("amount") or 0)
+        self.setWindowTitle(f"Revert Payment — {customer.get('name') or 'Customer'}")
+        self.setFixedWidth(450)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(12)
+
+        # Calculate elapsed time for 5-minute quick-revert indicator
+        elapsed_sec = None
+        try:
+            from datetime import datetime, timezone
+            raw_dt = str(entry.get("created_at") or "").replace("Z", "+00:00")
+            if raw_dt:
+                dt = datetime.fromisoformat(raw_dt)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                elapsed_sec = max(0, int((datetime.now(timezone.utc) - dt).total_seconds()))
+        except Exception:
+            elapsed_sec = None
+
+        if elapsed_sec is not None and elapsed_sec <= 300:
+            rem = 300 - elapsed_sec
+            win_html = f"<span style='color:#4ADE80; font-weight:700;'>✓ Within 5-min quick-revert window ({rem // 60}m {rem % 60:02d}s left)</span>"
+        elif elapsed_sec is not None:
+            win_html = "<span style='color:#FBBF24; font-weight:700;'>⚠ 5-min staff window expired (Manager / Admin access required)</span>"
+        else:
+            win_html = "<span style='color:#94A3B8;'>Recorded permanently in Audit Logs</span>"
+
+        info = QLabel(
+            f"Customer: <b>{customer.get('name') or 'Customer'}</b> ({customer.get('phone') or '—'})<br>"
+            f"Payment to Revert: <b style='color:#F87171;'>{fmt_inr(amt)}</b><br>"
+            f"<span style='color:#94A3B8; font-size:11.5px;'>{entry.get('description') or ''}</span><br><br>"
+            f"{win_html}"
+        )
+        info.setWordWrap(True)
+        info.setStyleSheet(
+            "background: #162033; border: 1px solid #334155; border-radius: 9px; padding: 10px 12px; font-size: 12.5px;"
+        )
+        lay.addWidget(info)
+
+        form = QFormLayout()
+        form.setSpacing(8)
+        self.reason_in = QLineEdit()
+        self.reason_in.setPlaceholderText("e.g. Entered ₹5000 by mistake instead of ₹500")
+        form.addRow("Reason (Audit Log):", self.reason_in)
+        lay.addLayout(form)
+
+        note = QLabel("This restores the customer's due balance, adjusts cash drawer if paid in Cash, and logs permanently in Team & Roles → Audit Logs.")
+        note.setWordWrap(True)
+        note.setStyleSheet("font-size: 11px; color: #94A3B8;")
+        lay.addWidget(note)
+
+        row = QHBoxLayout()
+        row.addStretch()
+        row.addWidget(make_btn("Cancel", "", self.reject))
+        self.btn_rev = make_btn("Revert Payment", "DangerBtn", self._submit, icon_name="refresh")
+        row.addWidget(self.btn_rev)
+        lay.addLayout(row)
+
+    def _submit(self):
+        self.btn_rev.setEnabled(False)
+        run_async(
+            api.post,
+            on_success=lambda r: (
+                show_info(self, "Payment Reverted", (r or {}).get("message") or "Payment reverted and logged."),
+                self.accept(),
+            ),
+            on_error=lambda m: (self.btn_rev.setEnabled(True), show_error(self, "Revert Failed", m)),
+            path=f"/orders/pos_customers/{self.customer['id']}/revert_payment/",
+            json_body={
+                "ledger_id": self.entry["id"],
+                "reason": self.reason_in.text().strip(),
+            },
+        )
+
+
 class CustomersModule(QWidget):
     """Master-Detail Customers & Pay Later Credit Ledgers."""
 
@@ -967,20 +1050,8 @@ class CustomersModule(QWidget):
             return
         tp = str(entry.get("type") or "").upper()
         if tp == "CREDIT":
-            amt = float(entry.get("amount") or 0)
-            if confirm(
-                self,
-                "Undo Payment Recovery",
-                f"Revert payment recovery of {fmt_inr(amt)} from {self._selected_cust.get('name')}?\n\n"
-                "This will restore the due balance (and reverse cash drawer entry if paid in Cash).",
-            ):
-                run_async(
-                    api.post,
-                    on_success=lambda r: (show_info(self, "Payment Reverted", (r or {}).get("message") or "Payment reverted."), self.on_show()),
-                    on_error=lambda m: show_error(self, "Undo Failed", m),
-                    path=f"/orders/pos_customers/{self._selected_cust['id']}/revert_payment/",
-                    json_body={"ledger_id": entry["id"]},
-                )
+            if RevertPaymentDialog(self, self._selected_cust, entry).exec():
+                self.on_show()
             return
         if FixPayLaterEntryDialog(self, self._selected_cust, entry, self.customers).exec():
             self.on_show()
