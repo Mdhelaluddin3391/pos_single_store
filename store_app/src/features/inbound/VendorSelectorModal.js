@@ -286,14 +286,14 @@ export function VendorSelectorModal({
                     <View style={{ flex: 1 }}>
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                         <Text style={{ color: '#fff', fontSize: 14, fontWeight: 'bold' }}>
-                          Self Purchase (Store Owned)
+                          Self
                         </Text>
                         <View style={{ backgroundColor: 'rgba(0, 230, 118, 0.15)', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4 }}>
-                          <Text style={{ color: '#4ADE80', fontSize: 9, fontWeight: 'bold' }}>100% MARGIN</Text>
+                          <Text style={{ color: '#4ADE80', fontSize: 9, fontWeight: 'bold' }}>DEFAULT</Text>
                         </View>
                       </View>
                       <Text style={{ color: '#71717A', fontSize: 11, marginTop: 2 }}>
-                        100% store-owned stock • No supplier payable
+                        Store-owned stock • No supplier payable
                       </Text>
                     </View>
                   </View>

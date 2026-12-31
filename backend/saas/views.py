@@ -151,6 +151,19 @@ def _provision_default_single_store(tenant, owner=None, *, business_type='', add
 
     ensure_default_terminal(store)
 
+    from vendors.models import Vendor
+    if not Vendor.objects.filter(tenant=tenant, name__iexact='Self').exists():
+        Vendor.objects.create(
+            tenant=tenant,
+            name='Self',
+            contact_person='Store Owner',
+            phone=str(phone or '0000000000').strip()[:20] or '0000000000',
+            vendor_type='WHOLESALER_STOCKIST',
+            credit_period_days=0,
+            default_commission_percentage=Decimal('0.00'),
+            is_active=True,
+        )
+
     if owner and getattr(owner, 'store_id', None) != store.id:
         owner.store = store
         owner.save(update_fields=['store'])

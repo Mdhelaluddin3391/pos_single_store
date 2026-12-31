@@ -62,7 +62,7 @@ export default function InboundPage({ navigation, route }) {
 
   const partnersList = filteredVendors.filter(v => v.vendor_type === 'CONSIGNMENT_PARTNER');
   const distributorsList = (isMegaStore || !hasMegaHub) ? filteredVendors.filter(v => v.vendor_type === 'COMPANY_DISTRIBUTOR') : [];
-  const wholesalersList = filteredVendors.filter(v => (v.vendor_type === 'WHOLESALER_STOCKIST' || v.vendor_type === 'LOCAL_PRODUCE') && !v.name?.toLowerCase().includes('direct wholesale') && !v.name?.toLowerCase().includes('self purchase'));
+  const wholesalersList = filteredVendors.filter(v => (v.vendor_type === 'WHOLESALER_STOCKIST' || v.vendor_type === 'LOCAL_PRODUCE') && v.name?.trim().toLowerCase() !== 'self' && !v.name?.toLowerCase().includes('direct wholesale') && !v.name?.toLowerCase().includes('self purchase'));
 
   const fetchOpenPOs = async () => {
     if (!isMegaStore && hasMegaHub) {
@@ -1238,7 +1238,7 @@ export default function InboundPage({ navigation, route }) {
                   Inbound Source / Supplier
                 </Text>
                 <Text style={{ color: '#fff', fontSize: 13, fontWeight: 'bold' }} numberOfLines={1}>
-                  {selectedVendor ? selectedVendor.name : 'Self Purchase (Store Owned)'}
+                  {selectedVendor ? selectedVendor.name : 'Self'}
                 </Text>
               </View>
             </View>
@@ -1439,7 +1439,7 @@ export default function InboundPage({ navigation, route }) {
 
                   <View style={{ flex: 1 }}>
                     <Text style={{ color: '#fff', fontSize: 15, fontWeight: 'bold' }}>
-                      {selectedVendor ? selectedVendor.name : 'Direct Wholesale / Store Purchase'}
+                      {selectedVendor ? selectedVendor.name : 'Self'}
                     </Text>
                     <Text style={{ color: '#888', fontSize: 11, marginTop: 2 }}>
                       {selectedVendor ? (
@@ -1447,9 +1447,9 @@ export default function InboundPage({ navigation, route }) {
                           ? `Consignment • ${parseFloat(selectedVendor.default_commission_percentage || 0)}% Platform Commission`
                           : selectedVendor.vendor_type === 'COMPANY_DISTRIBUTOR'
                             ? `Company Distributor • ${selectedVendor.credit_period_days || 15} Days Credit Terms`
-                            : 'Wholesale Stockist • 100% Store Owned Stock'
+                            : 'Store Owned Stock'
                       ) : (
-                        'Self Purchase (100% Store-Owned Stock)'
+                        'Store Owned Stock'
                       )}
                     </Text>
                   </View>

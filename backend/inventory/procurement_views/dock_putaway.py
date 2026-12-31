@@ -66,16 +66,16 @@ class DockInwardReceivingView(APIView):
             credit_days = 15
         items_data = data.get('items', [])
 
-        # Resolve Vendor (Graceful fallback to Direct Wholesale / Mandi Self Purchase if not supplied)
+        # Resolve Vendor (Graceful fallback to default "Self" vendor if not supplied)
         is_self_purchase = False
         if not vendor_id or str(vendor_id).strip().lower() in ['null', 'none', '', '0', 'self']:
             is_self_purchase = True
             vendor = Vendor.objects.filter(
-                Q(vendor_type='WHOLESALER_STOCKIST') | Q(name__icontains='Direct Wholesale') | Q(name__icontains='Self Purchase')
+                Q(name__iexact='Self') | Q(vendor_type='WHOLESALER_STOCKIST') | Q(name__icontains='Direct Wholesale') | Q(name__icontains='Self')
             ).first()
             if not vendor:
                 vendor = Vendor.objects.create(
-                    name="Direct Wholesale / Mandi (Self Purchase)",
+                    name="Self",
                     phone="9999900000",
                     vendor_type="WHOLESALER_STOCKIST",
                     credit_period_days=0,

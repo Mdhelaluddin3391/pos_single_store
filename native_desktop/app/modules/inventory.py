@@ -160,7 +160,7 @@ class InventoryModule(QWidget):
         form = QFormLayout()
         form.setSpacing(10)
         self.grn_vendor = QComboBox()
-        form.addRow("Supplier (default: Self Purchase):", self.grn_vendor)
+        form.addRow("Supplier (default: Self):", self.grn_vendor)
         self.grn_inv = QLineEdit()
         self.grn_inv.setPlaceholderText("Distributor invoice / bill no. (optional)")
         form.addRow("Supplier Bill No.:", self.grn_inv)
@@ -426,14 +426,15 @@ class InventoryModule(QWidget):
     def _on_vendors(self, data):
         self.vendors = unwrap_list(data)
         self.grn_vendor.clear()
-        # Sort so "Self Purchase" always appears first & selected by default!
+        # Sort so "Self" always appears first & selected by default!
         self.vendors.sort(key=lambda v: (0 if "self" in str(v.get("name") or "").lower() else 1, str(v.get("name") or "")))
         for v in self.vendors:
-            vname = str(v.get("name") or f"Vendor #{v.get('id')}")
-            tag = " (100% Own Revenue)" if "self" in vname.lower() else ""
-            self.grn_vendor.addItem(f"{vname}{tag}", v.get("id"))
+            vname = str(v.get("name") or f"Vendor #{v.get('id')}").strip()
+            if "self" in vname.lower() and ("direct wholesale" in vname.lower() or "self purchase" in vname.lower()):
+                vname = "Self"
+            self.grn_vendor.addItem(vname, v.get("id"))
         if not self.vendors:
-            self.grn_vendor.addItem("Self Purchase (100% Own Revenue)", None)
+            self.grn_vendor.addItem("Self", None)
 
     def _submit_grn(self):
         data = self.grn_item.currentData()

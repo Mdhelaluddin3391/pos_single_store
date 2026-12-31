@@ -153,7 +153,7 @@ def process_inbound_receiving(user, data, store=None):
                 vendor_obj = None
         else:
             vendor_obj = Vendor.objects.filter(
-                Q(vendor_type='WHOLESALER_STOCKIST') | Q(name__icontains='Direct Wholesale') | Q(name__icontains='Self Purchase'),
+                Q(name__iexact='Self') | Q(vendor_type='WHOLESALER_STOCKIST') | Q(name__icontains='Direct Wholesale') | Q(name__icontains='Self'),
                 is_active=True
             ).first()
 
