@@ -328,7 +328,7 @@ class LooseWeightDialog(FreeDialog):
         self.rate = float(item.get("price") or item.get("selling_price") or item.get("mrp") or 0)
         self.selected_qty: float = 1.0
         self.setWindowTitle(f"Select Qty / Weight — {item.get('name')}")
-        self.setFixedWidth(480)
+        self.setFixedWidth(520)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(20, 18, 20, 18)
@@ -342,10 +342,12 @@ class LooseWeightDialog(FreeDialog):
         presets = get_presets_for_unit(self.unit)
         grid = QGridLayout()
         grid.setSpacing(8)
+        cols = 4 if len(presets) >= 8 else 3
         for idx, (lbl, q_val) in enumerate(presets):
             b = make_btn(f"{lbl}\n{fmt_inr(self.rate * q_val)}", "", lambda checked=False, q=q_val: self._pick(q))
-            b.setMinimumHeight(48)
-            grid.addWidget(b, idx // 3, idx % 3)
+            b.setAutoDefault(False)
+            b.setMinimumHeight(50)
+            grid.addWidget(b, idx // cols, idx % cols)
         lay.addLayout(grid)
 
         row = QHBoxLayout()
@@ -369,8 +371,14 @@ class LooseWeightDialog(FreeDialog):
 
         btns = QHBoxLayout()
         btns.addStretch()
-        btns.addWidget(make_btn("Cancel", "", self.reject))
-        btns.addWidget(make_btn("Add to Bill", "SuccessBtn", self._accept_qty))
+        cancel_b = make_btn("Cancel", "", self.reject)
+        cancel_b.setAutoDefault(False)
+        cancel_b.setDefault(False)
+        add_b = make_btn("Add to Bill (Enter)", "SuccessBtn", self._accept_qty)
+        add_b.setAutoDefault(True)
+        add_b.setDefault(True)
+        btns.addWidget(cancel_b)
+        btns.addWidget(add_b)
         lay.addLayout(btns)
 
     def _pick(self, q: float):

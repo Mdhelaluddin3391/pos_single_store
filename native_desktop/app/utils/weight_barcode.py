@@ -14,9 +14,11 @@ from __future__ import annotations
 
 # Standard quick-select presets for weight/volume loose items (grams / ml)
 WEIGHT_PRESETS_G: tuple[tuple[str, float], ...] = (
-    ("10g", 0.010),
+    ("20g", 0.020),
     ("50g", 0.050),
     ("100g", 0.100),
+    ("150g", 0.150),
+    ("200g", 0.200),
     ("250g", 0.250),
     ("500g", 0.500),
     ("1 kg", 1.000),
