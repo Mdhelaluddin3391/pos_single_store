@@ -313,7 +313,8 @@ class InventoryModule(QWidget):
         # Fetch BOTH warehouse inventory records and standalone PosItems so single-store shows everything
         run_async(self._load_all_stock, on_success=self._on_stock_loaded, on_error=lambda m: show_error(self, "Inventory Error", m), store_id=sid)
         run_async(api.get, on_success=self._on_vendors, on_error=lambda _: None, path="/admin/vendors/", params={"page_size": 100})
-        run_async(api.get, on_success=self._on_putaway, on_error=lambda _: None, path="/inventory/procurement/putaway-queue/")
+        if resolve_features().get("bin_tracking", False):
+            run_async(api.get, on_success=self._on_putaway, on_error=lambda _: None, path="/inventory/procurement/putaway-queue/")
         m_params = {"page_size": 100}
         if sid:
             m_params["store"] = sid
@@ -353,23 +354,40 @@ class InventoryModule(QWidget):
         )
 
     def _load_all_stock(self, store_id):
-        params = {"page_size": 300}
+        params = {"page_size": 1000}
         if store_id:
             params["store"] = store_id
-        inv_list = unwrap_list(api.get("/admin/inventory/", params=params))
         pos_list = unwrap_list(api.get("/pos/items/", params=params))
+        # Single-store POS uses PosItem as the unified stock source; only include
+        # any legacy unlinked Warehouse rows with positive on_hand not already in PosItem.
+        inv_list = []
+        try:
+            raw_inv = unwrap_list(api.get("/admin/inventory/", params={"page_size": 500, **({"store": store_id} if store_id else {})}))
+            pos_prod_ids = {p.get("linked_online_product") for p in pos_list if p.get("linked_online_product")}
+            pos_barcodes = {str(p.get("barcode") or "").strip() for p in pos_list if str(p.get("barcode") or "").strip()}
+            seen_inv_prods = set()
+            for r in raw_inv:
+                pid = r.get("product")
+                bc = str(r.get("barcode") or r.get("sku") or "").strip()
+                qty = float(r.get("on_hand") if r.get("on_hand") is not None else (r.get("quantity") or 0))
+                if pid in pos_prod_ids or (bc and bc in pos_barcodes) or pid in seen_inv_prods or qty <= 0:
+                    continue
+                seen_inv_prods.add(pid)
+                inv_list.append(r)
+        except Exception:
+            inv_list = []
         return inv_list, pos_list
 
     def _on_stock_loaded(self, pair):
         inv_list, pos_list = pair
-        self.stock_rows = [(r, False) for r in inv_list] + [(p, True) for p in pos_list]
+        self.stock_rows = [(p, True) for p in pos_list] + [(r, False) for r in inv_list]
         self.catalog_items = pos_list + inv_list
 
         # Populate GRN dropdown
         self.grn_item.blockSignals(True)
         self.grn_item.clear()
         for it in pos_list:
-            self.grn_item.addItem(f"{it.get('name')}  [{it.get('barcode') or 'no-bc'}]  (POS Item)", ("POS", it))
+            self.grn_item.addItem(f"{it.get('name')}  [{it.get('barcode') or 'no-bc'}]", ("POS", it))
         for it in inv_list:
             self.grn_item.addItem(f"{it.get('product_name') or it.get('name')}  [{it.get('barcode') or it.get('sku') or ''}]  (Stock)", ("INV", it))
         self.grn_item.blockSignals(False)
@@ -378,7 +396,7 @@ class InventoryModule(QWidget):
         low = out = 0
         val = 0.0
         for r, is_pos in self.stock_rows:
-            qty = float(r.get("stock_quantity") if is_pos else (r.get("quantity") or 0))
+            qty = float(r.get("stock_quantity") if is_pos else (r.get("on_hand") if r.get("on_hand") is not None else (r.get("quantity") or 0)))
             cost = float(r.get("purchase_cost") or r.get("cost_price") or r.get("selling_price") or 0)
             if qty <= 0:
                 out += 1
@@ -512,23 +530,29 @@ class InventoryModule(QWidget):
         for r, is_pos in self.stock_rows:
             name = str(r.get("name") if is_pos else (r.get("product_name") or r.get("name") or ""))
             bc = str(r.get("barcode") or r.get("sku") or "")
-            qty = float(r.get("stock_quantity") if is_pos else (r.get("quantity") or 0))
+            qty = float(r.get("stock_quantity") if is_pos else (r.get("on_hand") if r.get("on_hand") is not None else (r.get("quantity") or 0)))
             if q and q not in name.lower() and q not in bc.lower():
                 continue
             if low_only and qty > 5:
                 continue
             filtered.append((r, is_pos, name, bc, qty))
-        self.stock_tbl.setRowCount(len(filtered))
-        for i, (r, is_pos, name, bc, qty) in enumerate(filtered):
-            st = "OUT" if qty <= 0 else ("LOW" if qty <= 5 else "OK")
-            scol = "#DC2626" if st == "OUT" else ("#D97706" if st == "LOW" else "#059669")
-            set_cell(self.stock_tbl, i, 0, name, bold=True, user_data=(r, is_pos))
-            set_cell(self.stock_tbl, i, 1, bc or "—")
-            set_cell(self.stock_tbl, i, 2, "POS Item" if is_pos else "Warehouse")
-            set_cell(self.stock_tbl, i, 3, f"{qty:g}", align_right=True, bold=True, color=scol)
-            set_cell(self.stock_tbl, i, 4, fmt_inr(r.get("purchase_cost") or r.get("cost_price") or 0), align_right=True)
-            set_cell(self.stock_tbl, i, 5, fmt_inr(r.get("selling_price") or r.get("price") or 0), align_right=True)
-            set_cell(self.stock_tbl, i, 6, st, color=scol, bold=True)
+        self.stock_tbl.setUpdatesEnabled(False)
+        try:
+            self.stock_tbl.setRowCount(len(filtered))
+            for i, (r, is_pos, name, bc, qty) in enumerate(filtered):
+                st = "OUT" if qty <= 0 else ("LOW" if qty <= 5 else "OK")
+                scol = "#DC2626" if st == "OUT" else ("#D97706" if st == "LOW" else "#059669")
+                unit = str(r.get("unit") or "").strip()
+                qty_txt = f"{round(qty, 3):g}" + (f" {unit}" if unit and qty > 0 else "")
+                set_cell(self.stock_tbl, i, 0, name, bold=True, user_data=(r, is_pos))
+                set_cell(self.stock_tbl, i, 1, bc or "—")
+                set_cell(self.stock_tbl, i, 2, "Store Stock" if is_pos else "Warehouse")
+                set_cell(self.stock_tbl, i, 3, qty_txt, align_right=True, bold=True, color=scol)
+                set_cell(self.stock_tbl, i, 4, fmt_inr(r.get("purchase_cost") or r.get("cost_price") or 0), align_right=True)
+                set_cell(self.stock_tbl, i, 5, fmt_inr(r.get("selling_price") or r.get("price") or 0), align_right=True)
+                set_cell(self.stock_tbl, i, 6, st, color=scol, bold=True)
+        finally:
+            self.stock_tbl.setUpdatesEnabled(True)
 
     def _on_putaway(self, data):
         rows = unwrap_list(data)
