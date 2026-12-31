@@ -1,6 +1,6 @@
 """Shared enterprise Qt 6 widgets with guaranteed button contrast, crisp SVG icons & frameless in-app modals."""
 import sys
-from PySide6.QtCore import QPoint, Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -346,34 +346,63 @@ def make_kpi_card(
 
 
 def _header_floor_width(label: str) -> int:
-    """Smart default minimum width based on column semantic type so IDs/dates/statuses never clip."""
+    """Smart default minimum width based on column semantic type so IDs/dates/HSN/statuses never clip."""
     low = str(label or "").strip().lower()
     if not low or low in ("✓", "sel"):
         return 42
     if low == "#":
         return 46
     if any(k in low for k in ("invoice", "order", "po no", "po #", "voucher", "debit note", "gtin", "barcode", "sku", "ref", "receipt")):
-        return 170
+        return 168
     if any(k in low for k in ("timestamp", "created", "updated")):
-        return 160
+        return 164
     if any(k in low for k in ("date", "expected", "expiry", "period", "time")):
         return 126
     if any(k in low for k in ("phone", "mobile", "gstin", "batch", "email", "whatsapp")):
-        return 138
+        return 140
+    if "hsn" in low:
+        return 112
     if any(k in low for k in ("status", "payment", "method", "channel", "action", "role")):
-        return 126
-    return max(96, min(220, len(low) * 9 + 38))
+        return 128
+    if any(k in low for k in ("mrp", "price", "cost", "total", "amount", "margin", "profit", "balance", "due")):
+        return 108
+    if low in ("unit", "gst %", "gst", "qty", "loose", "stock"):
+        return 82
+    return max(96, min(220, len(low) * 9 + 42))
+
+
+class _TableResizeRebalancer(QObject):
+    """Re-runs smart column balancing cleanly whenever a table's viewport resizes (maximize/restore)."""
+
+    def __init__(self, tbl: QTableWidget):
+        super().__init__(tbl)
+        self._tbl = tbl
+        self._last_w = -1
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.Resize:
+            w = self._tbl.viewport().width()
+            if w > 0 and abs(w - self._last_w) >= 16:
+                self._last_w = w
+                tmr = getattr(self._tbl, "_exidash_fit_timer", None)
+                if tmr is not None:
+                    tmr.start(80)
+        return False
 
 
 def auto_fit_table_columns(tbl: QTableWidget | None) -> None:
-    """Content-aware auto-fit for all non-stretch (Interactive) columns so no PO#, Invoice#, Date,
-    or Status ever clips into '...' while leaving huge empty stretch space in the middle."""
+    """Balanced content-aware column sizing across ALL 54 tables:
+    - Strictly ignores hidden columns (e.g. hidden Category/Brand) so visible columns never shrink.
+    - Measures header + actual cell content (+48px breathing room) so GTIN, SKU, HSN, PO#, Date, Status never clip.
+    - Shares surplus wide-screen space fairly across data columns instead of dumping 800px of blank space into col 0.
+    - Automatically switches to smooth horizontal scrolling on narrow windows rather than crushing text into '...'.
+    """
     if tbl is None or tbl.columnCount() == 0:
         return
     hdr = tbl.horizontalHeader()
     if hdr is None:
         return
-    stretch_set = getattr(tbl, "_exidash_stretch_cols", set())
+    stretch_set = set(getattr(tbl, "_exidash_stretch_cols", set()))
     user_resized = getattr(tbl, "_exidash_user_resized", set())
 
     base_font = tbl.font()
@@ -383,19 +412,15 @@ def auto_fit_table_columns(tbl: QTableWidget | None) -> None:
     fm_bold = QFontMetrics(bold_font)
     fm_hdr = QFontMetrics(hdr.font())
 
-    row_limit = min(tbl.rowCount(), 120)
-    targets: dict[int, int] = {}
+    row_limit = min(tbl.rowCount(), 160)
+    visible_cols = [c for c in range(tbl.columnCount()) if not tbl.isColumnHidden(c)]
+    if not visible_cols:
+        return
 
-    for col in range(tbl.columnCount()):
-        if col in stretch_set or col in user_resized:
-            continue
-        if hdr.sectionResizeMode(col) != QHeaderView.ResizeMode.Interactive:
-            continue
+    def _measure_col(col: int) -> tuple[int, int, str]:
         hdr_it = tbl.horizontalHeaderItem(col)
         hdr_txt = hdr_it.text().strip() if hdr_it else ""
-        if not hdr_txt or hdr_txt in ("✓", "#"):
-            continue
-        hdr_w = fm_hdr.horizontalAdvance(hdr_txt) + 40
+        hdr_w = (fm_hdr.horizontalAdvance(hdr_txt) + 42) if hdr_txt else 42
         max_cell_w = 0
         for r in range(row_limit):
             it = tbl.item(r, col)
@@ -405,35 +430,68 @@ def auto_fit_table_columns(tbl: QTableWidget | None) -> None:
             if not txt:
                 continue
             fm = fm_bold if it.font().bold() else fm_norm
-            cw = fm.horizontalAdvance(txt) + 40
+            cw = fm.horizontalAdvance(txt) + 44
             if cw > max_cell_w:
                 max_cell_w = cw
+        return hdr_w, max_cell_w, hdr_txt
+
+    targets: dict[int, int] = {}
+    stretch_natural: dict[int, int] = {}
+
+    for col in visible_cols:
+        hdr_w, max_cell_w, hdr_txt = _measure_col(col)
+        if col in stretch_set:
+            stretch_natural[col] = max(210, min(460, max(hdr_w, max_cell_w)))
+            continue
+        if col in user_resized:
+            continue
+        if not hdr_txt or hdr_txt in ("✓", "#"):
+            targets[col] = 46 if hdr_txt == "#" else 42
+            continue
         floor_w = _header_floor_width(hdr_txt)
-        # Fit actual content cleanly up to 340px (prevents runaway single-cell text from starving stretch col)
-        ideal = max(hdr_w, max_cell_w, min(floor_w, max(hdr_w, max_cell_w + 18))) if max_cell_w > 0 else max(hdr_w, floor_w)
+        if max_cell_w > 0:
+            # Always fit 100% of actual content + breathing room; never truncate short/medium values
+            ideal = max(hdr_w, max_cell_w)
+            # Keep sensible floor for known wide types (GTIN/SKU/HSN/Invoice/Status/Date)
+            if ideal < floor_w and len(hdr_txt) <= 12:
+                ideal = min(floor_w, max(ideal + 14, hdr_w + 10))
+        else:
+            ideal = max(hdr_w, floor_w)
         targets[col] = max(72, min(340, ideal))
 
-    if not targets:
-        return
-
-    # If stretch columns exist, ensure they retain at least 180px of breathing room on narrower windows
     vp_w = tbl.viewport().width()
-    if stretch_set and vp_w > 480:
-        fixed_total = sum(
-            tbl.columnWidth(c)
-            for c in range(tbl.columnCount())
-            if c not in stretch_set and c not in targets
-        )
-        avail_for_targets = max(260, vp_w - fixed_total - (190 * len(stretch_set)))
-        sum_targets = sum(targets.values())
-        if sum_targets > avail_for_targets and sum_targets > 0:
-            scale = avail_for_targets / float(sum_targets)
-            for c in list(targets.keys()):
-                targets[c] = max(76, int(targets[c] * scale))
+    user_fixed_sum = sum(tbl.columnWidth(c) for c in visible_cols if c in user_resized and c not in stretch_set)
+    interactive_sum = sum(targets.values()) + user_fixed_sum
+    visible_stretch = [c for c in visible_cols if c in stretch_set]
+    min_stretch_total = sum(min(260, stretch_natural.get(c, 220)) for c in visible_stretch)
+
+    # Decide whether everything fits cleanly inside viewport OR needs smooth horizontal scrolling
+    needs_hscroll = bool(vp_w > 320 and (interactive_sum + min_stretch_total) > vp_w)
+
+    if not needs_hscroll and visible_stretch and vp_w > 480 and targets:
+        # On wide monitors (e.g. 1920px), share excess empty space so GTIN/SKU/HSN/MRP breathe nicely
+        ideal_stretch_total = sum(stretch_natural.get(c, 260) for c in visible_stretch)
+        surplus = vp_w - interactive_sum - ideal_stretch_total
+        expandable = [c for c in targets if targets[c] > 50]
+        if surplus > 80 and expandable:
+            # Share up to 50% of surplus evenly (capped at +32px per column) so right columns feel airy & balanced
+            extra_each = min(32, int((surplus * 0.50) / len(expandable)))
+            if extra_each >= 4:
+                for c in expandable:
+                    targets[c] = min(360, targets[c] + extra_each)
 
     tbl._exidash_auto_fitting = True  # type: ignore[attr-defined]
     try:
+        for col in visible_stretch:
+            if col in user_resized:
+                continue
+            if needs_hscroll:
+                hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
+                tbl.setColumnWidth(col, stretch_natural.get(col, 260))
+            else:
+                hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.Stretch)
         for col, width in targets.items():
+            hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
             tbl.setColumnWidth(col, width)
     finally:
         tbl._exidash_auto_fitting = False  # type: ignore[attr-defined]
@@ -443,6 +501,7 @@ def make_table(headers: list[str], stretch_cols: list[int] | None = None, row_he
     tbl = QTableWidget(0, len(headers))
     tbl.setHorizontalHeaderLabels(headers)
     tbl.setFrameShape(QFrame.Shape.NoFrame)
+    tbl.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
     tbl.setAlternatingRowColors(False)
     tbl.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
     tbl.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -471,7 +530,11 @@ def make_table(headers: list[str], stretch_cols: list[int] | None = None, row_he
         tbl._exidash_auto_fitting = False  # type: ignore[attr-defined]
 
     def _on_section_resized(logical_idx: int, _old: int, _new: int):
-        if not getattr(tbl, "_exidash_auto_fitting", False) and tbl.isVisible():
+        if (
+            not getattr(tbl, "_exidash_auto_fitting", False)
+            and tbl.isVisible()
+            and bool(QApplication.mouseButtons() & Qt.MouseButton.LeftButton)
+        ):
             tbl._exidash_user_resized.add(logical_idx)  # type: ignore[attr-defined]
 
     hdr.sectionResized.connect(_on_section_resized)
@@ -481,6 +544,10 @@ def make_table(headers: list[str], stretch_cols: list[int] | None = None, row_he
     fit_tmr.setInterval(35)
     fit_tmr.timeout.connect(lambda t=tbl: auto_fit_table_columns(t))
     tbl._exidash_fit_timer = fit_tmr  # type: ignore[attr-defined]
+
+    rebal = _TableResizeRebalancer(tbl)
+    tbl.viewport().installEventFilter(rebal)
+    tbl._exidash_rebalancer = rebal  # type: ignore[attr-defined]
 
     enable_smooth_scroll(tbl, duration_ms=125)
     install_table_copy(tbl)

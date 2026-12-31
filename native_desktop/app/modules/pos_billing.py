@@ -3017,22 +3017,11 @@ class PosBillingModule(QWidget):
         v.setContentsMargins(6, 5, 8, 5)
         v.setSpacing(2)
 
-        top_r = QHBoxLayout()
-        top_r.setSpacing(7)
         nm = _ElidedLabel(it["name"])
         nm.setStyleSheet(
             f"font-size: 13px; font-weight: 700; color: {'#F8FAFC' if dark else '#172B4D'}; background: transparent;"
         )
-        top_r.addWidget(nm, 1)
-        if is_latest:
-            pill = QLabel("SCANNED")
-            pill.setFixedHeight(17)
-            pill.setStyleSheet(
-                "font-size: 8.5px; font-weight: 800; color: #FFFFFF; background: #16A34A; "
-                "border-radius: 4px; padding: 1px 6px;"
-            )
-            top_r.addWidget(pill, 0, Qt.AlignmentFlag.AlignVCenter)
-        v.addLayout(top_r)
+        v.addWidget(nm)
 
         meta = " · ".join(p for p in (it.get("barcode") or "", (it.get("unit") or "pcs").upper()) if p)
         if self._is_admin_viewer() and getattr(self, "_show_profit", False):

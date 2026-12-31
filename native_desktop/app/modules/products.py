@@ -776,6 +776,10 @@ class ProductsModule(QWidget):
         # Store Pricing columns: 3=Category, 4=Brand
         self.price_tbl.setColumnHidden(3, not cats_on)
         self.price_tbl.setColumnHidden(4, not brands_on)
+        for t in (self.table, self.price_tbl):
+            ft = getattr(t, "_exidash_fit_timer", None)
+            if ft is not None:
+                ft.start(40)
 
         # Categories & Brands tab & sub-panels
         cb_idx = self.tabs.indexOf(self._cat_brand_tab)
