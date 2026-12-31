@@ -47,7 +47,7 @@ from saas.payment_gateways import (
     verify_stripe_webhook_signature,
 )
 from users.models import User
-from warehouse.models import Tenant
+from warehouse.models import Store, Tenant
 
 
 class IsPlatformOwner(permissions.BasePermission):
@@ -84,6 +84,82 @@ def _resolve_request_tenant_id(request):
 
 def _is_tenant_owner_user(user):
     return bool(getattr(user, 'role', '') in ('ADMIN', 'CEO') or getattr(user, 'is_superuser', False))
+
+
+def _site_base_url() -> str:
+    return (getattr(django_settings, 'SITE_URL', '') or 'https://exidash.feroxtimes.com').strip().rstrip('/')
+
+
+def _resolve_business_profile(raw_type: str) -> str:
+    t = str(raw_type or '').strip().lower()
+    if any(k in t for k in ('super', 'hyper', 'mart')):
+        return 'SUPERMARKET'
+    if any(k in t for k in ('cloth', 'apparel', 'fashion', 'garment', 'boutique')):
+        return 'CLOTHING_APPAREL'
+    if any(k in t for k in ('pharm', 'medic', 'chemist', 'drug')):
+        return 'PHARMACY'
+    if any(k in t for k in ('electr', 'mobile', 'gadget', 'hardware', 'appliance')):
+        return 'ELECTRONICS'
+    return 'GENERAL_GROCERY'
+
+
+def _derive_store_short_code(name: str) -> str:
+    words = [''.join(c for c in w if c.isalnum()) for w in str(name or '').upper().split()]
+    words = [w for w in words if w]
+    if len(words) >= 2:
+        code = ''.join(w[0] for w in words[:4])[:6]
+    elif len(words) == 1:
+        code = words[0][:4]
+    else:
+        code = 'STR'
+    return code or 'STR'
+
+
+def _provision_default_single_store(tenant, owner=None, *, business_type='', address='', phone='', email='', gstin=''):
+    """Auto-create the single SUPER_STORE + default Counter 1 (POS-001) and link the owner."""
+    from orders.views.terminals import ensure_default_terminal
+
+    store = Store.objects.filter(tenant=tenant).order_by('id').first()
+    if not store:
+        short_code = _derive_store_short_code(tenant.name)
+        store = Store.objects.create(
+            tenant=tenant,
+            name=(tenant.name or 'Main Store')[:120],
+            pos_display_name=(tenant.name or 'Main Store')[:150],
+            short_code=short_code,
+            invoice_prefix=short_code,
+            address=(address or 'Main Store')[:500],
+            store_type='SUPER_STORE',
+            is_active=True,
+            gstin=(str(gstin or '').strip().upper()[:20] or None),
+            support_phone=str(phone or '').strip()[:30],
+            support_email=(str(email or '').strip().lower() or None),
+            business_profile=_resolve_business_profile(business_type),
+            bin_tracking_enabled=False,
+            partner_portal_enabled=False,
+            pos_loyalty_enabled=True,
+            terminal_config={
+                'paper_width': '80mm',
+                'auto_print': True,
+                'require_customer_phone': False,
+                'pos_cheque': True,
+                'pay_later_credit': True,
+                'consignment_partners': False,
+                'counters': ['Counter 1'],
+            },
+        )
+
+    ensure_default_terminal(store)
+
+    if owner and getattr(owner, 'store_id', None) != store.id:
+        owner.store = store
+        owner.save(update_fields=['store'])
+
+    if not tenant.onboarding_completed:
+        tenant.onboarding_completed = True
+        tenant.save(update_fields=['onboarding_completed'])
+
+    return store
 
 
 class SubscriptionPlanSerializer(serializers.ModelSerializer):
@@ -238,10 +314,7 @@ class PublicSiteConfigView(APIView):
                     'windows_exe': cfg.download_windows_url or '',
                     'linux_appimage': cfg.download_linux_url or '',
                     'linux_deb': cfg.download_linux_deb_url or '',
-                    'android_admin': cfg.download_android_admin_url or '',
                     'android_store': cfg.download_android_store_url or '',
-                    'android_customer': cfg.download_android_customer_url or '',
-                    'android_rider': cfg.download_android_rider_url or '',
                 },
                 'sales_phone': cfg.sales_phone,
                 'sales_whatsapp': cfg.sales_whatsapp,
@@ -603,9 +676,9 @@ class MySubscriptionStripeCheckoutView(APIView):
         sub = get_tenant_subscription(tid, auto_create=True)
         today = timezone.localdate()
         period_end = today + timedelta(days=365 if billing_cycle == 'YEARLY' else 30)
-        admin_url = (getattr(django_settings, 'ADMIN_URL', 'http://localhost:5175') or 'http://localhost:5175').rstrip('/')
-        success_url = f'{admin_url}/settings?tab=subscription&stripe_session_id={{CHECKOUT_SESSION_ID}}'
-        cancel_url = f'{admin_url}/settings?tab=subscription&stripe_cancelled=1'
+        site_url = _site_base_url()
+        success_url = f'{site_url}/billing?tenant={sub.tenant.slug}&stripe_session_id={{CHECKOUT_SESSION_ID}}'
+        cancel_url = f'{site_url}/billing?tenant={sub.tenant.slug}&stripe_cancelled=1'
 
         inv = TenantInvoice.objects.create(
             tenant=sub.tenant,
@@ -1192,6 +1265,7 @@ class PlatformTenantsView(APIView):
                 'max_super_stores': sub.plan.max_super_stores,
                 'max_dark_stores': sub.plan.max_dark_stores,
                 'max_mega_stores': sub.plan.max_mega_stores,
+                'max_counters': int(getattr(sub.plan, 'max_counters', 5) or 5),
                 'price_monthly': float(sub.plan.price_monthly),
                 'status': sub.status,
                 'billing_cycle': sub.billing_cycle,
@@ -1292,16 +1366,27 @@ class PlatformTenantsView(APIView):
                     created_owner.set_unusable_password()
                 created_owner.save()
 
+            default_store = _provision_default_single_store(
+                tenant,
+                created_owner,
+                business_type=str(data.get('business_type') or ''),
+                address=str(data.get('address') or data.get('business_address') or ''),
+                phone=owner_phone,
+                email=owner_email or '',
+                gstin=str(data.get('gstin') or ''),
+            )
+
             record_audit_log(
                 action='SETTINGS_UPDATE',
                 summary=f'Onboarded SaaS tenant "{tenant.name}" on {plan.code} ({sub_status})',
                 request=request,
                 target_model='Tenant',
                 target_id=str(tenant.id),
-                changes={'plan_code': plan.code, 'status': sub_status, 'owner_phone': owner_phone or None},
+                changes={'plan_code': plan.code, 'status': sub_status, 'owner_phone': owner_phone or None, 'store_id': default_store.id},
             )
 
         res = self._serialize_tenant(tenant)
+        res['store'] = {'id': default_store.id, 'name': default_store.name, 'short_code': default_store.short_code}
         if created_owner:
             res['owner_created'] = {'id': created_owner.id, 'phone': created_owner.phone, 'name': created_owner.name}
         return Response(res, status=status.HTTP_201_CREATED)
@@ -1782,6 +1867,17 @@ class PublicTenantSignupView(APIView):
             owner.set_password(password)
             owner.save()
 
+            full_address = ', '.join(p for p in [business_address, city, state, pincode] if p)
+            default_store = _provision_default_single_store(
+                tenant,
+                owner,
+                business_type=business_type,
+                address=full_address,
+                phone=phone,
+                email=email,
+                gstin=gstin,
+            )
+
             refresh = RefreshToken.for_user(owner)
             user_data = UserSerializer(owner, context={'request': request}).data
 
@@ -1810,13 +1906,11 @@ class PublicTenantSignupView(APIView):
         except Exception:
             pass
 
-        admin_url = (getattr(django_settings, 'ADMIN_URL', 'http://localhost:5175') or 'http://localhost:5175').rstrip('/')
-        allow_online = bool(plan.allow_online)
-        allow_hq = bool(plan.allow_hq_panel or plan.max_mega_stores != 0)
+        site_url = _site_base_url()
         return Response(
             {
                 'success': True,
-                'message': f'Workspace "{tenant.name}" created with a {trial_days}-day trial!',
+                'message': f'Store workspace "{tenant.name}" created with a {trial_days}-day trial!',
                 'token': str(refresh.access_token),
                 'access': str(refresh.access_token),
                 'refresh': str(refresh),
@@ -1826,28 +1920,31 @@ class PublicTenantSignupView(APIView):
                     'name': tenant.name,
                     'slug': tenant.slug,
                 },
-                'admin_role_type': 'HQ_ADMIN' if allow_hq else 'STORE_ADMIN',
-                'workspace_login_url': f'{admin_url}/login/{tenant.slug}',
-                'download_url': f'{admin_url}/download',
+                'store': {
+                    'id': default_store.id,
+                    'name': default_store.name,
+                    'short_code': default_store.short_code,
+                    'store_type': default_store.store_type,
+                    'business_profile': default_store.business_profile,
+                },
+                'admin_role_type': 'STORE_ADMIN',
+                'workspace_login_url': f'{site_url}/billing?tenant={tenant.slug}',
+                'download_url': f'{site_url}/download',
                 'download_links': {
                     'windows_exe': cfg.download_windows_url or '',
                     'linux_appimage': cfg.download_linux_url or '',
                     'linux_deb': cfg.download_linux_deb_url or '',
-                    'android_admin': cfg.download_android_admin_url or '',
                     'android_store': cfg.download_android_store_url or '',
-                    'android_customer': (cfg.download_android_customer_url or '') if allow_online else '',
-                    'android_rider': (cfg.download_android_rider_url or '') if allow_online else '',
                 },
                 'welcome_email_sent': bool(email_sent),
                 'subscription': {
                     'status': sub.status,
                     'plan_code': plan.code,
                     'plan_name': plan.name,
+                    'max_counters': int(getattr(plan, 'max_counters', 5) or 5),
                     'trial_days': trial_days,
                     'trial_ends_at': sub.trial_ends_at.isoformat() if sub.trial_ends_at else None,
                     'verification_paid': verification_paid,
-                    'allow_online': allow_online,
-                    'allow_hq_panel': allow_hq,
                 },
             },
             status=status.HTTP_201_CREATED,
@@ -2102,22 +2199,13 @@ class PublicAppVersionView(APIView):
         return Response({
             'windows': {'latest_version': ver, 'min_version': '1.0.0', 'force_update': False, 'store_url': cfg.download_windows_url or ''},
             'linux': {'latest_version': ver, 'min_version': '1.0.0', 'force_update': False, 'appimage_url': cfg.download_linux_url or '', 'deb_url': cfg.download_linux_deb_url or ''},
-            'android_business': {'latest_version': ver, 'min_version': '1.0.0', 'force_update': False, 'store_url': cfg.download_android_admin_url or ''},
             'android_store': {'latest_version': '1.1.0', 'min_version': '1.0.0', 'force_update': False, 'store_url': cfg.download_android_store_url or ''},
-            'android_customer': {'latest_version': '1.1.0', 'min_version': '1.0.0', 'force_update': False, 'store_url': cfg.download_android_customer_url or ''},
-            'android_rider': {'latest_version': '1.1.0', 'min_version': '1.0.0', 'force_update': False, 'store_url': cfg.download_android_rider_url or ''},
         })
 
 
 GOOGLE_PLAY_PRODUCT_MAP = {
     'exidash_offline_pos_monthly': ('OFFLINE_POS', 'MONTHLY'),
     'exidash_offline_pos_yearly': ('OFFLINE_POS', 'YEARLY'),
-    'exidash_online_single_monthly': ('ONLINE_SINGLE', 'MONTHLY'),
-    'exidash_online_single_yearly': ('ONLINE_SINGLE', 'YEARLY'),
-    'exidash_offline_multi_monthly': ('OFFLINE_MULTI', 'MONTHLY'),
-    'exidash_offline_multi_yearly': ('OFFLINE_MULTI', 'YEARLY'),
-    'exidash_online_multi_monthly': ('ONLINE_MULTI', 'MONTHLY'),
-    'exidash_online_multi_yearly': ('ONLINE_MULTI', 'YEARLY'),
 }
 
 

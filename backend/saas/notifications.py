@@ -99,47 +99,29 @@ def send_tenant_welcome_download_email(tenant, subscription, *, owner_email='', 
         return False
 
     cfg = PlatformWebsiteConfig.get_solo()
-    admin_url = (getattr(settings, 'ADMIN_URL', 'http://localhost:5175') or 'http://localhost:5175').rstrip('/')
-    download_page = f'{admin_url}/download'
+    site_url = (getattr(settings, 'SITE_URL', '') or 'https://exidash.feroxtimes.com').strip().rstrip('/')
+    download_page = f'{site_url}/download'
     plan = getattr(subscription, 'plan', None)
-    plan_name = plan.name if plan else 'ExiDash'
-    allow_online = bool(plan.allow_online) if plan else False
-    allow_hq = bool(plan.allow_hq_panel or (plan.max_mega_stores != 0 if plan else False))
-    login_url = f'{admin_url}/login/{tenant.slug}' if getattr(tenant, 'slug', '') else f'{admin_url}/login'
-    account_url = f'{admin_url}/account'
-    role_label = 'Tier 1 HQ Admin (create hubs, branches & staff inside HQ)' if allow_hq else 'Store Admin'
+    plan_name = plan.name if plan else 'ExiDash Retail POS'
+    billing_url = f'{site_url}/billing?tenant={tenant.slug}' if getattr(tenant, 'slug', '') else f'{site_url}/billing'
 
     lines = [
         f'Hello {owner_name or "there"},',
         '',
-        f'Your ExiDash workspace "{tenant.name}" is now active on the {plan_name} plan ({trigger.title()}).',
-        f'Your account role: {role_label}',
-        f'Private workspace sign-in: {login_url}',
-        f'Account & Security: {account_url}',
-        f'Download apps (Windows / Linux / Android): {download_page}',
+        f'Your ExiDash Single-Store Retail POS workspace "{tenant.name}" is now active on the {plan_name} plan ({trigger.title()}).',
+        f'Billing & Subscription Portal: {billing_url}',
+        f'Download apps (Windows / Linux / Android Store App): {download_page}',
         '',
-        'Included apps for your plan:',
+        'Included apps for your store:',
     ]
     if cfg.download_windows_url:
-        lines.append(f'- Windows PC (.exe): {cfg.download_windows_url}')
+        lines.append(f'- Windows Desktop POS (.exe): {cfg.download_windows_url}')
     if cfg.download_linux_url:
-        lines.append(f'- Linux (.AppImage): {cfg.download_linux_url}')
+        lines.append(f'- Linux Desktop POS (.AppImage / binary): {cfg.download_linux_url}')
     if cfg.download_linux_deb_url:
-        lines.append(f'- Linux (.deb): {cfg.download_linux_deb_url}')
-    if cfg.download_android_admin_url:
-        lines.append(f'- Android Tablet Admin/POS APK: {cfg.download_android_admin_url}')
+        lines.append(f'- Linux Desktop POS (.deb): {cfg.download_linux_deb_url}')
     if cfg.download_android_store_url:
-        lines.append(f'- Store Management App APK: {cfg.download_android_store_url}')
-    if allow_online:
-        if cfg.download_android_customer_url:
-            lines.append(f'- Customer Ordering App APK: {cfg.download_android_customer_url}')
-        if cfg.download_android_rider_url:
-            lines.append(f'- Rider Delivery App APK: {cfg.download_android_rider_url}')
-    if allow_hq:
-        lines.extend([
-            '',
-            'Multi-Branch Setup: Open HQ Admin Panel (/hq) first to register your Mega Hub, child branches, and branch staff.',
-        ])
+        lines.append(f'- Android Store Companion App (.apk): {cfg.download_android_store_url}')
     lines.extend([
         '',
         'Thank you for choosing ExiDash.',
