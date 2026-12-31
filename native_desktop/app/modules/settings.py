@@ -220,7 +220,7 @@ class _SettingsSidebarTabs(QWidget):
         self._nav = QFrame()
         self._nav.setFixedWidth(212)
         self._nav.setStyleSheet(
-            "QFrame { background-color: #11151C; border-right: 1px solid #232936; }"
+            "QFrame { background-color: #0B1220; border-right: 1px solid #334155; }"
         )
         self._nav_lay = QVBoxLayout(self._nav)
         self._nav_lay.setContentsMargins(12, 14, 12, 14)
@@ -229,7 +229,7 @@ class _SettingsSidebarTabs(QWidget):
         root.addWidget(self._nav)
 
         self._stack = QStackedWidget()
-        self._stack.setStyleSheet("QStackedWidget { background-color: #0E1116; border: none; }")
+        self._stack.setStyleSheet("QStackedWidget { background-color: #0F172A; border: none; }")
         root.addWidget(self._stack, 1)
 
     def addTab(self, widget: QWidget, label: str) -> int:
@@ -285,7 +285,7 @@ class SettingsModule(QWidget):
         root.setSpacing(0)
 
         top_bar = QFrame()
-        top_bar.setStyleSheet("QFrame { background: #11151C; border-bottom: 1px solid #232936; }")
+        top_bar.setStyleSheet("QFrame { background: #0B1220; border-bottom: 1px solid #334155; }")
         tb_l = QVBoxLayout(top_bar)
         tb_l.setContentsMargins(20, 14, 20, 12)
         hdr, actions = make_page_header(
@@ -399,17 +399,31 @@ class SettingsModule(QWidget):
         f_a4.addRow("A4 Printer:", a4_row)
         f_a4.addRow("", a4_hint)
 
-        # Card 5: Server & Offline Safety Backup
-        g_srv = QGroupBox("5. Cloud / Local Server && Offline Backup")
+        # Card 5: Server, Auto Cloud Backup & Local PC Backup
+        g_srv = QGroupBox("5. Cloud / Local Server && Database Backups")
         f_srv = QFormLayout(g_srv)
         f_srv.setSpacing(8)
         self.server_in = QLineEdit()
         self.off_lbl = QLabel(""); self.off_lbl.setObjectName("MutedLabel")
         self.db_path_lbl = QLabel(str(get_offline_db_path())); self.db_path_lbl.setObjectName("MutedLabel")
         self.db_path_lbl.setWordWrap(True)
+        self.backup_status_lbl = QLabel("Auto Backup: Daily 2:30 AM IST (checking latest snapshot...)")
+        self.backup_status_lbl.setWordWrap(True)
+        self.backup_status_lbl.setStyleSheet("font-size: 11.5px; color: #94A3B8; font-weight: 600;")
+        bkp_btns = QHBoxLayout()
+        bkp_btns.setSpacing(8)
+        self.btn_dl_cloud_bkp = make_btn("Download Store Backup (.json.gz)", "PrimaryBtn", self._download_cloud_backup)
+        self.btn_save_local_db = make_btn("Backup Local Offline DB (.db)", "", self._backup_local_sqlite)
+        self.btn_run_srv_bkp = make_btn("Run Server Backup Now", "", self._run_server_backup_now)
+        bkp_btns.addWidget(self.btn_dl_cloud_bkp)
+        bkp_btns.addWidget(self.btn_save_local_db)
+        bkp_btns.addWidget(self.btn_run_srv_bkp)
+        bkp_btns.addStretch()
         f_srv.addRow("Server Address:", self.server_in)
         f_srv.addRow("Offline Queue:", self.off_lbl)
-        f_srv.addRow("Backup File:", self.db_path_lbl)
+        f_srv.addRow("Local DB File:", self.db_path_lbl)
+        f_srv.addRow("Auto Backup:", self.backup_status_lbl)
+        f_srv.addRow("Backup Actions:", bkp_btns)
 
         # Card 6: Dynamic UPI QR Display Targets
         g_qr = QGroupBox("6. Dynamic UPI QR Display Targets")
@@ -649,6 +663,30 @@ class SettingsModule(QWidget):
             vg.addWidget(cb, idx // 2, idx % 2)
         rc_lay.addWidget(g_vis)
 
+        # Dedicated Checkout Customer Rules (synced live with Store Profile & POS Billing)
+        g_cust_rules = QGroupBox("Checkout Customer Rules (Cash / UPI / Card / Cheque)")
+        cr_v = QVBoxLayout(g_cust_rules)
+        cr_v.setSpacing(6)
+        self.rc_req_phone_cb = QCheckBox("Require Customer Mobile Number (10 digits) on all bills")
+        self.rc_req_phone_cb.setStyleSheet("font-weight: 600;")
+        self.rc_req_name_cb = QCheckBox("Require Customer Name on all bills")
+        self.rc_req_name_cb.setStyleSheet("font-weight: 600;")
+        cr_note = QLabel("Note: Registered Pay Later account + mobile number is always mandatory for Pay Later / Split Pay Later.")
+        cr_note.setWordWrap(True)
+        cr_note.setStyleSheet("font-size: 11px; color: #94A3B8;")
+        cr_v.addWidget(self.rc_req_phone_cb)
+        cr_v.addWidget(self.rc_req_name_cb)
+        cr_v.addWidget(cr_note)
+        rc_lay.addWidget(g_cust_rules)
+
+        # Keep Store Profile & Bills/Receipts checkboxes bidirectionally in sync
+        if "require_customer_phone" in self._feat_checks:
+            self._feat_checks["require_customer_phone"].toggled.connect(self.rc_req_phone_cb.setChecked)
+            self.rc_req_phone_cb.toggled.connect(self._feat_checks["require_customer_phone"].setChecked)
+        if "require_customer_name" in self._feat_checks:
+            self._feat_checks["require_customer_name"].toggled.connect(self.rc_req_name_cb.setChecked)
+            self.rc_req_name_cb.toggled.connect(self._feat_checks["require_customer_name"].setChecked)
+
         rc_btns = QHBoxLayout()
         rc_btns.addStretch()
         rc_btns.addWidget(make_btn("Save Receipt Settings", "PrimaryBtn", self._save_receipt_settings))
@@ -824,7 +862,7 @@ class SettingsModule(QWidget):
         opt.addStretch(); pl.addLayout(opt)
 
         br = QHBoxLayout(); br.setSpacing(8)
-        br.addWidget(make_btn("Pay via UPI && Cards", "PrimaryBtn", self._open_billing_portal, icon_name="card"))
+        br.addWidget(make_btn("Manage && Pay on Website", "PrimaryBtn", self._open_billing_portal, icon_name="card"))
         self.stripe_btn = make_btn("Pay via Stripe", "DarkBtn", self._pay_stripe)
         br.addWidget(self.stripe_btn)
         br.addWidget(make_btn("Refresh Status", "", self._load_subscription, icon_name="refresh"))
@@ -879,6 +917,7 @@ class SettingsModule(QWidget):
         )
         self._load_store()
         self._load_subscription()
+        self._load_backup_status()
 
     def _load_store(self):
         sid = load_config().get("active_store_id")
@@ -948,6 +987,9 @@ class SettingsModule(QWidget):
         save_config({
             "round_off_enabled": ro_en,
             "round_off_mode": ro_mode,
+            "bill_template": str(d.get("bill_template") or "CLASSIC_THERMAL"),
+            "bill_config": bcfg,
+            "return_policy_text": str(d.get("return_policy_text") or ""),
         })
         persist_store_features_locally(d)
 
@@ -1072,23 +1114,61 @@ class SettingsModule(QWidget):
         notify_settings_changed()
 
     def _pick_logo(self):
+        from PIL import Image, ImageOps
+        from ..config import get_app_data_dir
+        from .. import hardware as _hw
+
         path, _ = QFileDialog.getOpenFileName(
             self,
-            "Select Store Logo Image",
+            "Select Store Logo Image (PNG / JPG)",
             "",
             "Images (*.png *.jpg *.jpeg *.webp *.bmp)",
         )
         if not path:
             return
-        save_config({"receipt_logo_path": path})
-        self._refresh_logo_preview(path)
+        try:
+            # Copy & optimize logo into app data folder so it never breaks if original file is moved/deleted
+            img = Image.open(path)
+            if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+                rgba = img.convert("RGBA")
+                bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+                img = Image.alpha_composite(bg, rgba).convert("L")
+            else:
+                img = img.convert("L")
+            img = ImageOps.autocontrast(img, cutoff=1)
+            inv = ImageOps.invert(img)
+            bbox = inv.point(lambda p: 255 if p > 22 else 0).getbbox()
+            if bbox:
+                img = img.crop(bbox)
+            img.thumbnail((384, 140), Image.Resampling.LANCZOS)
+            dest = get_app_data_dir() / "store_logo.png"
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            img.save(str(dest), format="PNG", optimize=True)
+            saved_path = str(dest)
+            if _hw.thermal and hasattr(_hw.thermal, "_LOGO_CACHE"):
+                _hw.thermal._LOGO_CACHE.clear()
+        except Exception as exc:
+            show_error(self, "Invalid Logo Image", f"Could not process image:\n{exc}")
+            return
+
+        save_config({"receipt_logo_path": saved_path})
+        self._refresh_logo_preview(saved_path)
         self._update_receipt_preview()
-        show_info(self, "Logo Updated", "Logo saved locally and will print centered at the top of thermal bills.")
+        notify_settings_changed()
+        show_info(
+            self,
+            "Logo Optimized & Saved",
+            "Logo auto-cropped & optimized for 58mm/80mm thermal printing.\nIt will now appear on both Bill Preview and printed thermal receipts.",
+        )
 
     def _clear_logo(self):
+        from .. import hardware as _hw
         save_config({"receipt_logo_path": ""})
+        if _hw.thermal and hasattr(_hw.thermal, "_LOGO_CACHE"):
+            _hw.thermal._LOGO_CACHE.clear()
         self._refresh_logo_preview("")
         self._update_receipt_preview()
+        notify_settings_changed()
 
     def _update_receipt_preview(self):
         if not hasattr(self, "rc_preview"):
@@ -1140,8 +1220,10 @@ class SettingsModule(QWidget):
             "receipt_footer": self.st_footer.text().strip() or "Thank you for shopping with us!",
             "return_policy_text": self.st_policy.toPlainText().strip(),
         }
+        paper_w = self.paper_cb.currentText() or load_config().get("paper_width") or "58mm"
+        printer_nm = self.printer_cb.currentText().strip() or None
         run_async(
-            lambda: print_receipt_direct(order, store=store),
+            lambda: print_receipt_direct(order, store=store, paper_width=paper_w, printer_name=printer_nm),
             on_success=lambda r: show_info(self, "Test Print", r[1]) if r[0] else show_error(self, "Print Failed", r[1]),
             on_error=lambda m: show_error(self, "Print Error", m),
         )
@@ -1168,16 +1250,31 @@ class SettingsModule(QWidget):
         tcfg = dict((self._store_raw or {}).get("terminal_config") or {})
         tcfg["round_off_enabled"] = ro_en
         tcfg["round_off_mode"] = ro_mode
-        save_config({"receipt_footer": footer, "round_off_enabled": ro_en, "round_off_mode": ro_mode})
+        feats = dict(tcfg.get("features") or resolve_features(self._store_raw))
+        feats["require_customer_phone"] = self.rc_req_phone_cb.isChecked()
+        feats["require_customer_name"] = self.rc_req_name_cb.isChecked()
+        tcfg["features"] = feats
+        tpl_code = str(self.bill_tpl_cb.currentData() or "CLASSIC_THERMAL")
+        pol_txt = self.st_policy.toPlainText().strip()
+        save_config({
+            "receipt_footer": footer,
+            "round_off_enabled": ro_en,
+            "round_off_mode": ro_mode,
+            "store_features": feats,
+            "bill_template": tpl_code,
+            "bill_config": bcfg,
+            "return_policy_text": pol_txt,
+        })
+        notify_settings_changed()
         self._patch_store(
             {
                 "invoice_prefix": self.st_prefix.text().strip().upper() or "",
-                "bill_template": self.bill_tpl_cb.currentData(),
-                "return_policy_text": self.st_policy.toPlainText().strip(),
+                "bill_template": tpl_code,
+                "return_policy_text": pol_txt,
                 "bill_config": bcfg,
                 "terminal_config": tcfg,
             },
-            "Receipt template, round-off rules & field visibility saved.",
+            "Receipt template, round-off & checkout customer rules saved.",
         )
 
     def _save_whatsapp(self):
@@ -1288,9 +1385,18 @@ class SettingsModule(QWidget):
             set_cell(self.inv_tbl, i, 6, ist, color="#059669" if ist == "PAID" else "#D97706", bold=True)
 
     def _open_billing_portal(self):
-        base = (load_config().get("server_url") or "http://localhost:8010").rstrip("/")
-        QDesktopServices.openUrl(QUrl(f"{base}/settings?tab=subscription"))
-        show_info(self, "Billing Opened", "Complete payment in your browser, then click Refresh Status.")
+        portal_url = str((self._sub_data or {}).get("billing_portal_url") or "").strip()
+        if not portal_url:
+            base = (load_config().get("server_url") or "http://localhost:8010").rstrip("/")
+            if base.endswith("/api"):
+                base = base[:-4]
+            portal_url = f"{base}/billing"
+        QDesktopServices.openUrl(QUrl(portal_url))
+        show_info(
+            self,
+            "Billing Website Opened",
+            f"Opened your subscription portal in browser:\n{portal_url}\n\nAfter payment, click 'Refresh Status' here to unlock immediately.",
+        )
 
     def _pay_stripe(self):
         sub = self._sub_data.get("subscription") or {}
@@ -1324,7 +1430,7 @@ class SettingsModule(QWidget):
             if not val:
                 pill.setText("Not Selected")
                 pill.setStyleSheet(
-                    "background: #1C222D; color: #8B95A6; border: 1px solid #2E3646; "
+                    "background: #273549; color: #94A3B8; border: 1px solid #334155; "
                     "border-radius: 10px; padding: 2px 10px; font-size: 11px; font-weight: 500;"
                 )
                 return
@@ -1419,3 +1525,112 @@ class SettingsModule(QWidget):
             on_success=lambda r: show_info(self, "Cash Drawer", r[1]) if r[0] else show_error(self, "Drawer Failed", r[1]),
             printer_name=self.printer_cb.currentText().strip() or None,
         )
+
+    def _load_backup_status(self):
+        def fetch():
+            return api.get("/admin/backups/status/", timeout=10.0)
+
+        def on_ok(d):
+            if not isinstance(d, dict):
+                return
+            sched = d.get("auto_schedule") or "Daily 02:30 AM IST"
+            ret = int(d.get("retention_days") or 14)
+            latest = d.get("latest_server_backup") or {}
+            if latest.get("filename"):
+                kb = max(1, int(latest.get("size_bytes") or 0) // 1024)
+                ts = str(latest.get("created_at") or "")[:19].replace("T", " ")
+                self.backup_status_lbl.setText(
+                    f"Auto: {sched} ({ret}d rolling)  ·  Last Server DB: {latest['filename']} ({kb} KB · {ts})"
+                )
+            else:
+                self.backup_status_lbl.setText(
+                    f"Auto: {sched} ({ret}d rolling)  ·  No server DB dump yet — click 'Run Server Backup Now' to create one."
+                )
+
+        run_async(fetch, on_success=on_ok, on_error=lambda _: None)
+
+    def _download_cloud_backup(self):
+        from datetime import datetime
+        from pathlib import Path
+
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        default_name = str(Path.home() / f"exidash_store_backup_{stamp}.json.gz")
+        out_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Save Full Store Backup",
+            default_name,
+            "Compressed Backup (*.json.gz);;All Files (*)",
+        )
+        if not out_path:
+            return
+        self.btn_dl_cloud_bkp.setEnabled(False)
+
+        def fetch_and_save():
+            raw = api.download_bytes("/admin/backups/download/", timeout=60.0)
+            Path(out_path).write_bytes(raw)
+            return len(raw)
+
+        def on_ok(nbytes):
+            self.btn_dl_cloud_bkp.setEnabled(True)
+            self._load_backup_status()
+            kb = max(1, int(nbytes or 0) // 1024)
+            show_info(self, "Store Backup Saved", f"Full store backup downloaded successfully ({kb} KB):\n{out_path}")
+
+        def on_err(msg):
+            self.btn_dl_cloud_bkp.setEnabled(True)
+            show_error(self, "Backup Download Failed", str(msg))
+
+        run_async(fetch_and_save, on_success=on_ok, on_error=on_err)
+
+    def _backup_local_sqlite(self):
+        import sqlite3
+        from datetime import datetime
+        from pathlib import Path
+
+        src = get_offline_db_path()
+        if not src.exists():
+            show_error(self, "Local DB Not Found", f"No local offline database found at:\n{src}")
+            return
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        default_name = str(Path.home() / f"exidash_offline_db_{stamp}.db")
+        out_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Save Local Offline SQLite Backup",
+            default_name,
+            "SQLite Database (*.db);;All Files (*)",
+        )
+        if not out_path:
+            return
+        try:
+            with sqlite3.connect(str(src)) as src_conn, sqlite3.connect(out_path) as dst_conn:
+                src_conn.backup(dst_conn)
+            kb = max(1, Path(out_path).stat().st_size // 1024)
+            show_info(self, "Local DB Backup Saved", f"Atomic SQLite backup saved ({kb} KB):\n{out_path}")
+        except Exception as exc:
+            show_error(self, "Local Backup Failed", str(exc))
+
+    def _run_server_backup_now(self):
+        self.btn_run_srv_bkp.setEnabled(False)
+
+        def trigger():
+            return api.post("/admin/backups/run-now/", timeout=90.0)
+
+        def on_ok(res):
+            self.btn_run_srv_bkp.setEnabled(True)
+            self._load_backup_status()
+            pg = (res or {}).get("postgres_backup") or {}
+            snap = (res or {}).get("store_snapshot") or {}
+            parts = []
+            if pg.get("filename"):
+                parts.append(f"PostgreSQL DB: {pg['filename']} ({max(1, int(pg.get('size_bytes') or 0) // 1024)} KB)")
+            if snap.get("filename"):
+                parts.append(f"Store Snapshot: {snap['filename']} ({max(1, int(snap.get('size_bytes') or 0) // 1024)} KB)")
+            if (res or {}).get("postgres_warning"):
+                parts.append(f"Note: {res['postgres_warning']}")
+            show_info(self, "Server Backup Complete", "\n".join(parts) or "Backup completed successfully.")
+
+        def on_err(msg):
+            self.btn_run_srv_bkp.setEnabled(True)
+            show_error(self, "Server Backup Failed", str(msg))
+
+        run_async(trigger, on_success=on_ok, on_error=on_err)

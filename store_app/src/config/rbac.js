@@ -53,7 +53,13 @@ export function resolveStoreAppAccess(user) {
   const isInventoryOp = Boolean(isSupervisorOrAbove || role === 'INVENTORY_MANAGER' || role === 'EMPLOYEE');
 
   const sub = user?.subscription || null;
-  const subSuspended = sub?.status === 'SUSPENDED';
+  const subSuspended = Boolean(
+    sub?.is_locked ||
+    sub?.is_expired ||
+    sub?.is_suspended ||
+    sub?.status === 'SUSPENDED' ||
+    sub?.status === 'PAST_DUE'
+  );
 
   const canInbound = Boolean(!subSuspended && isInventoryOp);
   const canInventoryAudit = Boolean(!subSuspended && isInventoryOp);

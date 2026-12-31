@@ -575,6 +575,7 @@ class VendorViewSet(viewsets.ModelViewSet):
             store = Store.objects.filter(id=sid).first() if sid else getattr(request.user, 'store', None)
 
             settlement = VendorSettlement.objects.create(
+                tenant=getattr(store, 'tenant', None) or getattr(vendor, 'tenant', None),
                 settlement_number=settlement_uid,
                 vendor=vendor,
                 store=store,
@@ -597,6 +598,35 @@ class VendorViewSet(viewsets.ModelViewSet):
                 is_vendor_settled=True,
                 settlement=settlement
             )
+
+            # Sync Cash Drawer payout into active counter shift when paid in CASH
+            if str(payment_method or '').upper() == 'CASH' and store and paid_amount > Decimal('0.00'):
+                try:
+                    from core.accounting_services.shifts import record_shift_cash_movement
+                    record_shift_cash_movement(
+                        store=store,
+                        amount=paid_amount,
+                        tx_type='CASH_OUT',
+                        reason=f"[VSET#{settlement.id}] Consignment Payout: {vendor.name} ({settlement.settlement_number})",
+                        user=request.user,
+                        counter_name=str(request.data.get('counter_name') or '').strip() or None,
+                    )
+                except Exception:
+                    pass
+
+            try:
+                from core.utils.audit import record_audit_log
+                record_audit_log(
+                    action='VENDOR_SETTLEMENT',
+                    summary=f'Settled ₹{paid_amount:.2f} with partner {vendor.name} ({settled_count} items, store comm ₹{total_commission:.2f})',
+                    request=request,
+                    store=store,
+                    target_model='VendorSettlement',
+                    target_id=settlement.settlement_number,
+                    changes={'gross': float(total_sales), 'commission': float(total_commission), 'paid': float(paid_amount), 'method': payment_method},
+                )
+            except Exception:
+                pass
 
             return Response({
                 'message': f'Successfully settled ₹{paid_amount} with {vendor.name}.',

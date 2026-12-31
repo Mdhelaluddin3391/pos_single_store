@@ -214,7 +214,7 @@ export default function InlineDatePicker({
       {/* 1. Header & Live Date Summary */}
       <View style={styles.headerRow}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
-          <CalendarIcon size={18} color="#00E676" />
+          <CalendarIcon size={18} color="#4ADE80" />
           <View>
             <Text style={styles.titleText}>
               {title || (isMfgMode ? 'Manufacturing Date (MFD)' : 'Expiry Date')}
@@ -273,7 +273,7 @@ export default function InlineDatePicker({
       {/* 3. Quick Preset Chips */}
       <View style={styles.presetsSection}>
         <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 6, gap: 5 }}>
-          <Clock size={12} color="#00E676" />
+          <Clock size={12} color="#4ADE80" />
           <Text style={styles.sectionLabel}>Quick Presets:</Text>
         </View>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipsScroll}>
@@ -435,7 +435,7 @@ export default function InlineDatePicker({
 
 const styles = StyleSheet.create({
   container: {
-    backgroundColor: '#1E1E1E',
+    backgroundColor: '#1E293B',
     borderRadius: 12,
     padding: 14,
     borderWidth: 1,
@@ -485,8 +485,8 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   selectedBannerActive: {
-    backgroundColor: '#00E67612',
-    borderColor: '#00E676',
+    backgroundColor: '#4ADE8012',
+    borderColor: '#4ADE80',
   },
   selectedBannerInvalid: {
     backgroundColor: '#EF444415',
@@ -506,7 +506,7 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   timeDifferenceText: {
-    color: '#00E676',
+    color: '#4ADE80',
     fontSize: 12,
     fontWeight: '600',
     marginTop: 3,
@@ -515,7 +515,7 @@ const styles = StyleSheet.create({
     width: 28,
     height: 28,
     borderRadius: 14,
-    backgroundColor: '#00E676',
+    backgroundColor: '#4ADE80',
     justifyContent: 'center',
     alignItems: 'center',
     marginLeft: 8,
@@ -524,7 +524,7 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   sectionLabel: {
-    color: '#00E676',
+    color: '#4ADE80',
     fontSize: 11,
     fontWeight: '700',
     textTransform: 'uppercase',
@@ -544,7 +544,7 @@ const styles = StyleSheet.create({
     borderRadius: 8,
   },
   presetChipText: {
-    color: '#00E676',
+    color: '#4ADE80',
     fontSize: 11,
     fontWeight: '700',
   },
@@ -564,7 +564,7 @@ const styles = StyleSheet.create({
     letterSpacing: 0.5,
   },
   pickerRowValue: {
-    color: '#00E676',
+    color: '#4ADE80',
     fontSize: 12,
     fontWeight: '700',
   },
@@ -578,8 +578,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   pillActive: {
-    backgroundColor: '#00E676',
-    borderColor: '#00E676',
+    backgroundColor: '#4ADE80',
+    borderColor: '#4ADE80',
   },
   pillText: {
     color: '#CCCCCC',
@@ -610,11 +610,11 @@ const styles = StyleSheet.create({
   },
   specialDayPill: {
     paddingHorizontal: 12,
-    borderColor: '#00E67650',
+    borderColor: '#4ADE8050',
     backgroundColor: '#1E2D24',
   },
   specialDayPillText: {
-    color: '#00E676',
+    color: '#4ADE80',
     fontWeight: '700',
     fontSize: 12,
   },

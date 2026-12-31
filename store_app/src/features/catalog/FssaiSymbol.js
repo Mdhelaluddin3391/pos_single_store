@@ -2,7 +2,7 @@ import React from 'react';
 import { View } from 'react-native';
 
 export default function FssaiSymbol({ isVeg, size = 15 }) {
-  const color = isVeg ? '#00E676' : '#EF4444';
+  const color = isVeg ? '#4ADE80' : '#EF4444';
   const innerSize = Math.max(5, Math.round(size * 0.45));
   return (
     <View

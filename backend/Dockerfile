@@ -12,11 +12,16 @@ RUN apt-get update && apt-get install -y \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
+# Install pg_dump client for automatic nightly PostgreSQL backups
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    postgresql-client \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY . .
 
 # Create a non-root user with a valid home directory for security & clean runtime
 RUN addgroup --system appgroup && adduser --system --home /home/appuser --ingroup appgroup appuser
-RUN mkdir -p /home/appuser /app/static /app/media && chown -R appuser:appgroup /home/appuser /app
+RUN mkdir -p /home/appuser /app/static /app/media /app/backups/db /app/backups/stores && chown -R appuser:appgroup /home/appuser /app
 ENV HOME=/home/appuser
 USER appuser
 

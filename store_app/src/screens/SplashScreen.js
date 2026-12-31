@@ -36,11 +36,11 @@ export default function SplashScreen() {
     <View style={styles.container}>
       <Animated.View style={[styles.logoContainer, { transform: [{ scale: scaleValue }], opacity: opacityValue }]}>
         <View style={styles.iconWrapper}>
-          <PackageSearch size={64} color="#00E676" strokeWidth={2.5} />
+          <PackageSearch size={64} color="#4ADE80" strokeWidth={2.5} />
         </View>
         <Text style={styles.brandName}>
           <Text style={{ color: '#FFFFFF' }}>ExiDash </Text>
-          <Text style={{ color: '#00E676' }}>Store</Text>
+          <Text style={{ color: '#4ADE80' }}>Store</Text>
         </Text>
         <Text style={styles.tagline}>{randomTag}</Text>
       </Animated.View>

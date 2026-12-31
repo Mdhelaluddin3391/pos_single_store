@@ -413,7 +413,7 @@ export default function UniversalScanner({
           className="absolute right-2 top-1/2 -translate-y-1/2 p-2 bg-scanner-accent/20 rounded-lg active:opacity-70"
           activeOpacity={0.7}
         >
-          <Camera size={24} color="#00E676" />
+          <Camera size={24} color="#4ADE80" />
         </TouchableOpacity>
       )}
 
@@ -432,7 +432,7 @@ export default function UniversalScanner({
 
           {!permission ? (
             <View style={styles.centerContainer}>
-              <ActivityIndicator size="large" color="#00E676" />
+              <ActivityIndicator size="large" color="#4ADE80" />
               <Text style={styles.initializingText}>Checking camera access...</Text>
             </View>
           ) : !permission.granted ? (
@@ -481,7 +481,7 @@ export default function UniversalScanner({
               {/* Loading overlay while camera initializes (or recovery button if CameraX stalled) */}
               {(!isModalReady || !isCameraReady) && !cameraError && (
                 <View style={styles.loadingOverlay} pointerEvents={cameraStalled ? 'auto' : 'none'}>
-                  <ActivityIndicator size="large" color="#00E676" />
+                  <ActivityIndicator size="large" color="#4ADE80" />
                   <Text style={styles.loadingText}>
                     {cameraStalled ? 'Camera preview paused or blocked' : 'Initializing camera...'}
                   </Text>
@@ -542,7 +542,7 @@ export default function UniversalScanner({
                   >
                     {scanMethod === 'AUTO' ? (
                       <>
-                        <Sparkles size={14} color="#00E676" style={{ marginRight: 5 }} />
+                        <Sparkles size={14} color="#4ADE80" style={{ marginRight: 5 }} />
                         <Text style={styles.modeSwitchTextAuto}>Auto Scan</Text>
                       </>
                     ) : (
@@ -610,7 +610,7 @@ export default function UniversalScanner({
                       <View style={styles.triggerShutterInner}>
                         <ScanBarcode 
                           size={28} 
-                          color={isArmed ? "#000" : "#00E676"} 
+                          color={isArmed ? "#000" : "#4ADE80"} 
                         />
                         <Text style={[
                           styles.triggerShutterText,
@@ -625,7 +625,7 @@ export default function UniversalScanner({
                   {/* Scanned Feedback Toast or Status Hint */}
                   {scannedFeedback ? (
                     <View style={styles.scannedSuccessPill}>
-                      <CheckCircle2 size={16} color="#00E676" style={{ marginRight: 6 }} />
+                      <CheckCircle2 size={16} color="#4ADE80" style={{ marginRight: 6 }} />
                       <Text style={styles.scannedSuccessText} numberOfLines={1}>
                         Scanned: {scannedFeedback}
                       </Text>
@@ -718,7 +718,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#00E676',
+    backgroundColor: '#4ADE80',
     paddingVertical: 14,
     paddingHorizontal: 28,
     borderRadius: 12,
@@ -769,7 +769,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
   },
   permBtn: {
-    backgroundColor: '#00E676',
+    backgroundColor: '#4ADE80',
     paddingVertical: 13,
     paddingHorizontal: 32,
     borderRadius: 12,
@@ -817,7 +817,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(20, 20, 20, 0.75)',
   },
   modeSwitchPillAuto: {
-    borderColor: '#00E676',
+    borderColor: '#4ADE80',
     backgroundColor: 'rgba(0, 230, 118, 0.12)',
   },
   modeSwitchPillTrigger: {
@@ -825,7 +825,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(96, 165, 250, 0.12)',
   },
   modeSwitchTextAuto: {
-    color: '#00E676',
+    color: '#4ADE80',
     fontSize: 13,
     fontWeight: '700',
     letterSpacing: 0.3,
@@ -860,17 +860,17 @@ const styles = StyleSheet.create({
     borderRadius: 26,
     backgroundColor: 'rgba(0, 230, 118, 0.15)',
     borderWidth: 2,
-    borderColor: '#00E676',
+    borderColor: '#4ADE80',
     justifyContent: 'center',
     alignItems: 'center',
-    shadowColor: '#00E676',
+    shadowColor: '#4ADE80',
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.35,
     shadowRadius: 8,
     elevation: 6,
   },
   triggerShutterBtnArmed: {
-    backgroundColor: '#00E676',
+    backgroundColor: '#4ADE80',
     borderColor: '#FFF',
   },
   triggerShutterInner: {
@@ -879,7 +879,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   triggerShutterText: {
-    color: '#00E676',
+    color: '#4ADE80',
     fontSize: 14,
     fontWeight: '800',
     letterSpacing: 0.8,
@@ -908,10 +908,10 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     borderRadius: 18,
     borderWidth: 1,
-    borderColor: '#00E676',
+    borderColor: '#4ADE80',
   },
   scannedSuccessText: {
-    color: '#00E676',
+    color: '#4ADE80',
     fontSize: 13,
     fontWeight: '700',
     maxWidth: 240,

@@ -139,9 +139,9 @@ export default function StorePricingPage() {
   const previewPct = previewSp > 0 ? (previewMargin / previewSp) * 100 : 0;
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: '#0E1116' }}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: '#0F172A' }}>
       {/* Header */}
-      <View style={{ paddingHorizontal: 18, paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: '#232936', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+      <View style={{ paddingHorizontal: 18, paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: '#334155', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
         <View style={{ flexDirection: 'row', alignItems: 'center' }}>
           <IndianRupee size={20} color="#4ADE80" />
           <View style={{ marginLeft: 10 }}>
@@ -150,7 +150,7 @@ export default function StorePricingPage() {
           </View>
         </View>
         {hasSearched && (
-          <TouchableOpacity onPress={handleClear} style={{ paddingHorizontal: 10, paddingVertical: 6, backgroundColor: '#151921', borderRadius: 10, borderWidth: 1, borderColor: '#232936', flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+          <TouchableOpacity onPress={handleClear} style={{ paddingHorizontal: 10, paddingVertical: 6, backgroundColor: '#1E293B', borderRadius: 10, borderWidth: 1, borderColor: '#334155', flexDirection: 'row', alignItems: 'center', gap: 4 }}>
             <RotateCcw size={13} color="#94A3B8" />
             <Text style={{ color: '#CBD5E1', fontSize: 11, fontWeight: '700' }}>Clear</Text>
           </TouchableOpacity>
@@ -184,7 +184,7 @@ export default function StorePricingPage() {
 
       {!hasSearched ? (
         <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 32 }}>
-          <View style={{ width: 64, height: 64, borderRadius: 18, backgroundColor: '#151921', borderWidth: 1, borderColor: '#232936', alignItems: 'center', justifyContent: 'center', marginBottom: 14 }}>
+          <View style={{ width: 64, height: 64, borderRadius: 18, backgroundColor: '#1E293B', borderWidth: 1, borderColor: '#334155', alignItems: 'center', justifyContent: 'center', marginBottom: 14 }}>
             <ScanBarcode size={30} color="#4ADE80" />
           </View>
           <Text style={{ color: '#F8FAFC', fontSize: 15.5, fontWeight: '800', textAlign: 'center', marginBottom: 6 }}>
@@ -202,7 +202,7 @@ export default function StorePricingPage() {
           keyExtractor={(item, idx) => String(item.id || idx)}
           contentContainerStyle={{ padding: 16, paddingBottom: 40 }}
           ListEmptyComponent={
-            <View style={{ backgroundColor: '#151921', borderRadius: 12, padding: 20, borderWidth: 1, borderColor: '#232936', alignItems: 'center' }}>
+            <View style={{ backgroundColor: '#1E293B', borderRadius: 12, padding: 20, borderWidth: 1, borderColor: '#334155', alignItems: 'center' }}>
               <Text style={{ color: '#94A3B8', fontSize: 13, fontWeight: '700' }}>No matching products found.</Text>
               <Text style={{ color: '#64748B', fontSize: 11.5, marginTop: 4, textAlign: 'center' }}>
                 Register new products in the Products screen first.
@@ -219,7 +219,7 @@ export default function StorePricingPage() {
               <TouchableOpacity
                 onPress={() => openEditor(item)}
                 activeOpacity={0.82}
-                style={{ backgroundColor: '#151921', borderRadius: 12, padding: 14, borderWidth: 1, borderColor: '#232936', marginBottom: 10 }}
+                style={{ backgroundColor: '#1E293B', borderRadius: 12, padding: 14, borderWidth: 1, borderColor: '#334155', marginBottom: 10 }}
               >
                 <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 8 }}>
                   <View style={{ flex: 1, marginRight: 10 }}>
@@ -233,7 +233,7 @@ export default function StorePricingPage() {
                   <Text style={{ color: '#4ADE80', fontSize: 16, fontWeight: '900' }}>{fmt(sp)}</Text>
                 </View>
 
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between', paddingTop: 6, borderTopWidth: 1, borderTopColor: '#232936' }}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', paddingTop: 6, borderTopWidth: 1, borderTopColor: '#334155' }}>
                   <Text style={{ color: '#94A3B8', fontSize: 11.5 }}>MRP: {fmt(mrp)}</Text>
                   <Text style={{ color: '#94A3B8', fontSize: 11.5 }}>Cost: {fmt(cost)}</Text>
                   <Text style={{ color: pct === null ? '#64748B' : margin >= 0 ? '#4ADE80' : '#F87171', fontSize: 11.5, fontWeight: '700' }}>
@@ -249,7 +249,7 @@ export default function StorePricingPage() {
       {/* Edit Price Modal */}
       <Modal visible={Boolean(editing)} transparent animationType="fade" onRequestClose={() => setEditing(null)}>
         <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.78)', justifyContent: 'center', padding: 20 }}>
-          <View style={{ backgroundColor: '#151921', borderRadius: 16, padding: 20, borderWidth: 1, borderColor: '#232936' }}>
+          <View style={{ backgroundColor: '#1E293B', borderRadius: 16, padding: 20, borderWidth: 1, borderColor: '#334155' }}>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
               <Text style={{ color: '#F8FAFC', fontSize: 16, fontWeight: '800', flex: 1 }} numberOfLines={2}>
                 {editing?.name}
@@ -273,12 +273,12 @@ export default function StorePricingPage() {
                   value={val}
                   onChangeText={setter}
                   keyboardType="decimal-pad"
-                  style={{ backgroundColor: '#0C0F14', borderWidth: 1, borderColor: '#232936', borderRadius: 10, padding: 11, color: '#F8FAFC', fontSize: 16, fontWeight: '700' }}
+                  style={{ backgroundColor: '#162033', borderWidth: 1, borderColor: '#334155', borderRadius: 10, padding: 11, color: '#F8FAFC', fontSize: 16, fontWeight: '700' }}
                 />
               </View>
             ))}
 
-            <View style={{ backgroundColor: '#0C0F14', borderRadius: 10, padding: 10, flexDirection: 'row', justifyContent: 'space-between', marginBottom: 16 }}>
+            <View style={{ backgroundColor: '#162033', borderRadius: 10, padding: 10, flexDirection: 'row', justifyContent: 'space-between', marginBottom: 16 }}>
               <Text style={{ color: '#94A3B8', fontSize: 12 }}>Estimated Margin</Text>
               <Text style={{ color: previewMargin >= 0 ? '#4ADE80' : '#F87171', fontSize: 13, fontWeight: '800' }}>
                 {fmt(previewMargin)} ({previewPct.toFixed(1)}%)

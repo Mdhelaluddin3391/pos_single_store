@@ -12,9 +12,66 @@ from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework_simplejwt.serializers import TokenRefreshSerializer
+from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
+from rest_framework_simplejwt.views import TokenRefreshView
 
 from core.utils.stores import resolve_authorized_store_id
+
+
+def next_1am_ist_utc() -> datetime.datetime:
+    """Return the exact next 01:00:00 AM IST cutoff as a UTC-aware datetime."""
+    ist_now = timezone.localtime(timezone.now())
+    cutoff_ist = ist_now.replace(hour=1, minute=0, second=0, microsecond=0)
+    if ist_now >= cutoff_ist:
+        cutoff_ist = cutoff_ist + datetime.timedelta(days=1)
+    return cutoff_ist.astimezone(datetime.timezone.utc)
+
+
+def apply_store_app_1am_expiry(refresh: RefreshToken) -> tuple[str, datetime.datetime]:
+    """Cap both Refresh and Access tokens of a Store App session to the next 1:00 AM IST."""
+    exp_utc = next_1am_ist_utc()
+    exp_ts = int(exp_utc.timestamp())
+    refresh['client'] = 'store_app'
+    refresh['store_app_exp'] = exp_ts
+    refresh['exp'] = exp_ts
+    access = refresh.access_token
+    access['client'] = 'store_app'
+    access['store_app_exp'] = exp_ts
+    access['exp'] = min(int(access['exp']), exp_ts)
+    return str(access), exp_utc
+
+
+class StoreAwareTokenRefreshSerializer(TokenRefreshSerializer):
+    """Preserve the 1:00 AM IST hard expiry ceiling when a Store App refreshes its access token."""
+
+    def validate(self, attrs):
+        refresh_in = self.token_class(attrs['refresh'])
+        store_app_exp = refresh_in.get('store_app_exp')
+        data = super().validate(attrs)
+        if store_app_exp:
+            exp_ts = int(store_app_exp)
+            if int(time.time()) >= exp_ts:
+                from rest_framework_simplejwt.exceptions import InvalidToken
+                raise InvalidToken('Daily 1:00 AM security logout — please sign in again.')
+            if data.get('access'):
+                acc = AccessToken(data['access'])
+                acc['client'] = 'store_app'
+                acc['store_app_exp'] = exp_ts
+                acc['exp'] = min(int(acc['exp']), exp_ts)
+                data['access'] = str(acc)
+            if data.get('refresh'):
+                ref = RefreshToken(data['refresh'])
+                ref['client'] = 'store_app'
+                ref['store_app_exp'] = exp_ts
+                ref['exp'] = min(int(ref['exp']), exp_ts)
+                data['refresh'] = str(ref)
+            data['session_expires_at'] = datetime.datetime.fromtimestamp(exp_ts, tz=datetime.timezone.utc).isoformat()
+        return data
+
+
+class StoreAwareTokenRefreshView(TokenRefreshView):
+    serializer_class = StoreAwareTokenRefreshSerializer
 
 ALLOWED_STORE_APP_ROLES = {
     'ADMIN',
@@ -283,6 +340,18 @@ class StoreAppPairLoginView(APIView):
             cache.delete(otp_key)
             return Response({'error': 'Paired store no longer exists.'}, status=status.HTTP_404_NOT_FOUND)
 
+        if store.tenant_id:
+            from saas.entitlements import compute_subscription_timing, get_tenant_subscription
+            sub = get_tenant_subscription(store.tenant_id, auto_create=False)
+            if not sub or compute_subscription_timing(sub).get('is_locked'):
+                return Response(
+                    {
+                        'error': 'Store subscription is expired or suspended. Renew on Desktop POS → Settings → Plan & Billing.',
+                        'code': 'SUBSCRIPTION_LOCKED',
+                    },
+                    status=status.HTTP_402_PAYMENT_REQUIRED,
+                )
+
         user = User.objects.filter(email__iexact=email, is_active=True).first()
         if not user:
             record['attempts'] = attempts
@@ -351,15 +420,17 @@ class StoreAppPairLoginView(APIView):
         refresh['designation'] = getattr(user, 'designation', '') or ''
         refresh['paired_counter'] = counter_name
         refresh['device_id'] = device_id
+        access_str, exp_utc = apply_store_app_1am_expiry(refresh)
 
         from .serializers import UserSerializer
         user_data = UserSerializer(user).data
 
         return Response({
             'message': 'Store App paired successfully.',
-            'token': str(refresh.access_token),
-            'access': str(refresh.access_token),
+            'token': access_str,
+            'access': access_str,
             'refresh': str(refresh),
+            'session_expires_at': exp_utc.isoformat(),
             'device_id': device_id,
             'counter_name': counter_name,
             'counter_slug': counter_slug,

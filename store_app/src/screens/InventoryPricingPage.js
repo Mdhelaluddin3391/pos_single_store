@@ -277,9 +277,9 @@ export default function InventoryPricingPage() {
   };
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: '#0E1116' }}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: '#0F172A' }}>
       {/* Header */}
-      <View style={{ backgroundColor: '#151921', borderBottomWidth: 1, borderBottomColor: '#232936', paddingHorizontal: 16, paddingVertical: 14 }}>
+      <View style={{ backgroundColor: '#1E293B', borderBottomWidth: 1, borderBottomColor: '#334155', paddingHorizontal: 16, paddingVertical: 14 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
             <View style={{ width: 38, height: 38, borderRadius: 10, backgroundColor: 'rgba(192,132,252,0.14)', borderWidth: 1, borderColor: 'rgba(192,132,252,0.3)', alignItems: 'center', justifyContent: 'center' }}>
@@ -295,7 +295,7 @@ export default function InventoryPricingPage() {
             </View>
           </View>
           {cycleItem && activeTab === 'CYCLE' && (
-            <TouchableOpacity onPress={handleClearCycle} style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: '#0C0F14', borderWidth: 1, borderColor: '#232936', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, gap: 4 }}>
+            <TouchableOpacity onPress={handleClearCycle} style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: '#162033', borderWidth: 1, borderColor: '#334155', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, gap: 4 }}>
               <RotateCcw size={12} color="#F87171" />
               <Text style={{ color: '#F87171', fontSize: 11, fontWeight: '700' }}>Clear</Text>
             </TouchableOpacity>
@@ -303,7 +303,7 @@ export default function InventoryPricingPage() {
         </View>
 
         {isBinTrackingEnabled && (
-          <View style={{ flexDirection: 'row', backgroundColor: '#0C0F14', padding: 4, borderRadius: 10, borderWidth: 1, borderColor: '#232936', marginTop: 12 }}>
+          <View style={{ flexDirection: 'row', backgroundColor: '#162033', padding: 4, borderRadius: 10, borderWidth: 1, borderColor: '#334155', marginTop: 12 }}>
             <TouchableOpacity
               onPress={() => setActiveTab('CYCLE')}
               style={{ flex: 1, paddingVertical: 8, borderRadius: 8, backgroundColor: activeTab === 'CYCLE' ? '#7E22CE' : 'transparent', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 }}
@@ -325,7 +325,7 @@ export default function InventoryPricingPage() {
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16, paddingBottom: 70 }} keyboardShouldPersistTaps="handled">
         {activeTab === 'CYCLE' ? (
           <View>
-            <View style={{ backgroundColor: '#151921', padding: 14, borderRadius: 14, borderWidth: 1, borderColor: '#232936', marginBottom: 14 }}>
+            <View style={{ backgroundColor: '#1E293B', padding: 14, borderRadius: 14, borderWidth: 1, borderColor: '#334155', marginBottom: 14 }}>
               <UniversalScanner
                 value={cycleBarcode}
                 onChangeText={setCycleBarcode}
@@ -345,7 +345,7 @@ export default function InventoryPricingPage() {
             </View>
 
             {!cycleItem && !loading && (
-              <View style={{ backgroundColor: '#151921', borderRadius: 14, padding: 24, borderWidth: 1, borderColor: '#232936', alignItems: 'center' }}>
+              <View style={{ backgroundColor: '#1E293B', borderRadius: 14, padding: 24, borderWidth: 1, borderColor: '#334155', alignItems: 'center' }}>
                 <RefreshCcw size={30} color="#C084FC" style={{ marginBottom: 10 }} />
                 <Text style={{ color: '#F8FAFC', fontSize: 14.5, fontWeight: '800', marginBottom: 4 }}>Scan Any Item to Audit</Text>
                 <Text style={{ color: '#64748B', fontSize: 12, textAlign: 'center', lineHeight: 18 }}>
@@ -355,9 +355,9 @@ export default function InventoryPricingPage() {
             )}
 
             {cycleItem && (
-              <View style={{ backgroundColor: '#151921', borderRadius: 14, padding: 16, borderWidth: 1, borderColor: '#232936' }}>
+              <View style={{ backgroundColor: '#1E293B', borderRadius: 14, padding: 16, borderWidth: 1, borderColor: '#334155' }}>
                 {/* Product Header */}
-                <View style={{ borderBottomWidth: 1, borderBottomColor: '#232936', paddingBottom: 12, marginBottom: 14 }}>
+                <View style={{ borderBottomWidth: 1, borderBottomColor: '#334155', paddingBottom: 12, marginBottom: 14 }}>
                   <Text style={{ color: '#F8FAFC', fontSize: 16.5, fontWeight: '800' }}>{cycleItem.product?.name}</Text>
                   <Text style={{ color: '#94A3B8', fontSize: 11.5, marginTop: 2 }}>
                     GTIN: {cycleItem.product?.barcode || '—'} · SKU: {cycleItem.product?.sku || '—'}
@@ -391,9 +391,9 @@ export default function InventoryPricingPage() {
                           key={b.id || idx}
                           onPress={() => applySelectedBatch(b)}
                           style={{
-                            backgroundColor: active ? 'rgba(192,132,252,0.12)' : '#0C0F14',
+                            backgroundColor: active ? 'rgba(192,132,252,0.12)' : '#162033',
                             borderWidth: 1,
-                            borderColor: active ? '#C084FC' : expBad ? '#7F1D1D' : '#232936',
+                            borderColor: active ? '#C084FC' : expBad ? '#7F1D1D' : '#334155',
                             borderRadius: 10,
                             padding: 11,
                             marginBottom: 8,
@@ -436,7 +436,7 @@ export default function InventoryPricingPage() {
                     </TouchableOpacity>
                   </View>
                 ) : (
-                  <View style={{ backgroundColor: '#0C0F14', borderRadius: 10, padding: 10, borderWidth: 1, borderColor: '#232936', marginBottom: 14 }}>
+                  <View style={{ backgroundColor: '#162033', borderRadius: 10, padding: 10, borderWidth: 1, borderColor: '#334155', marginBottom: 14 }}>
                     <Text style={{ color: '#94A3B8', fontSize: 11.5 }}>
                       No separate batch records yet. Saving an Exact Count above 0 creates a tracked FIFO batch automatically.
                     </Text>
@@ -454,7 +454,7 @@ export default function InventoryPricingPage() {
                       <TouchableOpacity
                         key={act.id}
                         onPress={() => setAdjustAction(act.id)}
-                        style={{ flex: 1, paddingVertical: 9, borderRadius: 9, borderWidth: 1, borderColor: active ? '#C084FC' : '#232936', backgroundColor: active ? 'rgba(192,132,252,0.16)' : '#0C0F14', alignItems: 'center' }}
+                        style={{ flex: 1, paddingVertical: 9, borderRadius: 9, borderWidth: 1, borderColor: active ? '#C084FC' : '#334155', backgroundColor: active ? 'rgba(192,132,252,0.16)' : '#162033', alignItems: 'center' }}
                       >
                         <Text style={{ color: active ? '#E9D5FF' : '#94A3B8', fontSize: 11.5, fontWeight: '700' }}>{act.label}</Text>
                       </TouchableOpacity>
@@ -473,7 +473,7 @@ export default function InventoryPricingPage() {
                   keyboardType="decimal-pad"
                   placeholder="0"
                   placeholderTextColor="#475569"
-                  style={{ backgroundColor: '#0C0F14', borderWidth: 1, borderColor: '#232936', borderRadius: 10, padding: 12, color: '#F8FAFC', fontSize: 19, fontWeight: '800', textAlign: 'center', marginBottom: 12 }}
+                  style={{ backgroundColor: '#162033', borderWidth: 1, borderColor: '#334155', borderRadius: 10, padding: 12, color: '#F8FAFC', fontSize: 19, fontWeight: '800', textAlign: 'center', marginBottom: 12 }}
                 />
 
                 {/* Batch / Item Expiry Date Picker */}
@@ -520,7 +520,7 @@ export default function InventoryPricingPage() {
           </View>
         ) : (
           <View>
-            <View style={{ backgroundColor: '#151921', padding: 14, borderRadius: 14, borderWidth: 1, borderColor: '#232936', marginBottom: 14 }}>
+            <View style={{ backgroundColor: '#1E293B', padding: 14, borderRadius: 14, borderWidth: 1, borderColor: '#334155', marginBottom: 14 }}>
               <UniversalScanner
                 value={binBarcode}
                 onChangeText={setBinBarcode}
@@ -540,7 +540,7 @@ export default function InventoryPricingPage() {
             </View>
 
             {binItems.map((item, idx) => (
-              <View key={idx} style={{ backgroundColor: '#151921', padding: 14, borderRadius: 12, borderWidth: 1, borderColor: '#232936', marginBottom: 10, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+              <View key={idx} style={{ backgroundColor: '#1E293B', padding: 14, borderRadius: 12, borderWidth: 1, borderColor: '#334155', marginBottom: 10, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                 <View style={{ flex: 1, marginRight: 10 }}>
                   <Text style={{ color: '#F8FAFC', fontSize: 14, fontWeight: '700' }}>{item.product_name}</Text>
                   <Text style={{ color: '#94A3B8', fontSize: 11, marginTop: 2 }}>SKU: {item.product_sku || item.product_barcode}</Text>
@@ -575,7 +575,7 @@ export default function InventoryPricingPage() {
       {/* Move Bin Modal */}
       <Modal visible={moveModalVisible} animationType="slide" transparent onRequestClose={() => setMoveModalVisible(false)}>
         <View style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.8)' }}>
-          <View style={{ backgroundColor: '#151921', borderTopWidth: 1, borderTopColor: '#232936', borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 20, paddingBottom: 34 }}>
+          <View style={{ backgroundColor: '#1E293B', borderTopWidth: 1, borderTopColor: '#334155', borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 20, paddingBottom: 34 }}>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
               <View>
                 <Text style={{ color: '#F8FAFC', fontSize: 16, fontWeight: '800' }}>Move Item to New Bin</Text>
@@ -588,7 +588,7 @@ export default function InventoryPricingPage() {
               value={moveQty}
               onChangeText={setMoveQty}
               keyboardType="decimal-pad"
-              style={{ backgroundColor: '#0C0F14', borderWidth: 1, borderColor: '#232936', borderRadius: 10, padding: 12, color: '#F8FAFC', fontSize: 17, fontWeight: '800', textAlign: 'center', marginBottom: 14 }}
+              style={{ backgroundColor: '#162033', borderWidth: 1, borderColor: '#334155', borderRadius: 10, padding: 12, color: '#F8FAFC', fontSize: 17, fontWeight: '800', textAlign: 'center', marginBottom: 14 }}
             />
             <Text style={{ color: '#CBD5E1', fontSize: 12, fontWeight: '700', marginBottom: 6 }}>Target Bin Barcode</Text>
             <UniversalScanner value={targetBin} onChangeText={setTargetBin} onSubmit={performMove} placeholder="Scan target bin..." icon={Box} />

@@ -132,43 +132,57 @@ def send_daily_vendor_sales_digest_task(target_date_str=None):
         return 0
 
 @shared_task(ignore_result=True)
-def sync_rider_locations_to_db_task():
-    """
-    Periodic background task: Flushes cached rider locations from Redis to PostgreSQL
-    in a single efficient batch update, avoiding hundreds of writes per second.
-    """
+def cleanup_expired_auth_data_task():
+    """Nightly Celery Beat task (3:00 AM IST): purges expired JWT blacklist rows and Django sessions to prevent DB bloat."""
     try:
-        from delivery.models import RiderProfile
-        # Redis key pattern for live rider locations: rider_loc_<id>
-        # Scanned and updated in bulk
-        rider_profiles = list(
-            RiderProfile.objects.filter(user__is_active=True, is_online=True)
-            .only('id', 'user_id', 'current_latitude', 'current_longitude')
-        )
-        if not rider_profiles:
-            return 0
-        cache_keys = [f"rider_loc_{p.user_id}" for p in rider_profiles]
-        cached_map = cache.get_many(cache_keys) if hasattr(cache, 'get_many') else {
-            k: cache.get(k) for k in cache_keys
-        }
-        updated_profiles = []
-        for profile in rider_profiles:
-            cached_loc = cached_map.get(f"rider_loc_{profile.user_id}")
-            if cached_loc and isinstance(cached_loc, dict):
-                lat = cached_loc.get('lat')
-                lng = cached_loc.get('lng')
-                if lat and lng and (profile.current_latitude != lat or profile.current_longitude != lng):
-                    profile.current_latitude = lat
-                    profile.current_longitude = lng
-                    updated_profiles.append(profile)
-        
-        if updated_profiles:
-            RiderProfile.objects.bulk_update(updated_profiles, ['current_latitude', 'current_longitude'], batch_size=100)
-            logger.info(f"Batched {len(updated_profiles)} rider locations from Redis to DB.")
-        return len(updated_profiles)
-    except Exception as e:
-        logger.error(f"Error in sync_rider_locations_to_db_task: {e}")
-        return 0
+        from django.core.management import call_command
+        call_command('flushexpiredtokens')
+        call_command('clearsessions')
+        logger.info("Nightly auth cleanup completed (expired JWT tokens & sessions flushed).")
+        return True
+    except Exception as exc:
+        logger.error(f"Error in cleanup_expired_auth_data_task: {exc}")
+        return False
+
+
+@shared_task(ignore_result=True)
+def daily_database_backup_task():
+    """Nightly Celery Beat task (2:30 AM IST): runs compressed PostgreSQL pg_dump with rolling retention."""
+    try:
+        from core.backup_service import run_full_postgres_backup
+        res = run_full_postgres_backup()
+        logger.info(f"Nightly DB backup finished: {res.get('filename')} ({res.get('size_bytes')} bytes)")
+        return res
+    except Exception as exc:
+        logger.error(f"Error in daily_database_backup_task: {exc}")
+        return {'error': str(exc)}
+
+
+@shared_task(ignore_result=True)
+def expire_store_app_sessions_1am_task():
+    """Nightly Celery Beat task (1:00 AM IST): disconnects all paired Store App counter sessions for fresh morning login."""
+    try:
+        from warehouse.models import Store
+        from orders.models import PosTerminal
+
+        cleared_stores = 0
+        for store_id in Store.objects.values_list('id', flat=True):
+            dev_key = f'store_paired_devices:{store_id}'
+            devices = cache.get(dev_key)
+            if isinstance(devices, list) and devices:
+                for d in devices:
+                    did = d.get('device_id')
+                    if did:
+                        cache.set(f'revoked_pair_device:{did}', True, timeout=12 * 3600)
+                cache.delete(dev_key)
+                cleared_stores += 1
+            for tid in PosTerminal.objects.filter(store_id=store_id).values_list('terminal_id', flat=True):
+                cache.delete(f'store_term_session:{store_id}:{tid}')
+        logger.info(f"[1AM-LOGOUT] Cleared paired Store App sessions for {cleared_stores} store(s).")
+        return {'cleared_stores': cleared_stores}
+    except Exception as exc:
+        logger.error(f"Error in expire_store_app_sessions_1am_task: {exc}")
+        return {'error': str(exc)}
 
 @shared_task(ignore_result=True)
 def send_order_bill_notification_task(order_id, event_type='CONFIRMED'):

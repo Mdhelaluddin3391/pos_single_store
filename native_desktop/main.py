@@ -1,19 +1,49 @@
 #!/usr/bin/env python3
 """Entry point for ExiDash Store POS — Pure Native Qt 6 Desktop Software."""
 import sys
+import threading
+import traceback
+from datetime import datetime
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QDialog
 
 from app import APP_NAME
-from app.config import load_config, save_config
+from app.config import get_app_data_dir, load_config, save_config
 from app.hardware import init_offline_db
 from app.theme import build_qss
 from app.windows.login_window import LoginWindow
 from app.windows.main_window import MainWindow
-from app.windows.store_picker import StorePickerDialog
+
+
+def _install_crash_guard():
+    """Log unexpected exceptions to app_data/crash.log so the app never dies silently mid-bill."""
+    def _log_exc(exc_type, exc_val, exc_tb, context: str = "main"):
+        if issubclass(exc_type, KeyboardInterrupt):
+            return
+        try:
+            log_path = get_app_data_dir() / "crash.log"
+            # Cap log file size (~500 KB) for low-disk PCs
+            if log_path.exists() and log_path.stat().st_size > 512_000:
+                log_path.write_text("", encoding="utf-8")
+            tb_txt = "".join(traceback.format_exception(exc_type, exc_val, exc_tb))
+            with open(log_path, "a", encoding="utf-8") as fh:
+                fh.write(f"\n[{datetime.now().isoformat()}] ({context})\n{tb_txt}")
+        except Exception:
+            pass
+
+    def _sys_hook(exc_type, exc_val, exc_tb):
+        _log_exc(exc_type, exc_val, exc_tb, "ui")
+        sys.__excepthook__(exc_type, exc_val, exc_tb)
+
+    def _thread_hook(args):
+        _log_exc(args.exc_type, args.exc_value, args.exc_traceback, f"thread:{getattr(args.thread, 'name', '')}")
+
+    sys.excepthook = _sys_hook
+    threading.excepthook = _thread_hook
 
 
 def main() -> int:
+    _install_crash_guard()
     QApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
     )
@@ -30,10 +60,10 @@ def main() -> int:
         cfg = load_config()
         user = cfg.get("user") or {}
         stores = user.get("registered_stores_details") or []
-        if not cfg.get("active_store_id") and len(stores) > 1:
-            picker = StorePickerDialog(stores)
-            if picker.exec() != QDialog.DialogCode.Accepted:
-                return False
+        if not cfg.get("active_store_id") and stores:
+            first_id = stores[0].get("id") if isinstance(stores[0], dict) else None
+            if first_id:
+                save_config({"active_store_id": first_id})
 
         win = MainWindow()
 

@@ -57,8 +57,8 @@ export default function TabNavigator() {
       screenOptions={{
         headerShown: false,
         tabBarStyle: {
-          backgroundColor: '#11151C',
-          borderTopColor: '#232936',
+          backgroundColor: '#0B1220',
+          borderTopColor: '#334155',
           height: 64,
           paddingBottom: 9,
           paddingTop: 5,

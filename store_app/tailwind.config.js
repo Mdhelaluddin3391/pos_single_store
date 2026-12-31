@@ -6,10 +6,10 @@ module.exports = {
   theme: {
     extend: {
       colors: {
-        'scanner-bg': '#121212',
-        'scanner-card': '#1E1E1E',
-        'scanner-accent': '#00E676',
-        'scanner-danger': '#FF3D00',
+        'scanner-bg': '#0F172A',
+        'scanner-card': '#1E293B',
+        'scanner-accent': '#4ADE80',
+        'scanner-danger': '#EF4444',
       }
     },
   },

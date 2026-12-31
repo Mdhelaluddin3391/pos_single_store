@@ -97,7 +97,7 @@ class SubscriptionPlanSerializer(serializers.ModelSerializer):
             'price_monthly', 'price_yearly', 'price_onetime',
             'price_monthly_usd', 'price_yearly_usd', 'price_onetime_usd',
             'trial_days',
-            'max_super_stores', 'max_dark_stores', 'max_mega_stores', 'max_staff',
+            'max_super_stores', 'max_dark_stores', 'max_mega_stores', 'max_counters', 'max_staff',
             'allow_pos', 'allow_online', 'allow_mega_hub',
             'allow_multi_branch', 'allow_hq_panel',
             'allow_whatsapp_api', 'allow_loyalty', 'allow_gs1_api',
@@ -286,7 +286,11 @@ class MySubscriptionView(APIView):
         cfg = PlatformWebsiteConfig.get_solo()
         gw = get_gateway_availability()
 
+        site_base = (getattr(django_settings, 'SITE_URL', '') or '').strip().rstrip('/')
+        billing_portal_url = f'{site_base}/billing?tenant={sub.tenant.slug}' if site_base else ''
+
         return Response({
+            'billing_portal_url': billing_portal_url,
             'tenant': {
                 'id': sub.tenant.id,
                 'name': sub.tenant.name,

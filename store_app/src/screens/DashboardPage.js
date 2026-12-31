@@ -148,8 +148,8 @@ export default function DashboardPage({ navigation }) {
   ].filter(Boolean);
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: '#0E1116' }}>
-      <View style={{ paddingHorizontal: 18, paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: '#232936', flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: '#0F172A' }}>
+      <View style={{ paddingHorizontal: 18, paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: '#334155', flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
         <View style={{ flex: 1, marginRight: 12 }}>
           <Text style={{ fontSize: 19, fontWeight: '900', color: '#F8FAFC' }}>
             Exi<Text style={{ color: '#4ADE80' }}>Dash</Text> Store
@@ -165,14 +165,14 @@ export default function DashboardPage({ navigation }) {
             </View>
           </View>
           <Text style={{ color: isPaired ? '#4ADE80' : '#FBBF24', fontSize: 11.5, fontWeight: '700', marginTop: 4 }} numberOfLines={1}>
-            {storeName} · {isPaired ? 'Scanner Connected' : 'Scanner Not Connected'}
+            {storeName} · {isPaired ? `${counterName} Connected` : 'Counter Not Connected'} · {binEnabled ? 'Bins ON' : 'Direct Stock'}
           </Text>
         </View>
         <View style={{ flexDirection: 'row', gap: 8 }}>
-          <TouchableOpacity onPress={() => navigation.navigate('Settings')} style={{ padding: 9, backgroundColor: '#151921', borderRadius: 10, borderWidth: 1, borderColor: '#232936' }}>
+          <TouchableOpacity onPress={() => navigation.navigate('Settings')} style={{ padding: 9, backgroundColor: '#1E293B', borderRadius: 10, borderWidth: 1, borderColor: '#334155' }}>
             <Settings size={19} color="#CBD5E1" />
           </TouchableOpacity>
-          <TouchableOpacity onPress={() => fetchMetrics(false)} disabled={loading} style={{ padding: 9, backgroundColor: '#151921', borderRadius: 10, borderWidth: 1, borderColor: '#232936' }}>
+          <TouchableOpacity onPress={() => fetchMetrics(false)} disabled={loading} style={{ padding: 9, backgroundColor: '#1E293B', borderRadius: 10, borderWidth: 1, borderColor: '#334155' }}>
             <RefreshCw size={19} color={loading ? '#475569' : '#CBD5E1'} />
           </TouchableOpacity>
         </View>
@@ -202,12 +202,12 @@ export default function DashboardPage({ navigation }) {
               </View>
               <View style={{ flex: 1 }}>
                 <Text style={{ color: isPaired ? '#BBF7D0' : '#FDE68A', fontSize: 13.5, fontWeight: '800' }}>
-                  {isPaired ? 'Mobile Scanner Connected' : 'Connect Mobile Scanner'}
+                  {isPaired ? `${counterName} Connected` : 'Connect to POS Counter'}
                 </Text>
                 <Text style={{ color: '#94A3B8', fontSize: 11.5, marginTop: 2 }}>
                   {isPaired
-                    ? 'Ready — tap Scan to POS to beam barcodes straight to billing PC'
-                    : 'Tap Scan QR and point at the QR shown on your POS PC'}
+                    ? 'Ready — wireless barcode scan & live UPI QR active for this counter'
+                    : 'Open Scanner tray (or Settings → Hardware) on your POS PC & scan QR'}
                 </Text>
               </View>
             </View>
@@ -235,7 +235,7 @@ export default function DashboardPage({ navigation }) {
                 activeOpacity={0.82}
                 style={{
                   width: '48.5%',
-                  backgroundColor: '#151921',
+                  backgroundColor: '#1E293B',
                   borderRadius: 14,
                   paddingVertical: 15,
                   paddingHorizontal: 14,
@@ -246,7 +246,7 @@ export default function DashboardPage({ navigation }) {
                   gap: 8,
                 }}
               >
-                <View style={{ width: 42, height: 42, borderRadius: 12, backgroundColor: '#0C0F14', alignItems: 'center', justifyContent: 'center' }}>
+                <View style={{ width: 42, height: 42, borderRadius: 12, backgroundColor: '#162033', alignItems: 'center', justifyContent: 'center' }}>
                   {qt.icon}
                 </View>
                 <Text style={{ color: '#F8FAFC', fontSize: 13.5, fontWeight: '800', textAlign: 'center' }}>
@@ -267,7 +267,7 @@ export default function DashboardPage({ navigation }) {
             onPress={c.onPress}
             activeOpacity={0.82}
             style={{
-              backgroundColor: '#151921',
+              backgroundColor: '#1E293B',
               borderRadius: 14,
               padding: 16,
               marginBottom: 12,
@@ -277,7 +277,7 @@ export default function DashboardPage({ navigation }) {
               alignItems: 'center',
             }}
           >
-            <View style={{ width: 44, height: 44, borderRadius: 12, backgroundColor: '#0C0F14', alignItems: 'center', justifyContent: 'center', marginRight: 14 }}>
+            <View style={{ width: 44, height: 44, borderRadius: 12, backgroundColor: '#162033', alignItems: 'center', justifyContent: 'center', marginRight: 14 }}>
               {c.icon}
             </View>
             <View style={{ flex: 1 }}>

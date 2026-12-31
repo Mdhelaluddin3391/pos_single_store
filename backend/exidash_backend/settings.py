@@ -163,7 +163,7 @@ DATABASES = {
         'PASSWORD': DB_PASSWORD,
         'HOST': os.environ.get('DB_HOST', '127.0.0.1'),
         'PORT': os.environ.get('DB_PORT', '5432'),
-        'CONN_MAX_AGE': 60,
+        'CONN_MAX_AGE': int(os.environ.get('DB_CONN_MAX_AGE', '0')),  # 0 prevents threadpool connection buildup under ASGI/Uvicorn
         'CONN_HEALTH_CHECKS': True,
     }
 }
@@ -492,9 +492,9 @@ CELERY_TASK_SERIALIZER = 'json'
 CELERY_RESULT_SERIALIZER = 'json'
 CELERY_TIMEZONE = TIME_ZONE
 CELERY_TASK_TRACK_STARTED = True
-CELERY_TASK_SOFT_TIME_LIMIT = 25 * 60
-CELERY_TASK_TIME_LIMIT = 30 * 60
-CELERY_BROKER_TRANSPORT_OPTIONS = {'visibility_timeout': 3600}
+CELERY_TASK_SOFT_TIME_LIMIT = 5 * 60      # 5 min soft limit so stuck I/O never jams a worker slot
+CELERY_TASK_TIME_LIMIT = 6 * 60           # 6 min hard kill ceiling
+CELERY_BROKER_TRANSPORT_OPTIONS = {'visibility_timeout': 1800}
 
 # Celery Memory & Cache Protection (Zero-Leak Architecture)
 CELERY_TASK_IGNORE_RESULT = True          # Default: do not store dead task metadata keys in Redis DB 1
@@ -502,14 +502,24 @@ CELERY_RESULT_EXPIRES = 3600              # Cap TTL to 1 hour if a result is eve
 CELERY_WORKER_PREFETCH_MULTIPLIER = 1     # Fair dispatch across worker processes
 
 CELERY_BEAT_SCHEDULE = {
+    'expire-store-app-sessions-1am': {
+        'task': 'core.tasks.expire_store_app_sessions_1am_task',
+        'schedule': crontab(hour=1, minute=0),  # Daily 1:00 AM IST: clear paired Store App counter sessions
+        'options': {'ignore_result': True},
+    },
+    'daily-database-backup-230am': {
+        'task': 'core.tasks.daily_database_backup_task',
+        'schedule': crontab(hour=2, minute=30),  # Daily 2:30 AM IST: rolling gzipped PostgreSQL pg_dump
+        'options': {'ignore_result': True},
+    },
+    'cleanup-expired-auth-data-daily': {
+        'task': 'core.tasks.cleanup_expired_auth_data_task',
+        'schedule': crontab(hour=3, minute=0),  # Daily 3:00 AM IST: flush expired JWT blacklist & sessions
+        'options': {'ignore_result': True},
+    },
     'send-daily-vendor-sales-digest-9pm': {
         'task': 'core.tasks.send_daily_vendor_sales_digest_task',
         'schedule': crontab(hour=21, minute=0),  # Runs daily at 9:00 PM IST (Asia/Kolkata)
-        'options': {'ignore_result': True},
-    },
-    'sync-rider-locations-to-db': {
-        'task': 'core.tasks.sync_rider_locations_to_db_task',
-        'schedule': 10.0,
         'options': {'ignore_result': True},
     },
     'check-inactive-tenant-purge-daily': {

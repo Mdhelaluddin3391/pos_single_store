@@ -1,5 +1,5 @@
 """Shared enterprise Qt 6 widgets with guaranteed button contrast & crisp SVG icons."""
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -23,32 +23,34 @@ _BTN_INLINE = {
         "QPushButton { background-color: #16A34A; color: #FFFFFF; border: 1px solid #16A34A; "
         "border-radius: 8px; font-weight: 600; font-size: 12.5px; padding: 7px 14px; }"
         "QPushButton:hover { background-color: #15803D; border-color: #15803D; }"
-        "QPushButton:disabled { background-color: #1C222D; border-color: #232936; color: #6E7889; }"
+        "QPushButton:disabled { background-color: #273549; border-color: #334155; color: #94A3B8; }"
     ),
     "DarkBtn": (
-        "QPushButton { background-color: #222936; color: #EEF2F6; border: 1px solid #2E3646; "
+        "QPushButton { background-color: #273549; color: #F8FAFC; border: 1px solid #334155; "
         "border-radius: 8px; font-weight: 500; font-size: 12.5px; padding: 7px 14px; }"
-        "QPushButton:hover { background-color: #2B3344; }"
-        "QPushButton:disabled { background-color: #1C222D; border-color: #232936; color: #6E7889; }"
+        "QPushButton:hover { background-color: #334155; border-color: #475569; }"
+        "QPushButton:disabled { background-color: #1E293B; border-color: #334155; color: #64748B; }"
     ),
     "SuccessBtn": (
         "QPushButton { background-color: #16A34A; color: #FFFFFF; border: 1px solid #16A34A; "
         "border-radius: 8px; font-weight: 600; font-size: 12.5px; padding: 7px 14px; }"
         "QPushButton:hover { background-color: #15803D; border-color: #15803D; }"
-        "QPushButton:disabled { background-color: #1C222D; border-color: #232936; color: #6E7889; }"
+        "QPushButton:disabled { background-color: #273549; border-color: #334155; color: #94A3B8; }"
     ),
     "DangerBtn": (
-        "QPushButton { background-color: #2A1215; color: #FCA5A5; border: 1px solid #7F1D1D; "
+        "QPushButton { background-color: #33141A; color: #FCA5A5; border: 1px solid #7F1D1D; "
         "border-radius: 8px; font-weight: 500; font-size: 12.5px; padding: 7px 14px; }"
         "QPushButton:hover { background-color: #DC2626; color: #FFFFFF; border-color: #DC2626; }"
-        "QPushButton:disabled { background-color: #1C222D; border-color: #232936; color: #6E7889; }"
+        "QPushButton:disabled { background-color: #273549; border-color: #334155; color: #94A3B8; }"
     ),
 }
 
 
 class FreeDialog(QDialog):
-    """Independent modal dialog (never glued to parent by GNOME Mutter 'Attach Modal Dialogs').
-    Centers itself over the anchor window and clamps cleanly inside the active screen.
+    """Independent on-top modal popup dialog:
+    - parent=None so Linux GNOME Mutter NEVER glues/drags the parent window with it.
+    - WindowStaysOnTopHint + ApplicationModal so clicking the main screen NEVER hides it behind.
+    - Centers cleanly in the middle of the active screen after layout settles.
     """
     def __init__(self, anchor=None):
         super().__init__(None)
@@ -57,8 +59,8 @@ class FreeDialog(QDialog):
         self.setWindowModality(Qt.WindowModality.ApplicationModal)
         self.setWindowFlags(
             Qt.WindowType.Dialog
+            | Qt.WindowType.WindowStaysOnTopHint
             | Qt.WindowType.WindowTitleHint
-            | Qt.WindowType.WindowSystemMenuHint
             | Qt.WindowType.WindowCloseButtonHint
         )
 
@@ -67,6 +69,7 @@ class FreeDialog(QDialog):
         if not self._positioned:
             self._positioned = True
             self._center_on_screen()
+            QTimer.singleShot(0, self._center_on_screen)
 
     def _center_on_screen(self):
         self.adjustSize()
@@ -102,7 +105,7 @@ def make_section(title: str, subtitle: str = "") -> QVBoxLayout:
         lay.addWidget(s)
     line = QFrame()
     line.setFixedHeight(1)
-    line.setStyleSheet("background-color: #232936; border: none;")
+    line.setStyleSheet("background-color: #334155; border: none;")
     lay.addSpacing(6)
     lay.addWidget(line)
     return lay
@@ -114,12 +117,12 @@ def make_kpi_card(
     subtitle: str = "",
     value_color: str = "#EEF2F6",
     icon_name: str = "",
-    icon_bg: str = "#1C222D",
-    icon_fg: str = "#9CA6B5",
+    icon_bg: str = "#273549",
+    icon_fg: str = "#CBD5E1",
 ) -> tuple[QFrame, QLabel, QLabel]:
     card = QFrame()
     card.setStyleSheet(
-        "QFrame { background-color: #151921; border: 1px solid #232936; border-radius: 10px; }"
+        "QFrame { background-color: #1E293B; border: 1px solid #334155; border-radius: 10px; }"
     )
     lay = QVBoxLayout(card)
     lay.setContentsMargins(16, 12, 16, 12)
@@ -268,21 +271,53 @@ def make_btn(text: str, object_name: str = "", on_click=None, tooltip: str = "",
     return btn
 
 
+def _exec_msg_box(anchor, icon, title: str, msg: str, buttons, default_btn=None):
+    """Independent on-top message popup (never drags parent window on GNOME, never hides behind)."""
+    box = QMessageBox(None)
+    box.setIcon(icon)
+    box.setWindowTitle(title)
+    box.setText(str(msg))
+    box.setStandardButtons(buttons)
+    if default_btn is not None:
+        box.setDefaultButton(default_btn)
+    box.setWindowModality(Qt.WindowModality.ApplicationModal)
+    box.setWindowFlags(
+        Qt.WindowType.Dialog
+        | Qt.WindowType.WindowStaysOnTopHint
+        | Qt.WindowType.WindowTitleHint
+        | Qt.WindowType.WindowCloseButtonHint
+    )
+    box.adjustSize()
+    anchor_win = anchor.window() if anchor is not None and hasattr(anchor, "window") else None
+    screen = (anchor_win.screen() if anchor_win is not None else None) or QApplication.primaryScreen()
+    if screen is not None:
+        geo = box.frameGeometry()
+        center = anchor_win.frameGeometry().center() if anchor_win is not None else screen.availableGeometry().center()
+        geo.moveCenter(center)
+        avail = screen.availableGeometry()
+        box.move(
+            max(avail.left() + 12, min(geo.left(), avail.right() - geo.width() - 12)),
+            max(avail.top() + 12, min(geo.top(), avail.bottom() - geo.height() - 12)),
+        )
+    return box.exec()
+
+
 def show_error(parent, title: str, msg: str):
-    QMessageBox.critical(parent, title, str(msg))
+    _exec_msg_box(parent, QMessageBox.Icon.Critical, title, msg, QMessageBox.StandardButton.Ok)
 
 
 def show_info(parent, title: str, msg: str):
-    QMessageBox.information(parent, title, str(msg))
+    _exec_msg_box(parent, QMessageBox.Icon.Information, title, msg, QMessageBox.StandardButton.Ok)
 
 
 def confirm(parent, title: str, msg: str) -> bool:
-    reply = QMessageBox.question(
+    reply = _exec_msg_box(
         parent,
+        QMessageBox.Icon.Question,
         title,
         msg,
         QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-        QMessageBox.StandardButton.No,
+        default_btn=QMessageBox.StandardButton.No,
     )
     return reply == QMessageBox.StandardButton.Yes
 

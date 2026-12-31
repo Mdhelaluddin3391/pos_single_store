@@ -14,12 +14,12 @@ export default function InboundPage({ navigation, route }) {
   const user = useAuthStore((s) => s.user);
   const pairedStore = useAuthStore((s) => s.pairedStore);
   const storesList = Array.isArray(user?.registered_stores_details) ? user.registered_stores_details : [];
-  const activeStoreObj = storesList.find((w) => Number(w.id) === Number(user?.store)) || null;
-  const isMegaStore = activeStoreObj?.store_type === 'MEGA_STORE';
-  const isSuperStore = activeStoreObj?.store_type === 'SUPER_STORE' || activeStoreObj?.store_type === 'RETAIL_STORE';
-  const isBinTrackingEnabled = isMegaStore ? true : Boolean(pairedStore?.bin_tracking_enabled ?? activeStoreObj?.bin_tracking_enabled ?? false);
-  const hasMegaHub = Boolean(user?.system_has_mega_store ?? storesList.some((w) => w.store_type === 'MEGA_STORE'));
-  const canHandleVendorPO = Boolean(isMegaStore || !hasMegaHub);
+  const activeStoreObj = storesList.find((w) => Number(w.id) === Number(user?.store)) || storesList[0] || null;
+  const isMegaStore = false;
+  const isSuperStore = true;
+  const isBinTrackingEnabled = Boolean(pairedStore?.bin_tracking_enabled ?? activeStoreObj?.bin_tracking_enabled ?? false);
+  const hasMegaHub = false;
+  const canHandleVendorPO = true;
 
   const [barcode, setBarcode] = useState('');
   const [loading, setLoading] = useState(false);
@@ -40,12 +40,8 @@ export default function InboundPage({ navigation, route }) {
   const [incomingBoxes, setIncomingBoxes] = useState([]);
 
   const fetchIncomingBoxes = async () => {
-    try {
-      const res = await api.procurement.getTransferBoxes();
-      setIncomingBoxes(Array.isArray(res?.incoming_boxes) ? res.incoming_boxes : []);
-    } catch {
-      setIncomingBoxes([]);
-    }
+    // Single-store POS does not use Mega Hub box transfers
+    setIncomingBoxes([]);
   };
 
   // Vendor Selection (null = Store Direct Wholesale / Self Stock)
@@ -760,25 +756,23 @@ export default function InboundPage({ navigation, route }) {
   };
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: '#121212' }}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: '#0F172A' }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 15, borderBottomWidth: 1, borderBottomColor: '#333' }}>
         <View style={{ flexDirection: 'row', alignItems: 'center' }}>
           {productData ? (
             <TouchableOpacity onPress={handleBackToScan} style={{ marginRight: 15 }}>
-              <ArrowLeft color="#00E676" size={24} />
+              <ArrowLeft color="#4ADE80" size={24} />
             </TouchableOpacity>
           ) : (
-            <Package color="#00E676" size={24} style={{ marginRight: 15 }} />
+            <Package color="#4ADE80" size={24} style={{ marginRight: 15 }} />
           )}
           <View>
             <Text style={{ color: 'white', fontSize: 19, fontWeight: 'bold' }}>
-              {productData ? 'Inbound Item' : isMegaStore ? 'Mega Hub Dock & Put-Away' : !hasMegaHub ? 'Inbound / GRN Receiving' : 'Store Box Inward & Put-Away'}
+              {productData ? 'Receive Stock (GRN)' : 'Inbound / GRN Receiving'}
             </Text>
-            {activeStoreObj && (
-              <Text style={{ color: isMegaStore ? '#FBBF24' : '#4ADE80', fontSize: 11, fontWeight: '700' }}>
-                {isMegaStore ? 'MEGA HUB' : !hasMegaHub ? 'STORE GRN' : isSuperStore ? 'SUPER STORE' : 'ONLINE STORE'} · {pairedStore?.name || activeStoreObj.name}
-              </Text>
-            )}
+            <Text style={{ color: isBinTrackingEnabled ? '#60A5FA' : '#4ADE80', fontSize: 11, fontWeight: '700' }}>
+              {pairedStore?.name || activeStoreObj?.name || 'Retail Store'} · {isBinTrackingEnabled ? 'Bin Tracking ON (Put-Away)' : 'Direct Floor Stock (No Bins)'}
+            </Text>
           </View>
         </View>
 
@@ -788,7 +782,7 @@ export default function InboundPage({ navigation, route }) {
             style={{ 
               flexDirection: 'row', 
               alignItems: 'center', 
-              backgroundColor: '#2A2A2A', 
+              backgroundColor: '#334155', 
               paddingHorizontal: 12, 
               paddingVertical: 6, 
               borderRadius: 20,
@@ -802,26 +796,13 @@ export default function InboundPage({ navigation, route }) {
         )}
       </View>
 
-      {/* Store-Aware WMS Switcher (Single-store without bins hides extra put-away step unless queue has items) */}
-      {(isMegaStore || hasMegaHub || isBinTrackingEnabled || putawayQueue.length > 0) && (
-      <View style={{ flexDirection: 'row', backgroundColor: '#1E1E1E', padding: 4, marginHorizontal: 15, marginTop: 10, borderRadius: 14, borderWidth: 1, borderColor: '#333' }}>
-        {(isMegaStore
-          ? [
-              { id: 'GATE_INWARD', label: 'PO Dock', icon: Truck },
-              { id: 'BOX_INWARD', label: 'Return Box', icon: Package },
-              { id: 'SHELF_PUTAWAY', label: 'Put-Away', icon: Box, count: putawayQueue.length },
-            ]
-          : !hasMegaHub
-            ? [
-                { id: 'GATE_INWARD', label: 'GRN Receiving', icon: Truck },
-                { id: 'SHELF_PUTAWAY', label: 'Put-Away', icon: Box, count: putawayQueue.length },
-              ]
-            : [
-                { id: 'BOX_INWARD', label: 'Box Inward', icon: Package },
-                { id: 'SHELF_PUTAWAY', label: 'Put-Away', icon: Box, count: putawayQueue.length },
-                { id: 'GATE_INWARD', label: 'Local Bill', icon: Truck },
-              ]
-        ).map((tab) => {
+      {/* Single-Store Bin Mode Switcher: ONLY show Put-Away tab when Bin Tracking is ON */}
+      {isBinTrackingEnabled && (
+      <View style={{ flexDirection: 'row', backgroundColor: '#1E293B', padding: 4, marginHorizontal: 15, marginTop: 10, borderRadius: 14, borderWidth: 1, borderColor: '#333' }}>
+        {[
+          { id: 'GATE_INWARD', label: 'GRN Receiving', icon: Truck },
+          { id: 'SHELF_PUTAWAY', label: 'Put-Away', icon: Box, count: putawayQueue.length },
+        ].map((tab) => {
           const IconComp = tab.icon;
           const active = wmsMode === tab.id;
           return (
@@ -839,7 +820,7 @@ export default function InboundPage({ navigation, route }) {
                 justifyContent: 'center',
                 paddingVertical: 8,
                 borderRadius: 10,
-                backgroundColor: active ? '#00E676' : 'transparent',
+                backgroundColor: active ? '#4ADE80' : 'transparent',
                 gap: 5
               }}
             >
@@ -872,7 +853,7 @@ export default function InboundPage({ navigation, route }) {
             </Text>
           </View>
 
-          <View style={{ backgroundColor: '#1E1E1E', borderRadius: 12, padding: 12, marginBottom: 14, borderWidth: 1, borderColor: '#2A2A2A' }}>
+          <View style={{ backgroundColor: '#1E293B', borderRadius: 12, padding: 12, marginBottom: 14, borderWidth: 1, borderColor: '#334155' }}>
             <Text style={{ color: '#aaa', fontSize: 11, fontWeight: '700', textTransform: 'uppercase', marginBottom: 6 }}>
               Scan Tote / Box Barcode
             </Text>
@@ -899,7 +880,7 @@ export default function InboundPage({ navigation, route }) {
               <TouchableOpacity
                 onPress={() => handleConfirmBoxInward(true)}
                 disabled={submittingBox || !boxBarcode.trim()}
-                style={{ flex: 1, backgroundColor: '#00E676', paddingVertical: 10, borderRadius: 10, alignItems: 'center', opacity: submittingBox || !boxBarcode.trim() ? 0.5 : 1 }}
+                style={{ flex: 1, backgroundColor: '#4ADE80', paddingVertical: 10, borderRadius: 10, alignItems: 'center', opacity: submittingBox || !boxBarcode.trim() ? 0.5 : 1 }}
               >
                 <Text style={{ color: '#000', fontSize: 12, fontWeight: 'bold' }}>
                   {submittingBox ? '...' : '1-Scan All'}
@@ -909,7 +890,7 @@ export default function InboundPage({ navigation, route }) {
           </View>
 
           {boxManifest && (
-            <View style={{ backgroundColor: '#1E1E1E', borderRadius: 14, padding: 14, borderWidth: 1, borderColor: '#3B82F6', gap: 10 }}>
+            <View style={{ backgroundColor: '#1E293B', borderRadius: 14, padding: 14, borderWidth: 1, borderColor: '#3B82F6', gap: 10 }}>
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                 <View style={{ flex: 1 }}>
                   <Text style={{ color: '#fff', fontSize: 14, fontWeight: 'bold' }}>
@@ -931,7 +912,7 @@ export default function InboundPage({ navigation, route }) {
                       });
                       setBoxItemInputs(allMatched);
                     }}
-                    style={{ backgroundColor: '#2A2A2A', borderColor: '#3B82F6', borderWidth: 1, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}
+                    style={{ backgroundColor: '#334155', borderColor: '#3B82F6', borderWidth: 1, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}
                   >
                     <Text style={{ color: '#60A5FA', fontSize: 11, fontWeight: 'bold' }}>Match All</Text>
                   </TouchableOpacity>
@@ -955,7 +936,7 @@ export default function InboundPage({ navigation, route }) {
                 const rowVal = boxItemInputs[it.box_item_id] || { verified_quantity: 0, damaged_quantity: 0 };
                 const shortQty = Math.max(0, Number(it.expected_quantity || 0) - Number(rowVal.verified_quantity || 0) - Number(rowVal.damaged_quantity || 0));
                 return (
-                  <View key={it.box_item_id} style={{ backgroundColor: '#141414', borderRadius: 10, padding: 10, borderWidth: 1, borderColor: '#2A2A2A' }}>
+                  <View key={it.box_item_id} style={{ backgroundColor: '#141414', borderRadius: 10, padding: 10, borderWidth: 1, borderColor: '#334155' }}>
                     <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
                       <View style={{ flex: 1, marginRight: 8 }}>
                         <Text style={{ color: '#fff', fontSize: 13, fontWeight: 'bold' }}>{it.product_name}</Text>
@@ -965,7 +946,7 @@ export default function InboundPage({ navigation, route }) {
                     </View>
                     <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
                       <View style={{ flex: 1 }}>
-                        <Text style={{ color: '#00E676', fontSize: 10, fontWeight: 'bold', marginBottom: 3 }}>Good Qty</Text>
+                        <Text style={{ color: '#4ADE80', fontSize: 10, fontWeight: 'bold', marginBottom: 3 }}>Good Qty</Text>
                         <TextInput
                           keyboardType="numeric"
                           value={String(rowVal.verified_quantity ?? 0)}
@@ -973,7 +954,7 @@ export default function InboundPage({ navigation, route }) {
                             ...p,
                             [it.box_item_id]: { ...rowVal, verified_quantity: Math.max(0, parseFloat(txt) || 0) },
                           }))}
-                          style={{ backgroundColor: '#222', color: '#00E676', padding: 8, borderRadius: 8, textAlign: 'center', fontWeight: 'bold' }}
+                          style={{ backgroundColor: '#222', color: '#4ADE80', padding: 8, borderRadius: 8, textAlign: 'center', fontWeight: 'bold' }}
                         />
                       </View>
                       <View style={{ flex: 1 }}>
@@ -1001,7 +982,7 @@ export default function InboundPage({ navigation, route }) {
                 <TouchableOpacity
                   onPress={() => handleConfirmBoxInward(false)}
                   disabled={submittingBox}
-                  style={{ backgroundColor: '#00E676', paddingVertical: 12, borderRadius: 10, alignItems: 'center', opacity: submittingBox ? 0.5 : 1 }}
+                  style={{ backgroundColor: '#4ADE80', paddingVertical: 12, borderRadius: 10, alignItems: 'center', opacity: submittingBox ? 0.5 : 1 }}
                 >
                   <Text style={{ color: '#000', fontSize: 13, fontWeight: 'bold' }}>
                     {submittingBox ? 'Confirming...' : 'Confirm Verified Box & Stage'}
@@ -1012,7 +993,7 @@ export default function InboundPage({ navigation, route }) {
           )}
 
           {!boxManifest && incomingBoxes.length > 0 && (
-            <View style={{ backgroundColor: '#1A1D24', borderRadius: 12, padding: 12, borderWidth: 1, borderColor: '#2A2A2A', marginTop: 12 }}>
+            <View style={{ backgroundColor: '#1A1D24', borderRadius: 12, padding: 12, borderWidth: 1, borderColor: '#334155', marginTop: 12 }}>
               <Text style={{ color: '#9CA3AF', fontSize: 11, fontWeight: 'bold', textTransform: 'uppercase', marginBottom: 8 }}>
                 Pending Incoming Boxes ({incomingBoxes.length})
               </Text>
@@ -1028,7 +1009,7 @@ export default function InboundPage({ navigation, route }) {
                       From {b.source_store_name} · {b.total_items} SKUs ({b.total_units} units)
                     </Text>
                   </View>
-                  <Text style={{ color: '#00E676', fontSize: 11, fontWeight: 'bold' }}>Open &amp; Verify →</Text>
+                  <Text style={{ color: '#4ADE80', fontSize: 11, fontWeight: 'bold' }}>Open &amp; Verify →</Text>
                 </TouchableOpacity>
               ))}
             </View>
@@ -1046,7 +1027,7 @@ export default function InboundPage({ navigation, route }) {
           </View>
 
           {/* Quick Item Barcode Scanner for Put-Away Queue */}
-          <View style={{ backgroundColor: '#1E1E1E', borderRadius: 12, padding: 12, marginBottom: 14, borderWidth: 1, borderColor: '#2A2A2A' }}>
+          <View style={{ backgroundColor: '#1E293B', borderRadius: 12, padding: 12, marginBottom: 14, borderWidth: 1, borderColor: '#334155' }}>
             <Text style={{ color: '#aaa', fontSize: 11, fontWeight: '700', textTransform: 'uppercase', marginBottom: 6 }}>
               Scan Staged Product to Select
             </Text>
@@ -1064,12 +1045,12 @@ export default function InboundPage({ navigation, route }) {
 
           {loadingPutaway ? (
             <View style={{ alignItems: 'center', paddingVertical: 40 }}>
-              <ActivityIndicator size="large" color="#00E676" />
+              <ActivityIndicator size="large" color="#4ADE80" />
               <Text style={{ color: '#aaa', marginTop: 10, fontSize: 12 }}>Loading Staged Items Queue...</Text>
             </View>
           ) : putawayQueue.length === 0 ? (
             <View style={{ alignItems: 'center', paddingVertical: 50, borderWidth: 1, borderStyle: 'dashed', borderColor: '#333', borderRadius: 16, paddingHorizontal: 20 }}>
-              <Check size={40} color="#00E676" style={{ marginBottom: 10 }} />
+              <Check size={40} color="#4ADE80" style={{ marginBottom: 10 }} />
               <Text style={{ color: '#fff', fontSize: 15, fontWeight: 'bold', textAlign: 'center' }}>All Goods Put Away!</Text>
               <Text style={{ color: '#888', fontSize: 12, textAlign: 'center', marginTop: 4 }}>
                 No stock is pending at the receiving dock. Everything is placed on shelves.
@@ -1083,11 +1064,11 @@ export default function InboundPage({ navigation, route }) {
                   <View 
                     key={item.grn_item_id} 
                     style={{ 
-                      backgroundColor: '#1E1E1E', 
+                      backgroundColor: '#1E293B', 
                       borderRadius: 14, 
                       padding: 14, 
                       borderWidth: 1, 
-                      borderColor: isSelected ? '#00E676' : '#2A2A2A' 
+                      borderColor: isSelected ? '#4ADE80' : '#334155' 
                     }}
                   >
                     <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 6 }}>
@@ -1121,17 +1102,17 @@ export default function InboundPage({ navigation, route }) {
                     {isSelected ? (
                       <View style={{ marginTop: 8, paddingTop: 8, borderTopWidth: 1, borderTopColor: '#333' }}>
                         {/* Put-Away Quantity Prompt */}
-                        <View style={{ backgroundColor: '#141414', padding: 10, borderRadius: 8, marginBottom: 10, borderWidth: 1, borderColor: '#2A2A2A' }}>
+                        <View style={{ backgroundColor: '#141414', padding: 10, borderRadius: 8, marginBottom: 10, borderWidth: 1, borderColor: '#334155' }}>
                           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                             <Text style={{ color: '#aaa', fontSize: 12, fontWeight: '600' }}>
                               Quantity to Put Away into Shelf Bin:
                             </Text>
-                            <Text style={{ color: '#00E676', fontSize: 11, fontWeight: 'bold' }}>
+                            <Text style={{ color: '#4ADE80', fontSize: 11, fontWeight: 'bold' }}>
                               (Max: {item.remaining_quantity} units)
                             </Text>
                           </View>
                           <TextInput
-                            style={{ backgroundColor: '#222', color: '#00E676', padding: 10, borderRadius: 8, fontSize: 16, fontWeight: 'bold', marginTop: 6 }}
+                            style={{ backgroundColor: '#222', color: '#4ADE80', padding: 10, borderRadius: 8, fontSize: 16, fontWeight: 'bold', marginTop: 6 }}
                             keyboardType="numeric"
                             value={putawayQuantity}
                             onChangeText={setPutawayQuantity}
@@ -1143,7 +1124,7 @@ export default function InboundPage({ navigation, route }) {
                           </Text>
                         </View>
 
-                        <Text style={{ color: '#00E676', fontSize: 11, fontWeight: 'bold', marginBottom: 6 }}>
+                        <Text style={{ color: '#4ADE80', fontSize: 11, fontWeight: 'bold', marginBottom: 6 }}>
                           Scan Target Shelf Bin Barcode:
                         </Text>
                         <UniversalScanner
@@ -1176,7 +1157,7 @@ export default function InboundPage({ navigation, route }) {
                           <TouchableOpacity
                             onPress={handleConfirmPutaway}
                             disabled={executingPutaway || (isBinTrackingEnabled && !putawayBinBarcode.trim())}
-                            style={{ flex: 2, backgroundColor: '#00E676', paddingVertical: 10, borderRadius: 10, alignItems: 'center', opacity: executingPutaway || (isBinTrackingEnabled && !putawayBinBarcode.trim()) ? 0.5 : 1 }}
+                            style={{ flex: 2, backgroundColor: '#4ADE80', paddingVertical: 10, borderRadius: 10, alignItems: 'center', opacity: executingPutaway || (isBinTrackingEnabled && !putawayBinBarcode.trim()) ? 0.5 : 1 }}
                           >
                             <Text style={{ color: '#000', fontSize: 12, fontWeight: 'bold' }}>
                               {executingPutaway
@@ -1195,9 +1176,9 @@ export default function InboundPage({ navigation, route }) {
                           setPutawayQuantity(String(item.remaining_quantity));
                           setPutawayBinBarcode(item.suggested_bin?.barcode || '');
                         }}
-                        style={{ backgroundColor: '#2A2A2A', paddingVertical: 8, borderRadius: 8, alignItems: 'center', marginTop: 4 }}
+                        style={{ backgroundColor: '#334155', paddingVertical: 8, borderRadius: 8, alignItems: 'center', marginTop: 4 }}
                       >
-                        <Text style={{ color: '#00E676', fontSize: 12, fontWeight: 'bold' }}>
+                        <Text style={{ color: '#4ADE80', fontSize: 12, fontWeight: 'bold' }}>
                           Select to Put-Away {item.remaining_quantity} Units ({item.suggested_bin?.barcode ? `Suggested: ${item.suggested_bin.barcode}` : 'Scan Shelf Bin'})
                         </Text>
                       </TouchableOpacity>
@@ -1215,7 +1196,7 @@ export default function InboundPage({ navigation, route }) {
             activeOpacity={0.7}
             onPress={() => setShowVendorModal(true)}
             style={{
-              backgroundColor: '#1E1E1E',
+              backgroundColor: '#1E293B',
               borderWidth: 1,
               borderColor: selectedVendor 
                 ? (selectedVendor.vendor_type === 'CONSIGNMENT_PARTNER' ? '#EAB308' : '#3B82F6') 
@@ -1249,7 +1230,7 @@ export default function InboundPage({ navigation, route }) {
                     <Truck size={18} color="#34D399" />
                   )
                 ) : (
-                  <Store size={18} color="#00E676" />
+                  <Store size={18} color="#4ADE80" />
                 )}
               </View>
               <View style={{ flex: 1 }}>
@@ -1261,9 +1242,9 @@ export default function InboundPage({ navigation, route }) {
                 </Text>
               </View>
             </View>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: '#2A2A2A', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6 }}>
-              <Text style={{ color: '#00E676', fontSize: 11, fontWeight: 'bold' }}>Change</Text>
-              <ChevronDown size={14} color="#00E676" />
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: '#334155', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6 }}>
+              <Text style={{ color: '#4ADE80', fontSize: 11, fontWeight: 'bold' }}>Change</Text>
+              <ChevronDown size={14} color="#4ADE80" />
             </View>
           </TouchableOpacity>
 
@@ -1287,13 +1268,13 @@ export default function InboundPage({ navigation, route }) {
           </View>
 
           {canHandleVendorPO && activePo && (
-            <View style={{ backgroundColor: '#1E1E1E', borderWidth: 1, borderColor: '#3B82F6', borderRadius: 14, padding: 14, marginBottom: 16 }}>
+            <View style={{ backgroundColor: '#1E293B', borderWidth: 1, borderColor: '#3B82F6', borderRadius: 14, padding: 14, marginBottom: 16 }}>
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                 <View>
                   <Text style={{ color: '#60A5FA', fontSize: 13, fontWeight: 'bold' }}>{activePo.po_number}</Text>
                   <Text style={{ color: '#ccc', fontSize: 11 }}>{activePo.vendor?.name || 'Distributor'}</Text>
                 </View>
-                <TouchableOpacity onPress={() => setActivePo(null)} style={{ backgroundColor: '#2A2A2A', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 6 }}>
+                <TouchableOpacity onPress={() => setActivePo(null)} style={{ backgroundColor: '#334155', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 6 }}>
                   <Text style={{ color: '#EF4444', fontSize: 11, fontWeight: 'bold' }}>Clear PO</Text>
                 </TouchableOpacity>
               </View>
@@ -1311,7 +1292,7 @@ export default function InboundPage({ navigation, route }) {
                       <Text style={{ color: '#888', fontSize: 10 }}>{poIt.barcode || poIt.sku}</Text>
                     </View>
                     <View style={{ alignItems: 'flex-end' }}>
-                      <Text style={{ color: pending > 0 ? '#00E676' : '#888', fontSize: 11, fontWeight: 'bold' }}>
+                      <Text style={{ color: pending > 0 ? '#4ADE80' : '#888', fontSize: 11, fontWeight: 'bold' }}>
                         {pending > 0 ? `Tap: ${pending} due` : 'Received'}
                       </Text>
                       <Text style={{ color: '#666', fontSize: 10 }}>
@@ -1325,7 +1306,7 @@ export default function InboundPage({ navigation, route }) {
           )}
 
           {canHandleVendorPO && !activePo && openPOs.length > 0 && (
-            <View style={{ backgroundColor: '#1A1D24', borderWidth: 1, borderColor: '#2A2A2A', borderRadius: 12, padding: 12, marginBottom: 16 }}>
+            <View style={{ backgroundColor: '#1A1D24', borderWidth: 1, borderColor: '#334155', borderRadius: 12, padding: 12, marginBottom: 16 }}>
               <Text style={{ color: '#9CA3AF', fontSize: 11, fontWeight: 'bold', textTransform: 'uppercase', marginBottom: 8 }}>
                 Open Purchase Orders ({openPOs.length})
               </Text>
@@ -1339,21 +1320,21 @@ export default function InboundPage({ navigation, route }) {
                     <Text style={{ color: '#60A5FA', fontSize: 12, fontWeight: 'bold' }}>{po.po_number}</Text>
                     <Text style={{ color: '#ccc', fontSize: 11 }} numberOfLines={1}>{po.vendor_name}</Text>
                   </View>
-                  <Text style={{ color: '#00E676', fontSize: 11, fontWeight: 'bold' }}>{po.items_count} SKUs →</Text>
+                  <Text style={{ color: '#4ADE80', fontSize: 11, fontWeight: 'bold' }}>{po.items_count} SKUs →</Text>
                 </TouchableOpacity>
               ))}
             </View>
           )}
           {loading && (
             <View style={{ alignItems: 'center', marginTop: 20 }}>
-              <ActivityIndicator size="large" color="#00E676" />
+              <ActivityIndicator size="large" color="#4ADE80" />
               <Text style={{ color: '#aaa', marginTop: 10 }}>Fetching product details...</Text>
             </View>
           )}
         </ScrollView>
       ) : (
         <ScrollView contentContainerStyle={{ padding: 20, paddingBottom: 50 }} keyboardShouldPersistTaps="handled">
-          <View style={{ flexDirection: 'row', backgroundColor: '#1E1E1E', padding: 15, borderRadius: 15, marginBottom: 20 }}>
+          <View style={{ flexDirection: 'row', backgroundColor: '#1E293B', padding: 15, borderRadius: 15, marginBottom: 20 }}>
             {getFullImageUrl(productData.image_url || productData.image_primary || productData.image) ? (
               <Image source={{ uri: getFullImageUrl(productData.image_url || productData.image_primary || productData.image) }} style={{ width: 80, height: 80, borderRadius: 10, marginRight: 15 }} fadeDuration={0} />
             ) : (
@@ -1386,7 +1367,7 @@ export default function InboundPage({ navigation, route }) {
             </View>
           </View>
 
-          <View style={{ backgroundColor: '#1E1E1E', padding: 20, borderRadius: 15, gap: 18 }}>
+          <View style={{ backgroundColor: '#1E293B', padding: 20, borderRadius: 15, gap: 18 }}>
             {/* Sourcing / Supplier Selection Card */}
             <View>
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
@@ -1401,14 +1382,14 @@ export default function InboundPage({ navigation, route }) {
                   borderWidth: 1,
                   borderColor: selectedVendor 
                     ? (selectedVendor.vendor_type === 'CONSIGNMENT_PARTNER' ? '#EAB308' : '#3B82F6') 
-                    : '#00E676'
+                    : '#4ADE80'
                 }}>
                   <Text style={{
                     fontSize: 10,
                     fontWeight: 'bold',
                     color: selectedVendor 
                       ? (selectedVendor.vendor_type === 'CONSIGNMENT_PARTNER' ? '#FACC15' : '#60A5FA') 
-                      : '#00E676'
+                      : '#4ADE80'
                   }}>
                     {selectedVendor 
                       ? (selectedVendor.vendor_type === 'CONSIGNMENT_PARTNER' ? 'PARTNER' : selectedVendor.vendor_type === 'COMPANY_DISTRIBUTOR' ? 'DISTRIBUTOR' : 'WHOLESALER') 
@@ -1452,7 +1433,7 @@ export default function InboundPage({ navigation, route }) {
                         <Truck size={22} color="#34D399" />
                       )
                     ) : (
-                      <Store size={22} color="#00E676" />
+                      <Store size={22} color="#4ADE80" />
                     )}
                   </View>
 
@@ -1475,8 +1456,8 @@ export default function InboundPage({ navigation, route }) {
                 </View>
 
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                  <Text style={{ color: '#00E676', fontSize: 12, fontWeight: '600' }}>Change</Text>
-                  <ChevronDown size={18} color="#00E676" />
+                  <Text style={{ color: '#4ADE80', fontSize: 12, fontWeight: '600' }}>Change</Text>
+                  <ChevronDown size={18} color="#4ADE80" />
                 </View>
               </TouchableOpacity>
             </View>
@@ -1486,7 +1467,7 @@ export default function InboundPage({ navigation, route }) {
                 Total Delivered Quantity {productData?.is_loose_item && !productData?.parent_product ? `(in ${productData?.unit?.toUpperCase() || 'KG'})` : productData?.parent_product ? `(in ${productData?.weight || 'Packs'})` : '(Units / Pcs)'}
               </Text>
               <TextInput
-                style={{ backgroundColor: '#2A2A2A', color: 'white', padding: 12, borderRadius: 8, fontSize: 16 }}
+                style={{ backgroundColor: '#334155', color: 'white', padding: 12, borderRadius: 8, fontSize: 16 }}
                 keyboardType="numeric"
                 value={totalQuantity}
                 onChangeText={setTotalQuantity}
@@ -1494,7 +1475,7 @@ export default function InboundPage({ navigation, route }) {
                 placeholderTextColor="#555"
               />
               {productData?.is_loose_item && !productData?.parent_product ? (
-                <Text style={{ color: '#00E676', marginTop: 4, fontSize: 11 }}>
+                <Text style={{ color: '#4ADE80', marginTop: 4, fontSize: 11 }}>
                   Bulk commodity: Inbounding {totalQuantity || 'X'} {productData?.unit || 'kg'} shares stock to all pack sizes (50g, 100g, 250g, 500g, 1kg).
                 </Text>
               ) : null}
@@ -1518,7 +1499,7 @@ export default function InboundPage({ navigation, route }) {
                 Enter any units received damaged or broken. Damaged stock is quarantined automatically and excluded from saleable inventory.
               </Text>
               <TextInput
-                style={{ backgroundColor: '#2A2A2A', color: '#F87171', padding: 10, borderRadius: 8, fontSize: 15, fontWeight: 'bold' }}
+                style={{ backgroundColor: '#334155', color: '#F87171', padding: 10, borderRadius: 8, fontSize: 15, fontWeight: 'bold' }}
                 keyboardType="numeric"
                 value={damagedQuantity}
                 onChangeText={setDamagedQuantity}
@@ -1527,7 +1508,7 @@ export default function InboundPage({ navigation, route }) {
               />
               {totalQuantity && parseFloat(totalQuantity) > 0 ? (
                 <View style={{ marginTop: 8, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <Text style={{ color: '#00E676', fontSize: 12, fontWeight: 'bold' }}>
+                  <Text style={{ color: '#4ADE80', fontSize: 12, fontWeight: 'bold' }}>
                     Sound Stock to Put Away: {Math.max(0, (parseFloat(totalQuantity) || 0) - (parseFloat(damagedQuantity) || 0))} units
                   </Text>
                   {parseFloat(damagedQuantity) > 0 ? (
@@ -1569,7 +1550,7 @@ export default function InboundPage({ navigation, route }) {
                       paddingHorizontal: 10,
                       paddingVertical: 4,
                       borderRadius: 8,
-                      backgroundColor: costPending ? 'rgba(59, 130, 246, 0.2)' : '#2A2A2A',
+                      backgroundColor: costPending ? 'rgba(59, 130, 246, 0.2)' : '#334155',
                       borderWidth: 1,
                       borderColor: costPending ? '#60A5FA' : '#444',
                     }}
@@ -1588,7 +1569,7 @@ export default function InboundPage({ navigation, route }) {
                 ) : (
                   <>
                     <TextInput
-                      style={{ backgroundColor: '#2A2A2A', color: 'white', padding: 12, borderRadius: 8, fontSize: 16 }}
+                      style={{ backgroundColor: '#334155', color: 'white', padding: 12, borderRadius: 8, fontSize: 16 }}
                       keyboardType="numeric"
                       value={totalPrice}
                       onChangeText={setTotalPrice}
@@ -1596,7 +1577,7 @@ export default function InboundPage({ navigation, route }) {
                       placeholderTextColor="#555"
                     />
                     {totalQuantity && totalPrice ? (
-                      <Text style={{ color: '#00E676', marginTop: 5, fontSize: 12 }}>
+                      <Text style={{ color: '#4ADE80', marginTop: 5, fontSize: 12 }}>
                         Calculated Cost: ₹{calculatePerPiece()} / {productData?.is_loose_item && !productData?.parent_product ? (productData?.unit || 'kg') : 'piece'}
                       </Text>
                     ) : null}
@@ -1608,7 +1589,7 @@ export default function InboundPage({ navigation, route }) {
             <View>
               <Text style={{ color: '#aaa', marginBottom: 5 }}>MRP (₹)</Text>
               <TextInput
-                style={{ backgroundColor: '#2A2A2A', color: 'white', padding: 12, borderRadius: 8, fontSize: 16 }}
+                style={{ backgroundColor: '#334155', color: 'white', padding: 12, borderRadius: 8, fontSize: 16 }}
                 keyboardType="numeric"
                 value={mrp}
                 onChangeText={setMrp}
@@ -1623,7 +1604,7 @@ export default function InboundPage({ navigation, route }) {
             </View>
 
             {/* DUAL-MODE EXPIRY / SHELF-LIFE SYSTEM */}
-            <View style={{ backgroundColor: '#1E1E1E', borderRadius: 10, padding: 14, borderWidth: 1, borderColor: '#333' }}>
+            <View style={{ backgroundColor: '#1E293B', borderRadius: 10, padding: 14, borderWidth: 1, borderColor: '#333' }}>
               {/* Section Header */}
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
                 <Text style={{ color: '#fff', fontSize: 15, fontWeight: '700' }}>
@@ -1636,7 +1617,7 @@ export default function InboundPage({ navigation, route }) {
                       setMfgDate('');
                       setShelfLifeValue('');
                     }} 
-                    style={{ paddingHorizontal: 8, paddingVertical: 2, backgroundColor: '#2A2A2A', borderRadius: 4, borderWidth: 1, borderColor: '#444' }}
+                    style={{ paddingHorizontal: 8, paddingVertical: 2, backgroundColor: '#334155', borderRadius: 4, borderWidth: 1, borderColor: '#444' }}
                   >
                     <Text style={{ color: '#aaa', fontSize: 11 }}>Clear</Text>
                   </TouchableOpacity>
@@ -1652,7 +1633,7 @@ export default function InboundPage({ navigation, route }) {
                     paddingVertical: 8,
                     borderRadius: 6,
                     alignItems: 'center',
-                    backgroundColor: expiryMode === 'direct' ? '#00E676' : 'transparent',
+                    backgroundColor: expiryMode === 'direct' ? '#4ADE80' : 'transparent',
                   }}
                 >
                   <Text style={{
@@ -1671,7 +1652,7 @@ export default function InboundPage({ navigation, route }) {
                     paddingVertical: 8,
                     borderRadius: 6,
                     alignItems: 'center',
-                    backgroundColor: expiryMode === 'mfg' ? '#00E676' : 'transparent',
+                    backgroundColor: expiryMode === 'mfg' ? '#4ADE80' : 'transparent',
                   }}
                 >
                   <Text style={{
@@ -1731,15 +1712,15 @@ export default function InboundPage({ navigation, route }) {
                           key={item.label}
                           onPress={() => handleSelectShelfLife(item.val, item.unit)}
                           style={{
-                            backgroundColor: isSelected ? '#00E67625' : '#252525',
-                            borderColor: isSelected ? '#00E676' : '#444',
+                            backgroundColor: isSelected ? '#4ADE8025' : '#252525',
+                            borderColor: isSelected ? '#4ADE80' : '#444',
                             borderWidth: 1,
                             paddingHorizontal: 10,
                             paddingVertical: 6,
                             borderRadius: 6
                           }}
                         >
-                          <Text style={{ color: isSelected ? '#00E676' : '#bbb', fontSize: 12, fontWeight: isSelected ? 'bold' : '600' }}>
+                          <Text style={{ color: isSelected ? '#4ADE80' : '#bbb', fontSize: 12, fontWeight: isSelected ? 'bold' : '600' }}>
                             {item.label}
                           </Text>
                         </TouchableOpacity>
@@ -1752,7 +1733,7 @@ export default function InboundPage({ navigation, route }) {
                     <TextInput
                       style={{
                         flex: 1,
-                        backgroundColor: '#2A2A2A',
+                        backgroundColor: '#334155',
                         color: 'white',
                         padding: 10,
                         borderRadius: 8,
@@ -1772,15 +1753,15 @@ export default function InboundPage({ navigation, route }) {
                           key={u}
                           onPress={() => handleSelectShelfLife(shelfLifeValue, u)}
                           style={{
-                            backgroundColor: shelfLifeUnit === u ? '#00E67625' : '#2A2A2A',
-                            borderColor: shelfLifeUnit === u ? '#00E676' : '#444',
+                            backgroundColor: shelfLifeUnit === u ? '#4ADE8025' : '#334155',
+                            borderColor: shelfLifeUnit === u ? '#4ADE80' : '#444',
                             borderWidth: 1,
                             paddingHorizontal: 8,
                             paddingVertical: 10,
                             borderRadius: 8
                           }}
                         >
-                          <Text style={{ color: shelfLifeUnit === u ? '#00E676' : '#888', fontSize: 12, fontWeight: 'bold' }}>
+                          <Text style={{ color: shelfLifeUnit === u ? '#4ADE80' : '#888', fontSize: 12, fontWeight: 'bold' }}>
                             {u.slice(0, 2).toUpperCase()}
                           </Text>
                         </TouchableOpacity>
@@ -1790,10 +1771,10 @@ export default function InboundPage({ navigation, route }) {
 
                   {/* 3. Automatic Expiry Calculation Result Banner */}
                   {expiryDate ? (
-                    <View style={{ backgroundColor: '#00E67615', borderColor: '#00E676', borderWidth: 1, borderRadius: 8, padding: 12, marginTop: 12 }}>
+                    <View style={{ backgroundColor: '#4ADE8015', borderColor: '#4ADE80', borderWidth: 1, borderRadius: 8, padding: 12, marginTop: 12 }}>
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                        <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: '#00E676' }} />
-                        <Text style={{ color: '#00E676', fontSize: 14, fontWeight: 'bold' }}>
+                        <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: '#4ADE80' }} />
+                        <Text style={{ color: '#4ADE80', fontSize: 14, fontWeight: 'bold' }}>
                           Auto-Calculated Expiry: {formatReadableDate(expiryDate)} ({formatDateToIndian(expiryDate)})
                         </Text>
                       </View>
@@ -1823,7 +1804,7 @@ export default function InboundPage({ navigation, route }) {
                 </Text>
               </View>
             ) : (
-            <View style={{ backgroundColor: '#1E1E1E', borderRadius: 12, padding: 12, borderWidth: 1, borderColor: directPutawayEnabled ? '#00E676' : '#333' }}>
+            <View style={{ backgroundColor: '#1E293B', borderRadius: 12, padding: 12, borderWidth: 1, borderColor: directPutawayEnabled ? '#4ADE80' : '#333' }}>
               <TouchableOpacity
                 activeOpacity={0.8}
                 onPress={() => {
@@ -1851,9 +1832,9 @@ export default function InboundPage({ navigation, route }) {
                   paddingHorizontal: 10,
                   paddingVertical: 5,
                   borderRadius: 8,
-                  backgroundColor: directPutawayEnabled ? '#00E676' : '#2A2A2A',
+                  backgroundColor: directPutawayEnabled ? '#4ADE80' : '#334155',
                   borderWidth: 1,
-                  borderColor: directPutawayEnabled ? '#00E676' : '#444'
+                  borderColor: directPutawayEnabled ? '#4ADE80' : '#444'
                 }}>
                   <Text style={{ color: directPutawayEnabled ? '#000' : '#ccc', fontSize: 11, fontWeight: 'bold' }}>
                     {directPutawayEnabled ? 'Direct ON' : 'Use Direct'}
@@ -1864,7 +1845,7 @@ export default function InboundPage({ navigation, route }) {
               {directPutawayEnabled ? (
                 !isBinTrackingEnabled ? (
                   <View style={{ backgroundColor: 'rgba(0, 230, 118, 0.12)', borderColor: 'rgba(0, 230, 118, 0.35)', borderWidth: 1, borderRadius: 10, padding: 12 }}>
-                    <Text style={{ color: '#00E676', fontSize: 12, fontWeight: 'bold' }}>Auto-Live Floor Mode (No Bin Scan Required)</Text>
+                    <Text style={{ color: '#4ADE80', fontSize: 12, fontWeight: 'bold' }}>Auto-Live Floor Mode (No Bin Scan Required)</Text>
                     <Text style={{ color: '#cbd5e1', fontSize: 11, marginTop: 3 }}>
                       Rack/bin tracking is turned OFF for this store. Received stock goes straight onto the store floor and is immediately sellable.
                     </Text>
@@ -1888,7 +1869,7 @@ export default function InboundPage({ navigation, route }) {
                   />
 
                   <View style={{ flexDirection: 'row', alignItems: 'flex-start', marginTop: 8 }}>
-                    <Info size={14} color={productData.suggested_bin ? '#00E676' : '#FF9800'} style={{ marginTop: 2 }} />
+                    <Info size={14} color={productData.suggested_bin ? '#4ADE80' : '#FF9800'} style={{ marginTop: 2 }} />
                     <View style={{ marginLeft: 6, flex: 1 }}>
                       <Text style={{ color: '#ccc', fontSize: 12 }}>
                         {productData.suggested_bin
@@ -1900,7 +1881,7 @@ export default function InboundPage({ navigation, route }) {
                           onPress={() => setBinLocation(productData.suggested_bin)}
                           style={{ marginTop: 4, alignSelf: 'flex-start' }}
                         >
-                          <Text style={{ color: '#00E676', fontSize: 12, fontWeight: 'bold', textDecorationLine: 'underline' }}>
+                          <Text style={{ color: '#4ADE80', fontSize: 12, fontWeight: 'bold', textDecorationLine: 'underline' }}>
                             Tap to use suggested bin ({productData.suggested_bin})
                           </Text>
                         </TouchableOpacity>
@@ -1923,7 +1904,7 @@ export default function InboundPage({ navigation, route }) {
               <TouchableOpacity
                 style={{
                   flex: 1,
-                  backgroundColor: '#2A2A2A',
+                  backgroundColor: '#334155',
                   borderWidth: 1,
                   borderColor: '#444',
                   flexDirection: 'row',
@@ -1942,7 +1923,7 @@ export default function InboundPage({ navigation, route }) {
               <TouchableOpacity
                 style={{
                   flex: 2,
-                  backgroundColor: '#00E676',
+                  backgroundColor: '#4ADE80',
                   flexDirection: 'row',
                   justifyContent: 'center',
                   alignItems: 'center',

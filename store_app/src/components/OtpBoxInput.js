@@ -23,7 +23,7 @@ export default function OtpBoxInput({
   accentColor,
 }) {
   const inputRefs = useRef([]);
-  const activeColor = accentColor || (theme === 'dark' ? '#00E676' : '#10B981');
+  const activeColor = accentColor || (theme === 'dark' ? '#4ADE80' : '#10B981');
 
   useEffect(() => {
     if (autoFocus && inputRefs.current[0]) {

@@ -37,37 +37,37 @@ LIGHT_TOKENS = {
 }
 
 DARK_TOKENS = {
-    "bg": "#0E1116",
-    "surface": "#151921",
-    "surface_alt": "#1C222D",
-    "border": "#232936",
-    "border_strong": "#2E3646",
-    "text": "#EEF2F6",
-    "text_sub": "#A6B0BF",
-    "text_muted": "#6E7889",
-    "sidebar": "#0B0D12",
-    "sidebar_border": "#1D232E",
-    "sidebar_hover": "#1A202B",
-    "sidebar_active": "#1E2532",
-    "sidebar_text": "#8B95A6",
-    "sidebar_text_active": "#EEF2F6",
+    "bg": "#0F172A",
+    "surface": "#1E293B",
+    "surface_alt": "#273549",
+    "border": "#334155",
+    "border_strong": "#475569",
+    "text": "#F8FAFC",
+    "text_sub": "#CBD5E1",
+    "text_muted": "#94A3B8",
+    "sidebar": "#0B1220",
+    "sidebar_border": "#1E293B",
+    "sidebar_hover": "#1E293B",
+    "sidebar_active": "#273549",
+    "sidebar_text": "#94A3B8",
+    "sidebar_text_active": "#F8FAFC",
     "primary": "#16A34A",
     "primary_hover": "#15803D",
-    "primary_soft": "#10241A",
-    "primary_soft_border": "#1E4D31",
+    "primary_soft": "#0D2E20",
+    "primary_soft_border": "#166534",
     "accent": "#16A34A",
     "success": "#16A34A",
     "success_hover": "#15803D",
-    "success_soft": "#10241A",
+    "success_soft": "#0D2E20",
     "warning": "#D97706",
-    "warning_soft": "#281D0D",
+    "warning_soft": "#33220A",
     "danger": "#DC2626",
     "danger_hover": "#B91C1C",
-    "danger_soft": "#2A1215",
-    "input_bg": "#0C0F14",
-    "table_alt": "#151921",
-    "table_sel": "#1C2630",
-    "table_header": "#151921",
+    "danger_soft": "#33141A",
+    "input_bg": "#162033",
+    "table_alt": "#1A2438",
+    "table_sel": "#23334C",
+    "table_header": "#162033",
 }
 
 
@@ -76,10 +76,10 @@ def get_tokens(theme_name: str = "dark") -> dict:
 
 
 def _ensure_ui_svgs(theme_name: str) -> dict[str, str]:
-    """Write crisp SVG icons (checkmark, chevrons) into app config dir (safe for PyInstaller --onefile)."""
-    from pathlib import Path
+    """Write crisp SVG icons (checkmark, chevrons) into OS-standard app data dir (Windows & Linux safe)."""
+    from .config import get_app_data_dir
     out: dict[str, str] = {}
-    base = Path.home() / ".config" / "ExiDash-Store-POS"
+    base = get_app_data_dir()
     fg = "#CBD5E1" if str(theme_name).lower() == "dark" else "#475569"
     assets = {
         "check": (
@@ -117,9 +117,9 @@ def build_qss(theme_name: str = "dark") -> str:
     theme_name = "dark"
     t = DARK_TOKENS
     svgs = _ensure_ui_svgs("dark")
-    check_img = f"image: url({svgs['check']});" if svgs.get("check") else ""
-    up_img = f"image: url({svgs['up']});" if svgs.get("up") else ""
-    down_img = f"image: url({svgs['down']});" if svgs.get("down") else ""
+    check_img = f'image: url("{svgs["check"]}");' if svgs.get("check") else ""
+    up_img = f'image: url("{svgs["up"]}");' if svgs.get("up") else ""
+    down_img = f'image: url("{svgs["down"]}");' if svgs.get("down") else ""
     return f"""
 QWidget {{
     font-family: "Segoe UI", "Inter", "SF Pro Text", "Ubuntu", "Noto Sans", sans-serif;
@@ -432,7 +432,7 @@ QTableWidget, QTableView {{
 }}
 QTableWidget::item, QTableView::item {{
     padding: 8px 12px;
-    border-bottom: 1px solid #1C222D;
+    border-bottom: 1px solid #273549;
 }}
 QTableWidget::item:selected, QTableView::item:selected {{
     background-color: {t["table_sel"]};

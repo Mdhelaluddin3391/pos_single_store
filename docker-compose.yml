@@ -91,8 +91,9 @@ services:
       redis:
         condition: service_healthy
     volumes:
-      # Host-bind media so images survive container rebuilds
+      # Host-bind media & backups so images and DB snapshots survive container rebuilds
       - ./backend/media:/app/media
+      - ./backend/backups:/app/backups
       - static_data:/app/static
     deploy:
       resources:
@@ -136,6 +137,7 @@ services:
         condition: service_healthy
     volumes:
       - ./backend/media:/app/media
+      - ./backend/backups:/app/backups
       - static_data:/app/static
     deploy:
       resources:
@@ -235,8 +237,7 @@ services:
     ports:
       - "10000:10000"
     environment:
-      - EXPO_PUBLIC_API_URL=${EXPO_PUBLIC_API_URL:-http://localhost:8000/api}
-      - EXPO_PUBLIC_RAZORPAY_KEY_ID=${EXPO_PUBLIC_RAZORPAY_KEY_ID:-}
+      - EXPO_PUBLIC_API_URL=${EXPO_PUBLIC_API_URL:-http://localhost:8010/api}
     depends_on:
       backend:
         condition: service_healthy

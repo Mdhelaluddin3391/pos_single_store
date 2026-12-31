@@ -36,20 +36,43 @@ from ..workers import run_async
 
 
 class VendorDialog(FreeDialog):
-    def __init__(self, parent, vendor: dict | None = None):
+    def __init__(self, parent, vendor: dict | None = None, default_consignment: bool = False):
         super().__init__(parent)
         self.vendor = vendor
-        self.setWindowTitle("Edit Supplier" if vendor else "Add Supplier")
-        self.setFixedWidth(460)
+        is_edit = bool(vendor)
+        self.setWindowTitle(
+            ("Edit Partner / Supplier" if is_edit else ("Add Consignment Partner" if default_consignment else "Add Supplier"))
+        )
+        self.setFixedWidth(480)
         d = vendor or {}
         lay = QVBoxLayout(self)
         lay.setContentsMargins(20, 20, 20, 20)
         form = QFormLayout()
         self.name_in = QLineEdit(str(d.get("name") or ""))
         self.type_cb = QComboBox()
-        self.type_cb.addItems(["WHOLESALER_STOCKIST", "DISTRIBUTOR", "MANUFACTURER", "LOCAL_PRODUCE", "BRAND_PARTNER"])
-        if d.get("vendor_type"):
-            self.type_cb.setCurrentText(str(d["vendor_type"]))
+        feats = resolve_features()
+        vtypes = [
+            ("WHOLESALER_STOCKIST", "Wholesaler / Stockist"),
+            ("DISTRIBUTOR", "Distributor"),
+            ("MANUFACTURER", "Manufacturer"),
+            ("LOCAL_PRODUCE", "Local Produce / Direct"),
+            ("BRAND_PARTNER", "Brand Partner"),
+        ]
+        if feats.get("consignment_partners", False) or default_consignment or d.get("vendor_type") == "CONSIGNMENT_PARTNER":
+            vtypes.insert(0, ("CONSIGNMENT_PARTNER", "Consignment Partner (Commission Sales)"))
+        for code, lbl in vtypes:
+            self.type_cb.addItem(lbl, code)
+        target_type = str(d.get("vendor_type") or ("CONSIGNMENT_PARTNER" if default_consignment else "WHOLESALER_STOCKIST"))
+        idx_t = self.type_cb.findData(target_type)
+        if idx_t >= 0:
+            self.type_cb.setCurrentIndex(idx_t)
+
+        self.comm_spin = QDoubleSpinBox()
+        self.comm_spin.setRange(0.0, 90.0)
+        self.comm_spin.setDecimals(2)
+        self.comm_spin.setSuffix(" %")
+        self.comm_spin.setValue(float(d.get("default_commission_percentage") or 10.0))
+
         self.contact_in = QLineEdit(str(d.get("contact_person") or ""))
         self.phone_in = QLineEdit(str(d.get("phone") or ""))
         self.email_in = QLineEdit(str(d.get("email") or ""))
@@ -60,13 +83,17 @@ class VendorDialog(FreeDialog):
         self.credit_days.setSuffix(" days")
         self.credit_days.setValue(int(d.get("credit_period_days") or 0))
         self.upi_in = QLineEdit(str(d.get("upi_id") or ""))
+        self.upi_in.setPlaceholderText("partner@upi (for fast commission payouts)")
         self.bank_in = QLineEdit(str(d.get("bank_account_number") or ""))
 
-        form.addRow("Supplier Name *:", self.name_in)
+        form.addRow("Name *:", self.name_in)
         form.addRow("Vendor Type:", self.type_cb)
+        self._comm_lbl = QLabel("Store Commission %:")
+        form.addRow(self._comm_lbl, self.comm_spin)
         form.addRow("Contact Person:", self.contact_in)
         form.addRow("Phone *:", self.phone_in)
-        form.addRow("Credit Period:", self.credit_days)
+        self._credit_lbl = QLabel("Credit Period:")
+        form.addRow(self._credit_lbl, self.credit_days)
         form.addRow("GSTIN:", self.gst_in)
         form.addRow("City:", self.city_in)
         form.addRow("Email:", self.email_in)
@@ -74,23 +101,35 @@ class VendorDialog(FreeDialog):
         form.addRow("Bank Account No.:", self.bank_in)
         lay.addLayout(form)
 
+        def _sync_type_fields():
+            is_cp = self.type_cb.currentData() == "CONSIGNMENT_PARTNER"
+            self._comm_lbl.setVisible(is_cp)
+            self.comm_spin.setVisible(is_cp)
+            self._credit_lbl.setVisible(not is_cp)
+            self.credit_days.setVisible(not is_cp)
+
+        self.type_cb.currentIndexChanged.connect(lambda _: _sync_type_fields())
+        _sync_type_fields()
+
         row = QHBoxLayout()
         row.addStretch()
         row.addWidget(make_btn("Cancel", "", self.reject))
-        row.addWidget(make_btn("Save Supplier", "PrimaryBtn", self._save))
+        row.addWidget(make_btn("Save", "PrimaryBtn", self._save))
         lay.addLayout(row)
 
     def _save(self):
         name = self.name_in.text().strip()
         if not name:
-            show_error(self, "Validation", "Supplier name is required.")
+            show_error(self, "Validation", "Name is required.")
             return
+        vtype = str(self.type_cb.currentData() or "WHOLESALER_STOCKIST")
         payload = {
             "name": name,
-            "vendor_type": self.type_cb.currentText(),
+            "vendor_type": vtype,
+            "default_commission_percentage": round(float(self.comm_spin.value()), 2),
             "contact_person": self.contact_in.text().strip(),
             "phone": self.phone_in.text().strip(),
-            "credit_period_days": int(self.credit_days.value()),
+            "credit_period_days": 0 if vtype == "CONSIGNMENT_PARTNER" else int(self.credit_days.value()),
             "gstin": self.gst_in.text().strip(),
             "city": self.city_in.text().strip(),
             "email": self.email_in.text().strip(),
@@ -103,7 +142,261 @@ class VendorDialog(FreeDialog):
                 return api.patch(f"/admin/vendors/{self.vendor['id']}/", json_body=payload)
             return api.post("/admin/vendors/", json_body=payload)
 
-        run_async(run, on_success=lambda _: (show_info(self, "Saved", f"Supplier '{name}' saved."), self.accept()), on_error=lambda m: show_error(self, "Save Failed", m))
+        run_async(run, on_success=lambda _: (show_info(self, "Saved", f"'{name}' saved successfully."), self.accept()), on_error=lambda m: show_error(self, "Save Failed", m))
+
+
+class PartnerLedgerDialog(FreeDialog):
+    """Date-wise Sold Items & Commission Ledger for a Consignment Partner."""
+    def __init__(self, parent, vendor: dict):
+        super().__init__(parent)
+        self.vendor = vendor
+        self.setWindowTitle(f"Partner Sales Ledger — {vendor.get('name') or 'Partner'}")
+        self.resize(860, 520)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(10)
+
+        kr = QHBoxLayout()
+        kr.setSpacing(10)
+        c1, self.k_gross, _ = make_kpi_card("Total Sold (Gross)", "₹0")
+        c2, self.k_comm, _ = make_kpi_card("Store Commission", "₹0", value_color="#4ADE80")
+        c3, self.k_pend, _ = make_kpi_card("Pending Payout", "₹0", value_color="#FBBF24")
+        c4, self.k_paid, _ = make_kpi_card("Total Paid", "₹0", value_color="#60A5FA")
+        for c in (c1, c2, c3, c4):
+            kr.addWidget(c, 1)
+        lay.addLayout(kr)
+
+        self.tbl = make_table(
+            ["Date", "Invoice", "Item", "Qty", "Gross Sale", "Comm %", "Store Comm", "Partner Payout", "Status"],
+            stretch_cols=[2],
+        )
+        lay.addWidget(self.tbl, 1)
+
+        row = QHBoxLayout()
+        row.addStretch()
+        row.addWidget(make_btn("Close", "", self.accept))
+        lay.addLayout(row)
+
+        sid = load_config().get("active_store_id")
+        run_async(
+            api.get,
+            on_success=self._on_loaded,
+            on_error=lambda m: show_error(self, "Ledger Error", m),
+            path=f"/admin/vendors/{vendor['id']}/sales_history/",
+            params={"store_id": sid} if sid else None,
+        )
+
+    def _on_loaded(self, data):
+        if not isinstance(data, dict):
+            return
+        s = data.get("summary") or {}
+        self.k_gross.setText(fmt_inr(s.get("total_gross_sales") or 0))
+        self.k_comm.setText(fmt_inr(s.get("total_commission") or 0))
+        self.k_pend.setText(fmt_inr(s.get("unsettled_payout_amount") or 0))
+        self.k_paid.setText(fmt_inr(s.get("settled_payout_amount") or 0))
+        items = data.get("items") or []
+        self.tbl.setRowCount(len(items))
+        for i, it in enumerate(items):
+            settled = bool(it.get("is_vendor_settled"))
+            set_cell(self.tbl, i, 0, str(it.get("date") or "")[:16])
+            set_cell(self.tbl, i, 1, it.get("invoice_number") or it.get("order_id") or "—")
+            set_cell(self.tbl, i, 2, it.get("product_name") or "—", bold=True)
+            set_cell(self.tbl, i, 3, f"{it.get('quantity', 0)}", align_right=True)
+            set_cell(self.tbl, i, 4, fmt_inr(it.get("gross_amount") or 0), align_right=True)
+            set_cell(self.tbl, i, 5, f"{float(it.get('commission_rate') or 0):.1f}%", align_right=True)
+            set_cell(self.tbl, i, 6, fmt_inr(it.get("commission_amount") or 0), align_right=True, color="#4ADE80")
+            set_cell(self.tbl, i, 7, fmt_inr(it.get("vendor_payout") or 0), align_right=True, bold=True)
+            set_cell(
+                self.tbl,
+                i,
+                8,
+                it.get("settlement_number") or "Settled" if settled else "Pending",
+                color="#4ADE80" if settled else "#FBBF24",
+                bold=True,
+            )
+
+
+class PartnerSettleDialog(FreeDialog):
+    """Preview unsettled commission sales and finalize payout to a Consignment Partner."""
+    def __init__(self, parent, vendor: dict):
+        super().__init__(parent)
+        self.vendor = vendor
+        self.setWindowTitle(f"Settle Partner Payout — {vendor.get('name') or 'Partner'}")
+        self.setFixedWidth(480)
+        self._net_payable = 0.0
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(10)
+
+        self.summary_lbl = QLabel("Loading unsettled sales preview…")
+        self.summary_lbl.setWordWrap(True)
+        self.summary_lbl.setStyleSheet(
+            "background: #121D30; border: 1px solid #24344F; border-radius: 10px; "
+            "padding: 12px; font-size: 12.5px; color: #E2E8F0;"
+        )
+        lay.addWidget(self.summary_lbl)
+
+        form = QFormLayout()
+        form.setSpacing(8)
+        self.paid_spin = QDoubleSpinBox()
+        self.paid_spin.setRange(0, 99999999)
+        self.paid_spin.setDecimals(2)
+        self.paid_spin.setPrefix("₹ ")
+        self.mode_cb = QComboBox()
+        self.mode_cb.addItems(["UPI", "CASH", "BANK_TRANSFER", "CHEQUE"])
+        self.ref_in = QLineEdit()
+        self.ref_in.setPlaceholderText("UTR / Bank Ref / Voucher # (optional)")
+        self.notes_in = QLineEdit()
+        self.notes_in.setPlaceholderText("Optional payout notes")
+        form.addRow("Payout Amount:", self.paid_spin)
+        form.addRow("Payment Mode:", self.mode_cb)
+        form.addRow("Transaction Ref:", self.ref_in)
+        form.addRow("Notes:", self.notes_in)
+        lay.addLayout(form)
+
+        row = QHBoxLayout()
+        row.addStretch()
+        row.addWidget(make_btn("Cancel", "", self.reject))
+        self.pay_btn = make_btn("Confirm & Settle Payout", "SuccessBtn", self._submit, icon_name="cash")
+        self.pay_btn.setEnabled(False)
+        row.addWidget(self.pay_btn)
+        lay.addLayout(row)
+
+        sid = load_config().get("active_store_id")
+        run_async(
+            api.get,
+            on_success=self._on_preview,
+            on_error=lambda m: self.summary_lbl.setText(f"Could not load preview: {m}"),
+            path=f"/admin/vendors/{vendor['id']}/settlement_preview/",
+            params={"store_id": sid} if sid else None,
+        )
+
+    def _on_preview(self, data):
+        if not isinstance(data, dict):
+            return
+        cnt = int(data.get("unsettled_items_count") or len(data.get("items") or []))
+        gross = float(data.get("total_gross_sales") or data.get("total_sales") or 0)
+        comm = float(data.get("total_commission") or 0)
+        net = float(data.get("net_payable") or 0)
+        self._net_payable = net
+        upi = self.vendor.get("upi_id") or "Not set"
+        if cnt <= 0 or net <= 0:
+            self.summary_lbl.setText(
+                f"No unsettled sales pending for {self.vendor.get('name')}.\nAll delivered items have already been settled."
+            )
+            self.pay_btn.setEnabled(False)
+            return
+        self.summary_lbl.setText(
+            f"Partner: {self.vendor.get('name')}  (UPI: {upi})\n"
+            f"Unsettled Items: {cnt}\n"
+            f"Gross Sales: {fmt_inr(gross)}   |   Your Commission: {fmt_inr(comm)}\n"
+            f"Net Payable to Partner: {fmt_inr(net)}"
+        )
+        self.paid_spin.setValue(net)
+        self.pay_btn.setEnabled(True)
+
+    def _submit(self):
+        cfg = load_config()
+        payload = {
+            "payment_method": self.mode_cb.currentText(),
+            "paid_amount": round(float(self.paid_spin.value()), 2),
+            "transaction_reference": self.ref_in.text().strip(),
+            "notes": self.notes_in.text().strip(),
+            "counter_name": cfg.get("terminal_name") or "Counter 1",
+        }
+        self.pay_btn.setEnabled(False)
+        run_async(
+            api.post,
+            on_success=lambda r: (
+                show_info(
+                    self,
+                    "Partner Settled",
+                    f"{r.get('message') or 'Settlement recorded.'}\n"
+                    f"Settlement Ref: {r.get('settlement_number') or '—'}\n"
+                    f"Store Commission Realized: {fmt_inr(r.get('commission_amount') or 0)}",
+                ),
+                self.accept(),
+            ),
+            on_error=lambda m: (self.pay_btn.setEnabled(True), show_error(self, "Settlement Failed", m)),
+            path=f"/admin/vendors/{self.vendor['id']}/settle/",
+            json_body=payload,
+        )
+
+
+class CommissionSlabsDialog(FreeDialog):
+    """Manage default category-wise commission percentages for Consignment Partners."""
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle("Category Commission Slabs")
+        self.resize(560, 400)
+        self._categories: list[dict] = []
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(10)
+
+        top = QHBoxLayout()
+        self.cat_cb = QComboBox()
+        self.pct_spin = QDoubleSpinBox()
+        self.pct_spin.setRange(0.0, 90.0)
+        self.pct_spin.setDecimals(2)
+        self.pct_spin.setValue(10.0)
+        self.pct_spin.setSuffix(" %")
+        top.addWidget(self.cat_cb, 1)
+        top.addWidget(self.pct_spin)
+        top.addWidget(make_btn("+ Save Slab", "PrimaryBtn", self._add_slab))
+        lay.addLayout(top)
+
+        self.tbl = make_table(["Category", "Commission %", "Active"], stretch_cols=[0])
+        lay.addWidget(self.tbl, 1)
+
+        foot = QHBoxLayout()
+        foot.addWidget(make_btn("Delete Selected", "DangerBtn", self._del_slab))
+        foot.addStretch()
+        foot.addWidget(make_btn("Close", "", self.accept))
+        lay.addLayout(foot)
+
+        self._load()
+
+    def _load(self):
+        run_async(api.get, on_success=self._on_cats, on_error=lambda _: None, path="/admin/categories/", params={"paginate": "false"})
+        run_async(api.get, on_success=self._on_slabs, on_error=lambda _: None, path="/admin/commission-slabs/")
+
+    def _on_cats(self, data):
+        self._categories = unwrap_list(data)
+        self.cat_cb.clear()
+        for c in self._categories:
+            self.cat_cb.addItem(str(c.get("name") or f"Cat #{c.get('id')}"), c.get("id"))
+
+    def _on_slabs(self, data):
+        rows = unwrap_list(data)
+        self.tbl.setRowCount(len(rows))
+        for i, r in enumerate(rows):
+            set_cell(self.tbl, i, 0, r.get("category_name") or str(r.get("category") or "—"), bold=True, user_data=r)
+            set_cell(self.tbl, i, 1, f"{float(r.get('default_commission_percentage') or 0):.2f}%", align_right=True, bold=True, color="#4ADE80")
+            set_cell(self.tbl, i, 2, "Active" if r.get("is_active", True) else "Inactive")
+
+    def _add_slab(self):
+        cid = self.cat_cb.currentData()
+        if not cid:
+            return
+        run_async(
+            api.post,
+            on_success=lambda _: self._load(),
+            on_error=lambda m: show_error(self, "Slab Error", m),
+            path="/admin/commission-slabs/",
+            json_body={"category": cid, "default_commission_percentage": round(float(self.pct_spin.value()), 2), "is_active": True},
+        )
+
+    def _del_slab(self):
+        row = self.tbl.currentRow()
+        if row < 0:
+            return
+        slab = self.tbl.item(row, 0).data(Qt.ItemDataRole.UserRole)
+        if slab and slab.get("id"):
+            run_async(api.delete, on_success=lambda _: self._load(), on_error=lambda m: show_error(self, "Delete Error", m), path=f"/admin/commission-slabs/{slab['id']}/")
 
 
 class CreatePoDialog(FreeDialog):
@@ -393,6 +686,26 @@ class SuppliersModule(QWidget):
         lr.addLayout(rb)
         lr.addWidget(self.sret_tbl, 1)
         self.tabs.addTab(t_ret, "Returns && Debit Notes")
+        # Tab 6: Consignment Partners & Commission Payouts (shown only when enabled in Settings → Store Profile)
+        t_cp = QWidget(); self._partner_tab = t_cp; lcp = QVBoxLayout(t_cp); lcp.setContentsMargins(14, 14, 14, 14); lcp.setSpacing(10)
+        cp_bar = QHBoxLayout()
+        cp_note = QLabel("Commission-based partner stock: receive stock at ₹0 upfront cost, auto-cut store commission on POS sale, and settle partner payouts.")
+        cp_note.setWordWrap(True)
+        cp_note.setObjectName("MutedLabel")
+        cp_bar.addWidget(cp_note, 1)
+        cp_bar.addWidget(make_btn("+ Add Partner", "PrimaryBtn", self._add_consignment_partner, icon_name="plus"))
+        cp_bar.addWidget(make_btn("Category Slabs", "", lambda: CommissionSlabsDialog(self).exec()))
+        cp_bar.addWidget(make_btn("Sold Ledger", "", self._open_partner_ledger))
+        cp_bar.addWidget(make_btn("Settle & Pay", "SuccessBtn", self._settle_partner, icon_name="cash"))
+        lcp.addLayout(cp_bar)
+        self.cp_tbl = make_table(
+            ["Partner Name", "Phone", "Commission %", "UPI ID", "Pending Payout", "Total Paid", "Status"],
+            stretch_cols=[0],
+        )
+        self.cp_tbl.doubleClicked.connect(lambda _: self._open_partner_ledger())
+        lcp.addWidget(self.cp_tbl, 1)
+        self.tabs.addTab(t_cp, "Partner Payouts && Commission")
+
         self._apply_feature_flags()
         subscribe_settings_change(self._apply_feature_flags)
 
@@ -401,6 +714,9 @@ class SuppliersModule(QWidget):
         idx = self.tabs.indexOf(self._auto_reorder_tab)
         if idx >= 0:
             self.tabs.setTabVisible(idx, bool(feats.get("auto_reorder", True)))
+        p_idx = self.tabs.indexOf(self._partner_tab)
+        if p_idx >= 0:
+            self.tabs.setTabVisible(p_idx, bool(feats.get("consignment_partners", False)))
         if not self.tabs.isTabVisible(self.tabs.currentIndex()):
             self.tabs.setCurrentIndex(0)
 
@@ -524,6 +840,44 @@ class SuppliersModule(QWidget):
         self.vendors = unwrap_list(data)
         self.k_vendors.setText(str(len(self.vendors)))
         self._render_vendors()
+        self._render_partners()
+
+    def _render_partners(self):
+        partners = [v for v in self.vendors if str(v.get("vendor_type") or "") == "CONSIGNMENT_PARTNER"]
+        self.cp_tbl.setRowCount(len(partners))
+        for i, v in enumerate(partners):
+            act = v.get("is_active", True)
+            comm = float(v.get("default_commission_percentage") or 0)
+            pend = float(v.get("unsettled_payout") or v.get("pending_payout") or 0)
+            paid = float(v.get("total_settled_payout") or 0)
+            set_cell(self.cp_tbl, i, 0, v.get("name") or "—", bold=True, user_data=v)
+            set_cell(self.cp_tbl, i, 1, v.get("phone") or "—")
+            set_cell(self.cp_tbl, i, 2, f"{comm:.2f}%", align_right=True, bold=True, color="#4ADE80")
+            set_cell(self.cp_tbl, i, 3, v.get("upi_id") or "—")
+            set_cell(self.cp_tbl, i, 4, fmt_inr(pend), align_right=True, bold=pend > 0, color="#FBBF24" if pend > 0 else "#94A3B8")
+            set_cell(self.cp_tbl, i, 5, fmt_inr(paid), align_right=True, color="#60A5FA")
+            set_cell(self.cp_tbl, i, 6, "Active" if act else "Inactive", color="#059669" if act else "#94A3B8", bold=True)
+
+    def _selected_partner(self) -> dict | None:
+        row = self.cp_tbl.currentRow()
+        if row < 0:
+            show_info(self, "Select Partner", "Please click a Consignment Partner row first.")
+            return None
+        return self.cp_tbl.item(row, 0).data(Qt.ItemDataRole.UserRole)
+
+    def _add_consignment_partner(self):
+        if VendorDialog(self, default_consignment=True).exec():
+            self.on_show()
+
+    def _open_partner_ledger(self):
+        p = self._selected_partner()
+        if p:
+            PartnerLedgerDialog(self, p).exec()
+
+    def _settle_partner(self):
+        p = self._selected_partner()
+        if p and PartnerSettleDialog(self, p).exec():
+            self.on_show()
 
     def _render_vendors(self):
         q = self.v_search.text().strip().lower()

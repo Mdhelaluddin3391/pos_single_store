@@ -62,23 +62,16 @@ router.register(r'skus', AdminProductViewSet, basename='admin-sku')
 router.register(r'fmcg-master', AdminFMCGMasterViewSet, basename='admin-fmcg-master')
 router.register(r'fmcg', AdminFMCGMasterViewSet, basename='admin-fmcg')
 router.register(r'stores', AdminStoreViewSet, basename='admin-store')
-router.register(r'delivery-zones', AdminDeliveryZoneViewSet, basename='admin-delivery-zone')
 router.register(r'inventory', AdminInventoryViewSet, basename='admin-inventory')
 router.register(r'pricing', AdminStoreProductViewSet, basename='admin-pricing')
 router.register(r'categories', AdminCategoryViewSet, basename='admin-category')
 router.register(r'collections', AdminCollectionViewSet, basename='admin-collection')
-router.register(r'banners', AdminBannerViewSet, basename='admin-banner')
 router.register(r'brands', AdminBrandViewSet, basename='admin-brand')
 router.register(r'locations', AdminBinViewSet, basename='admin-location')
-
-router.register(r'riders', AdminRiderViewSet, basename='admin-rider')
-router.register(r'deliveries', AdminDeliveryViewSet, basename='admin-delivery')
-router.register(r'coupons', AdminCouponViewSet, basename='admin-coupon')
 router.register(r'pos-discount-tiers', AdminPosDiscountTierViewSet, basename='admin-pos-discount-tier')
 router.register(r'pos-loyalty-milestones', AdminPosLoyaltyMilestoneViewSet, basename='admin-pos-loyalty-milestone')
 router.register(r'pos-loyalty-redemptions', AdminPosLoyaltyRedemptionViewSet, basename='admin-pos-loyalty-redemption')
 router.register(r'gift-campaigns', AdminPromotionalGiftCampaignViewSet, basename='admin-gift-campaign')
-router.register(r'wallets', AdminWalletViewSet, basename='admin-wallet')
 router.register(r'audit-logs', AdminAuditLogViewSet, basename='admin-audit-log')
 
 from vendors.views import (
@@ -106,16 +99,21 @@ router.register(r'settlements', VendorSettlementViewSet, basename='admin-settlem
 router.register(r'distributor-invoices', DistributorInvoiceViewSet, basename='admin-distributor-invoice')
 router.register(r'commission-slabs', CategoryCommissionSlabViewSet, basename='admin-commission-slab')
 router.register(r'partner-agreements', PartnerCategoryAgreementViewSet, basename='admin-partner-agreement')
-router.register(r'partner-applications', PartnerApplicationViewSet, basename='admin-partner-application')
 
+
+from core.backup_views import (
+    BackupStatusView,
+    BackupDownloadView,
+    BackupRunNowView,
+)
 
 urlpatterns = [
     path('token/refresh/', TokenRefreshView.as_view(), name='admin-token-refresh'),
+    path('backups/status/', BackupStatusView.as_view(), name='admin-backup-status'),
+    path('backups/download/', BackupDownloadView.as_view(), name='admin-backup-download'),
+    path('backups/run-now/', BackupRunNowView.as_view(), name='admin-backup-run-now'),
     path('client-config/', AdminClientConfigView.as_view(), name='admin-client-config'),
     path('tenant-settings/', TenantSettingsView.as_view(), name='admin-tenant-settings'),
-    path('hq/overview/', HqOverviewView.as_view(), name='admin-hq-overview'),
-    path('hq/hierarchy/', HqHierarchyView.as_view(), name='admin-hq-hierarchy'),
-    path('hq/staff/', HqStaffOverviewView.as_view(), name='admin-hq-staff'),
     path('dashboard/', AdminDashboardView.as_view(), name='admin-dashboard'),
     path('analytics/overview/', AnalyticsOverviewView.as_view(), name='admin-analytics-overview'),
     path('analytics/brands/', AnalyticsBrandsView.as_view(), name='admin-analytics-brands'),

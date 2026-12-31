@@ -20,36 +20,17 @@ export default function SettingsPage({ navigation }) {
     isBeepEnabled, 
     toggleBeep,
     counterName,
+    setCounterName,
+    availableCounters,
   } = useSettingsStore();
   const logout = useAuthStore((state) => state.logout);
   const user = useAuthStore((state) => state.user);
+  const pairedStore = useAuthStore((state) => state.pairedStore);
   const deviceId = useAuthStore((state) => state.deviceId);
   const isPaired = Boolean(deviceId);
-  const activeStoreObj = Array.isArray(user?.registered_stores_details)
-    ? user.registered_stores_details.find((w) => Number(w.id) === Number(user?.store))
-    : null;
   const storesList = Array.isArray(user?.registered_stores_details) ? user.registered_stores_details : [];
-  const isMegaStore = activeStoreObj?.store_type === 'MEGA_STORE';
-  const [switchingStoreId, setSwitchingStoreId] = useState(null);
-
-  const handleSwitchStore = async (storeId) => {
-    if (!storeId || Number(storeId) === Number(user?.store)) return;
-    setSwitchingStoreId(storeId);
-    try {
-      const res = await api.auth.switchStore(storeId);
-      if (res?.user) {
-        await useAuthStore.getState().updateUser(res.user);
-      } else {
-        const fresh = await api.auth.me();
-        await useAuthStore.getState().updateUser(fresh);
-      }
-      useToastStore.getState().showToast(res?.message || 'Active facility switched.', 'success');
-    } catch (err) {
-      useToastStore.getState().showToast(err.response?.data?.error || err.message || 'Failed to switch facility', 'error');
-    } finally {
-      setSwitchingStoreId(null);
-    }
-  };
+  const activeStoreObj = storesList.find((w) => Number(w.id) === Number(user?.store)) || storesList[0] || null;
+  const countersList = Array.isArray(availableCounters) && availableCounters.length > 0 ? availableCounters : ['Counter 1'];
 
   const [activeUrl, setActiveUrl] = useState('');
   const [urlInput, setUrlInput] = useState('');
@@ -127,29 +108,51 @@ export default function SettingsPage({ navigation }) {
           <ArrowLeft size={24} color="#FFF" />
         </TouchableOpacity>
         <View className="flex-row items-center gap-2">
-          <Settings size={20} color="#00E676" />
+          <Settings size={20} color="#4ADE80" />
           <Text className="text-xl font-bold text-scanner-accent">App Settings</Text>
         </View>
       </View>
 
       <ScrollView className="flex-1 p-4" showsVerticalScrollIndicator={false}>
-        {/* Mobile Scanner Pairing */}
-        <Text className="text-lg font-bold mb-2 text-gray-300">Mobile Barcode Scanner</Text>
+        {/* Mobile Scanner & Active POS Counter Pairing */}
+        <Text className="text-lg font-bold mb-2 text-gray-300">POS Counter Connection</Text>
         <View className={`p-4 rounded-xl border mb-6 ${isPaired ? 'border-emerald-500/40 bg-emerald-950/30' : 'border-amber-500/40 bg-amber-950/20'}`}>
           <Text className="text-white font-bold text-base mb-1">
-            {isPaired ? 'Connected to Store POS' : 'Not Connected Yet'}
+            {isPaired ? `Connected to ${counterName || 'Counter 1'}` : 'Not Connected to a POS Counter'}
           </Text>
           <Text className="text-gray-400 text-xs mb-3">
             {isPaired
-              ? 'Ready to scan products straight into your POS billing screen.'
-              : 'Click "Mobile Scanner" on your POS PC and scan the QR code here.'}
+              ? 'Wireless barcode scans and live customer UPI QR display sync directly with this billing counter.'
+              : 'Open Scanner tray (or Settings → Hardware) on your POS PC and scan the Pairing QR here.'}
           </Text>
+          {countersList.length > 1 && (
+            <View className="mb-3">
+              <Text className="text-[11px] font-bold text-gray-400 uppercase mb-2">Active Counter (1–5)</Text>
+              <View className="flex-row flex-wrap gap-2">
+                {countersList.map((cname) => {
+                  const active = cname === (counterName || 'Counter 1');
+                  return (
+                    <TouchableOpacity
+                      key={cname}
+                      onPress={() => {
+                        setCounterName(cname);
+                        useToastStore.getState().showToast(`Switched active counter to ${cname}`, 'success');
+                      }}
+                      className={`px-3 py-1.5 rounded-lg border ${active ? 'bg-emerald-600 border-emerald-400' : 'bg-black/40 border-gray-700'}`}
+                    >
+                      <Text className={`text-xs font-bold ${active ? 'text-white' : 'text-gray-300'}`}>{cname}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+          )}
           <TouchableOpacity
             onPress={() => navigation.navigate('PosScanner', { pairMode: true })}
             className="bg-emerald-600 py-3 rounded-xl items-center"
           >
             <Text className="text-white font-bold text-sm">
-              {isPaired ? 'Re-scan QR Code' : 'Scan QR to Connect'}
+              {isPaired ? 'Re-scan Counter QR Code' : 'Scan Counter QR to Connect'}
             </Text>
           </TouchableOpacity>
         </View>
@@ -170,7 +173,7 @@ export default function SettingsPage({ navigation }) {
             </View>
             <View className="flex-1">
               <View className="flex-row items-center gap-2 mb-1">
-                <ScanBarcode size={20} color={scannerMode === 'LASER' ? '#00E676' : '#666'} />
+                <ScanBarcode size={20} color={scannerMode === 'LASER' ? '#4ADE80' : '#666'} />
                 <Text className={`font-bold text-lg ${scannerMode === 'LASER' ? 'text-white' : 'text-gray-300'}`}>Hardware Laser Scanner</Text>
               </View>
               <Text className="text-sm text-gray-400">Optimized for physical Zebra/Sunmi devices. Uses rapid keyboard input.</Text>
@@ -189,7 +192,7 @@ export default function SettingsPage({ navigation }) {
             </View>
             <View className="flex-1">
               <View className="flex-row items-center gap-2 mb-1">
-                <Camera size={20} color={scannerMode === 'CAMERA' ? '#00E676' : '#666'} />
+                <Camera size={20} color={scannerMode === 'CAMERA' ? '#4ADE80' : '#666'} />
                 <Text className={`font-bold text-lg ${scannerMode === 'CAMERA' ? 'text-white' : 'text-gray-300'}`}>Phone Camera (Software)</Text>
               </View>
               <Text className="text-sm text-gray-400">Uses phone camera with native uncropped FOV, Auto & Button modes.</Text>
@@ -207,7 +210,7 @@ export default function SettingsPage({ navigation }) {
                   onPress={() => setScanMethod('AUTO')}
                   className={`flex-1 p-3 rounded-lg border flex-row items-center justify-center gap-2 ${scanMethod === 'AUTO' ? 'border-scanner-accent bg-scanner-accent/15' : 'border-gray-700 bg-gray-900'}`}
                 >
-                  <Sparkles size={16} color={scanMethod === 'AUTO' ? '#00E676' : '#9CA3AF'} />
+                  <Sparkles size={16} color={scanMethod === 'AUTO' ? '#4ADE80' : '#9CA3AF'} />
                   <Text className={`font-bold text-sm ${scanMethod === 'AUTO' ? 'text-scanner-accent' : 'text-gray-300'}`}>Auto Scan</Text>
                 </TouchableOpacity>
 
@@ -227,7 +230,7 @@ export default function SettingsPage({ navigation }) {
             <View className="flex-row p-4 rounded-xl border border-gray-800 bg-scanner-card items-center justify-between">
               <View className="flex-row items-center gap-3">
                 <View className="w-10 h-10 rounded-full bg-gray-800 items-center justify-center">
-                  <Flashlight size={20} color={isFlashlightEnabled ? '#00E676' : '#666'} />
+                  <Flashlight size={20} color={isFlashlightEnabled ? '#4ADE80' : '#666'} />
                 </View>
                 <View>
                   <Text className="font-bold text-lg text-white">Use Flashlight</Text>
@@ -237,7 +240,7 @@ export default function SettingsPage({ navigation }) {
               <Switch 
                 value={isFlashlightEnabled}
                 onValueChange={toggleFlashlight}
-                trackColor={{ false: '#333', true: '#00E676' }}
+                trackColor={{ false: '#333', true: '#4ADE80' }}
                 thumbColor={'#fff'}
               />
             </View>
@@ -247,7 +250,7 @@ export default function SettingsPage({ navigation }) {
           <View className="flex-row p-4 rounded-xl border border-gray-800 bg-scanner-card items-center justify-between">
             <View className="flex-row items-center gap-3 flex-1 mr-3">
               <View className="w-10 h-10 rounded-full bg-gray-800 items-center justify-center">
-                <Volume2 size={20} color={isBeepEnabled !== false ? '#00E676' : '#666'} />
+                <Volume2 size={20} color={isBeepEnabled !== false ? '#4ADE80' : '#666'} />
               </View>
               <View className="flex-1">
                 <View className="flex-row items-center gap-2">
@@ -267,7 +270,7 @@ export default function SettingsPage({ navigation }) {
             <Switch 
               value={isBeepEnabled !== false}
               onValueChange={toggleBeep}
-              trackColor={{ false: '#333', true: '#00E676' }}
+              trackColor={{ false: '#333', true: '#4ADE80' }}
               thumbColor={'#fff'}
             />
           </View>
@@ -281,7 +284,7 @@ export default function SettingsPage({ navigation }) {
 
         <View className="bg-scanner-card p-4 rounded-xl border border-gray-800 mb-8">
           <View className="flex-row items-center space-x-2 mb-3">
-            <Server size={18} color="#00E676" />
+            <Server size={18} color="#4ADE80" />
             <Text className="text-xs font-semibold text-gray-300">ACTIVE SERVER URL</Text>
           </View>
 
@@ -317,10 +320,10 @@ export default function SettingsPage({ navigation }) {
               disabled={testing}
             >
               {testing ? (
-                <ActivityIndicator size="small" color="#00E676" />
+                <ActivityIndicator size="small" color="#4ADE80" />
               ) : (
                 <>
-                  <RefreshCw size={15} color="#00E676" />
+                  <RefreshCw size={15} color="#4ADE80" />
                   <Text className="text-white font-semibold text-xs">Test Ping</Text>
                 </>
               )}
@@ -362,9 +365,9 @@ export default function SettingsPage({ navigation }) {
                 <Text className="text-gray-400 text-xs">
                   {user?.phone ? `+91 ${user.phone}` : (user?.email || 'Logged in')} • {user?.role?.replace(/_/g, ' ') || 'Staff'}
                 </Text>
-                {activeStoreObj && (
+                {(pairedStore?.name || activeStoreObj?.name) && (
                   <Text className="text-emerald-400 text-[11px] font-semibold mt-0.5">
-                    {isMegaStore ? 'MEGA HUB' : (activeStoreObj.store_type === 'SUPER_STORE' || activeStoreObj.store_type === 'RETAIL_STORE' ? 'SUPER STORE · POS' : 'DARK STORE · ONLINE')} · {activeStoreObj.name}
+                    RETAIL POS · {pairedStore?.name || activeStoreObj?.name} · {counterName || 'Counter 1'}
                   </Text>
                 )}
               </View>
@@ -373,40 +376,6 @@ export default function SettingsPage({ navigation }) {
               <Text className="text-emerald-400 text-[10px] font-bold uppercase tracking-wider">Active</Text>
             </View>
           </View>
-
-          {storesList.length > 1 && (
-            <View className="mb-3 pb-3 border-b border-gray-800/80">
-              <Text className="text-xs font-semibold text-gray-400 mb-2">SWITCH ASSIGNED FACILITY</Text>
-              <View className="gap-2">
-                {storesList.filter((s) => s.is_active !== false).map((s) => {
-                  const isCurrent = Number(s.id) === Number(user?.store);
-                  const isMega = s.store_type === 'MEGA_STORE';
-                  return (
-                    <TouchableOpacity
-                      key={s.id}
-                      disabled={isCurrent || switchingStoreId === s.id}
-                      onPress={() => handleSwitchStore(s.id)}
-                      className={`p-2.5 rounded-xl border flex-row items-center justify-between ${isCurrent ? 'bg-emerald-950/50 border-emerald-500/50' : 'bg-black/40 border-gray-800'}`}
-                    >
-                      <View className="flex-1 mr-2">
-                        <Text className="text-white text-xs font-bold" numberOfLines={1}>{s.name}</Text>
-                        <Text className={`text-[10px] font-semibold mt-0.5 ${isMega ? 'text-amber-400' : 'text-emerald-400'}`}>
-                          {isMega ? 'MEGA HUB' : (s.store_type === 'SUPER_STORE' || s.store_type === 'RETAIL_STORE' ? 'SUPER STORE · POS' : 'DARK STORE · ONLINE')}
-                        </Text>
-                      </View>
-                      {switchingStoreId === s.id ? (
-                        <ActivityIndicator size="small" color="#10B981" />
-                      ) : isCurrent ? (
-                        <Text className="text-emerald-400 text-[10px] font-bold">CURRENT</Text>
-                      ) : (
-                        <Text className="text-gray-400 text-[10px] font-bold">SWITCH →</Text>
-                      )}
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-            </View>
-          )}
 
           <TouchableOpacity
             className="bg-red-500/10 border border-red-500/30 active:bg-red-500/20 py-3.5 px-4 rounded-xl flex-row items-center justify-center space-x-2 mt-1"

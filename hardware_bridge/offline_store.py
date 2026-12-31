@@ -273,7 +273,7 @@ def get_status(db_path=None):
             conn.close()
 
 
-def sync_pending_to_cloud(cloud_api_url, jwt_token, terminal_code='POS1', batch_size=50, db_path=None):
+def sync_pending_to_cloud(cloud_api_url, jwt_token, terminal_code='POS1', batch_size=50, db_path=None, store_id=None):
     """Push PENDING/FAILED bills to cloud POST /api/pos/offline-sync/."""
     init_db(db_path)
     base = str(cloud_api_url or '').strip().rstrip('/')
@@ -285,13 +285,18 @@ def sync_pending_to_cloud(cloud_api_url, jwt_token, terminal_code='POS1', batch_
     if not pending:
         return {'success': True, 'synced_count': 0, 'duplicate_count': 0, 'error_count': 0, 'message': 'Queue is empty.'}
 
-    body = json.dumps({
+    payload_obj = {
         'terminal_code': terminal_code,
         'bills': [p['bill'] for p in pending],
-    }).encode('utf-8')
+    }
+    if store_id:
+        payload_obj['store_id'] = store_id
+    body = json.dumps(payload_obj).encode('utf-8')
     headers = {'Content-Type': 'application/json'}
     if jwt_token:
         headers['Authorization'] = f"Bearer {jwt_token.strip()}"
+    if store_id:
+        headers['X-Store-Id'] = str(store_id)
 
     req = urllib.request.Request(endpoint, data=body, headers=headers, method='POST')
     try:

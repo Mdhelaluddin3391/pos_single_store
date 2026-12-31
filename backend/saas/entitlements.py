@@ -6,29 +6,33 @@ from django.utils import timezone
 
 INTERNAL_STAFF_ROLES = (
     'ADMIN', 'CEO', 'MANAGER', 'STORE_SUPERVISOR', 'INVENTORY_MANAGER',
-    'PICKER_PACKER', 'ACCOUNTANT', 'CATALOG_MANAGER', 'EMPLOYEE', 'CASHIER',
+    'ACCOUNTANT', 'CATALOG_MANAGER', 'EMPLOYEE', 'CASHIER',
 )
 
-LEGACY_PLAN_CODES = ('STARTER_POS', 'ONLINE_LAUNCH', 'DUAL_CHANNEL', 'ENTERPRISE_CHAIN')
+LEGACY_PLAN_CODES = (
+    'STARTER_POS', 'ONLINE_LAUNCH', 'DUAL_CHANNEL', 'ENTERPRISE_CHAIN',
+    'ONLINE_SINGLE', 'OFFLINE_MULTI', 'ONLINE_MULTI',
+)
 
 PLAN_SEEDS = [
     {
         'code': 'OFFLINE_POS',
         'name': 'Retail POS',
-        'tagline': 'Single retail location — Grocery, Supermarket, Apparel & Pharmacy (optional bin tracking)',
+        'tagline': 'Single retail store — Grocery, Supermarket, Apparel & Pharmacy (up to 5 billing counters)',
         'description': 'Built for single-location retailers including grocery, supermarkets, apparel, pharmacy, and electronics. Rack and bin tracking is optional. Includes ExiDash Desktop (Windows & Linux) and the Store Operations App.',
-        'badge_text': 'Single Location',
-        'is_featured': False,
+        'badge_text': 'Single Store',
+        'is_featured': True,
         'is_lifetime': False,
         'features_list': [
-            '1 Store Administration Console (In-Store POS)',
+            '1 Store Administration Console (Single-Store Retail POS)',
+            'Up to 5 simultaneous billing counters (Windows & Linux PCs)',
             'Supports grocery, supermarket, apparel, pharmacy & electronics',
             'Optional rack & bin location tracking (toggle ON or OFF)',
-            'Desktop App (Windows & Linux) with offline queue',
-            'Store Operations App (Android) — receiving, scanning & stock',
+            'Desktop App (Windows & Linux) with offline queue & auto-sync',
+            'Store Operations App (Android) — wireless scanner, QR pay, GRN & stock',
             'Weight-based billing, carry bags, 58/80mm thermal receipts & UPI QR',
             'Credit accounts, suppliers, expiry tracking, labels & GST reports',
-            'Unlimited team, cashier & manager accounts',
+            'Unlimited team, cashier & manager accounts with role-based access',
         ],
         'price_monthly': Decimal('499.00'),
         'price_yearly': Decimal('4999.00'),
@@ -40,6 +44,7 @@ PLAN_SEEDS = [
         'max_super_stores': 1,
         'max_dark_stores': 0,
         'max_mega_stores': 0,
+        'max_counters': 5,
         'max_staff': -1,
         'allow_pos': True,
         'allow_online': False,
@@ -48,171 +53,46 @@ PLAN_SEEDS = [
         'allow_hq_panel': False,
         'allow_whatsapp_api': True,
         'allow_loyalty': True,
-        'allow_gs1_api': True,
+        'allow_gs1_api': False,
         'is_active': True,
         'is_public': True,
         'sort_order': 1,
     },
     {
-        'code': 'ONLINE_SINGLE',
-        'name': 'Commerce & Delivery',
-        'tagline': 'Single fulfillment center — mandatory bins, Customer & Rider Apps',
-        'description': 'Built for a single hyperlocal delivery location. Rack and bin tracking is mandatory for accurate fulfillment. Includes Admin Console, Store Operations App, Customer Ordering App, and Rider Delivery App.',
-        'badge_text': 'Single Location',
-        'is_featured': False,
-        'is_lifetime': False,
-        'features_list': [
-            '1 Fulfillment Center Console (Digital Commerce)',
-            'Mandatory rack & bin tracking for pick-and-pack accuracy',
-            'Customer Ordering App (Android) with zone validation',
-            'Rider Delivery App (Android) with COD settlements',
-            'Store Operations App (Android) — GRN & fulfillment',
-            'Geofenced polygon/radius zones & staging racks',
-            'Packaged-SKU inventory, expiry, suppliers & GST reports',
-            'Unlimited staff, fulfillment & rider accounts',
-        ],
-        'price_monthly': Decimal('499.00'),
-        'price_yearly': Decimal('4999.00'),
-        'price_onetime': Decimal('0.00'),
-        'price_monthly_usd': Decimal('7.00'),
-        'price_yearly_usd': Decimal('69.00'),
-        'price_onetime_usd': Decimal('0.00'),
-        'trial_days': 30,
-        'max_super_stores': 0,
-        'max_dark_stores': 1,
-        'max_mega_stores': 0,
-        'max_staff': -1,
-        'allow_pos': False,
-        'allow_online': True,
-        'allow_mega_hub': False,
-        'allow_multi_branch': False,
-        'allow_hq_panel': False,
-        'allow_whatsapp_api': True,
-        'allow_loyalty': False,
-        'allow_gs1_api': True,
-        'is_active': False,
-        'is_public': False,
-        'sort_order': 2,
-    },
-    {
-        'code': 'OFFLINE_MULTI',
-        'name': 'Retail Multi-Location',
-        'tagline': '3-Tier Architecture: HQ Console, Unlimited Central Hubs & Unlimited Retail Branches',
-        'description': 'Enterprise multi-location retail platform for in-store operations. Create unlimited Central Hubs from HQ, link retail POS branches under each hub, and govern purchasing, pricing, transfers, and reverse returns.',
-        'badge_text': '3-Tier Console',
-        'is_featured': True,
-        'is_lifetime': False,
-        'features_list': [
-            '3 Consoles: HQ Console, Central Hub & Branch POS',
-            'Desktop App (Windows & Linux) with offline queue per branch',
-            'Store Operations App (Android — role-scoped)',
-            'Unlimited Central Hubs & Unlimited Retail Branches',
-            'Link each retail branch to a parent Central Hub',
-            'Central vendor PO/GRN, price governance & box transfers',
-            'Reverse returns, consolidated HQ analytics & P&L',
-            'Unlimited team accounts across all locations',
-        ],
-        'price_monthly': Decimal('2999.00'),
-        'price_yearly': Decimal('29999.00'),
-        'price_onetime': Decimal('0.00'),
-        'price_monthly_usd': Decimal('39.00'),
-        'price_yearly_usd': Decimal('389.00'),
-        'price_onetime_usd': Decimal('0.00'),
-        'trial_days': 30,
-        'max_super_stores': -1,
-        'max_dark_stores': 0,
-        'max_mega_stores': -1,
-        'max_staff': -1,
-        'allow_pos': True,
-        'allow_online': False,
-        'allow_mega_hub': True,
-        'allow_multi_branch': True,
-        'allow_hq_panel': True,
-        'allow_whatsapp_api': True,
-        'allow_loyalty': True,
-        'allow_gs1_api': True,
-        'is_active': False,
-        'is_public': False,
-        'sort_order': 3,
-    },
-    {
-        'code': 'ONLINE_MULTI',
-        'name': 'Commerce Multi-Location',
-        'tagline': '3-Tier Architecture: HQ Console, Unlimited Central Hubs & Unlimited Fulfillment Centers',
-        'description': 'Enterprise multi-location fulfillment platform for hyperlocal commerce. Create unlimited Central Hubs from HQ, link fulfillment centers with mandatory bins, and govern inventory, transfers, fleets, and analytics.',
-        'badge_text': '3-Tier Console',
-        'is_featured': False,
-        'is_lifetime': False,
-        'features_list': [
-            '3 Consoles: HQ Console, Central Hub & Fulfillment Center',
-            'Customer Ordering App (routes to nearest center)',
-            'Rider Delivery App (Android) — fleet & COD ledger',
-            'Store Operations App (Android) — Hub GRN & fulfillment',
-            'Unlimited Central Hubs & Unlimited Fulfillment Centers',
-            'Central vendor PO/GRN, box transfers & reverse returns',
-            'Consolidated HQ analytics & COD settlement reports',
-            'Unlimited staff, fulfillment & rider accounts',
-        ],
-        'price_monthly': Decimal('2999.00'),
-        'price_yearly': Decimal('29999.00'),
-        'price_onetime': Decimal('0.00'),
-        'price_monthly_usd': Decimal('39.00'),
-        'price_yearly_usd': Decimal('389.00'),
-        'price_onetime_usd': Decimal('0.00'),
-        'trial_days': 30,
-        'max_super_stores': 0,
-        'max_dark_stores': -1,
-        'max_mega_stores': -1,
-        'max_staff': -1,
-        'allow_pos': False,
-        'allow_online': True,
-        'allow_mega_hub': True,
-        'allow_multi_branch': True,
-        'allow_hq_panel': True,
-        'allow_whatsapp_api': True,
-        'allow_loyalty': False,
-        'allow_gs1_api': True,
-        'is_active': False,
-        'is_public': False,
-        'sort_order': 4,
-    },
-    {
         'code': 'LIFETIME',
-        'name': 'Lifetime Software License',
-        'tagline': 'One-time outright purchase — own the full platform with zero subscription',
-        'description': 'Buy ExiDash once and run forever with no recurring monthly or yearly subscription fees. Unlocks the complete 3-tier system across both Offline POS & Online Delivery with unlimited Mega Hubs, Super Stores, Dark Stores & staff.',
+        'name': 'Lifetime Single-Store License',
+        'tagline': 'One-time outright purchase — own Single-Store Retail POS with zero recurring fee',
+        'description': 'Buy ExiDash Single-Store Retail POS once and run forever with no recurring monthly or yearly subscription fees. Includes up to 5 simultaneous billing counters across Windows & Linux plus the Android Store Companion App.',
         'badge_text': 'One-Time Purchase',
         'is_featured': False,
         'is_lifetime': True,
         'features_list': [
             'Direct software ownership — NO recurring subscription',
-            'ALL 3 Admin Panels: HQ + Mega Hubs + Branches',
-            'Desktop POS App (Windows / offline SQLite queue)',
-            'Store Management App (Android — all store types)',
-            'Customer Ordering App + Rider Delivery App (Android)',
-            'Unlimited Mega Hubs, Super Stores & Dark Stores',
-            'Both Offline POS & Online Delivery channels included',
-            'Unlimited staff & zero expiry lockouts forever',
+            '1 Single-Store Retail POS with up to 5 simultaneous billing counters',
+            'Desktop POS App (Windows & Linux) with offline SQLite queue',
+            'Store Companion App (Android) — wireless scanner, QR pay & GRN',
+            'Unlimited staff accounts & zero expiry lockouts forever',
         ],
         'price_monthly': Decimal('0.00'),
         'price_yearly': Decimal('0.00'),
-        'price_onetime': Decimal('189999.00'),
+        'price_onetime': Decimal('29999.00'),
         'price_monthly_usd': Decimal('0.00'),
         'price_yearly_usd': Decimal('0.00'),
-        'price_onetime_usd': Decimal('2299.00'),
+        'price_onetime_usd': Decimal('399.00'),
         'trial_days': 0,
-        'max_super_stores': -1,
-        'max_dark_stores': -1,
-        'max_mega_stores': -1,
+        'max_super_stores': 1,
+        'max_dark_stores': 0,
+        'max_mega_stores': 0,
+        'max_counters': 5,
         'max_staff': -1,
         'allow_pos': True,
-        'allow_online': True,
-        'allow_mega_hub': True,
-        'allow_multi_branch': True,
-        'allow_hq_panel': True,
+        'allow_online': False,
+        'allow_mega_hub': False,
+        'allow_multi_branch': False,
+        'allow_hq_panel': False,
         'allow_whatsapp_api': True,
         'allow_loyalty': True,
-        'allow_gs1_api': True,
+        'allow_gs1_api': False,
         'is_active': False,
         'is_public': False,
         'sort_order': 99,
@@ -249,7 +129,7 @@ def get_tenant_subscription(tenant_id, *, auto_create=True):
 
     plans = ensure_default_plans()
     if tenant.slug == 'default':
-        plan = plans.get('ONLINE_MULTI') or next(iter(plans.values()))
+        plan = plans.get('OFFLINE_POS') or next(iter(plans.values()))
         sub_status = 'ACTIVE'
         billing_cycle = 'YEARLY'
         period_end = timezone.now() + timedelta(days=3650)
@@ -288,6 +168,7 @@ def get_tenant_usage(tenant_id, *, exclude_store_id=None):
         }
     from warehouse.models import Store
     from users.models import User
+    from orders.models import PosTerminal
 
     stores_qs = Store.objects.filter(tenant_id=tenant_id, is_active=True)
     if exclude_store_id:
@@ -295,6 +176,7 @@ def get_tenant_usage(tenant_id, *, exclude_store_id=None):
     super_stores = stores_qs.filter(store_type__in=('SUPER_STORE', 'RETAIL_STORE')).count()
     dark_stores = stores_qs.filter(store_type='DARK_STORE').count()
     mega_stores = stores_qs.filter(store_type='MEGA_STORE').count()
+    active_counters = PosTerminal.objects.filter(store__tenant_id=tenant_id, is_active=True).count()
     active_staff = User.objects.filter(
         is_active=True,
         role__in=INTERNAL_STAFF_ROLES,
@@ -307,13 +189,14 @@ def get_tenant_usage(tenant_id, *, exclude_store_id=None):
         'dark_stores': dark_stores,
         'mega_stores': mega_stores,
         'total_stores': super_stores + dark_stores + mega_stores,
+        'active_counters': active_counters,
         'active_staff': active_staff,
     }
 
 
 def compute_subscription_timing(sub):
     """Consistent expiry and days-left calculation (LIFETIME never expires)."""
-    is_suspended = bool(not sub.tenant.is_active or sub.status == 'SUSPENDED')
+    is_suspended = bool(not sub.tenant.is_active or sub.status in ('SUSPENDED', 'PAST_DUE'))
     is_lifetime = bool(sub.status == 'LIFETIME' or sub.billing_cycle == 'LIFETIME' or getattr(sub.plan, 'is_lifetime', False))
     if is_lifetime:
         return {
@@ -375,6 +258,7 @@ def serialize_subscription_summary(tenant_id):
         'max_super_stores': p.max_super_stores,
         'max_dark_stores': p.max_dark_stores,
         'max_mega_stores': p.max_mega_stores,
+        'max_counters': int(getattr(p, 'max_counters', 5) or 5),
         'max_staff': p.max_staff,
         'allow_pos': p.allow_pos,
         'allow_online': p.allow_online,
@@ -404,19 +288,11 @@ def check_can_create_store(tenant_id, store_type, *, exclude_store_id=None):
 
     if norm_type == 'SUPER_STORE':
         if not p.allow_pos or p.max_super_stores == 0:
-            return False, f'Your "{p.name}" plan does not include In-Store Retail POS locations. Upgrade to Retail POS or Retail Multi-Location.'
+            return False, f'Your "{p.name}" plan does not include Retail POS store locations.'
         if p.max_super_stores > 0 and usage['super_stores'] >= p.max_super_stores:
-            return False, f'Retail POS location limit reached ({usage["super_stores"]}/{p.max_super_stores}) on "{p.name}". Upgrade to Retail Multi-Location (₹2,999/mo) for unlimited locations.'
-    elif norm_type == 'DARK_STORE':
-        if not p.allow_online or p.max_dark_stores == 0:
-            return False, f'Your "{p.name}" plan does not include Fulfillment Centers. Upgrade to Commerce & Delivery or Commerce Multi-Location.'
-        if p.max_dark_stores > 0 and usage['dark_stores'] >= p.max_dark_stores:
-            return False, f'Fulfillment Center limit reached ({usage["dark_stores"]}/{p.max_dark_stores}) on "{p.name}". Upgrade to Commerce Multi-Location (₹2,999/mo) for unlimited locations.'
-    elif norm_type == 'MEGA_STORE':
-        if not p.allow_mega_hub or p.max_mega_stores == 0:
-            return False, f'Your "{p.name}" plan is a single-location plan and does not include Central Hubs or the HQ Console. Upgrade to a Multi-Location plan.'
-        if p.max_mega_stores > 0 and usage['mega_stores'] >= p.max_mega_stores:
-            return False, f'Mega Hub limit reached ({usage["mega_stores"]}/{p.max_mega_stores}) on "{p.name}".'
+            return False, f'Single-store limit reached ({usage["super_stores"]}/{p.max_super_stores}) on "{p.name}". You can add up to {int(getattr(p, "max_counters", 5) or 5)} billing counters under this store.'
+    else:
+        return False, 'This workspace is configured for Single-Store Retail POS only.'
     return True, None
 
 
@@ -438,6 +314,82 @@ def check_can_create_staff(tenant_id, role):
         if usage['active_staff'] >= p.max_staff:
             return False, f'Active staff limit reached ({usage["active_staff"]}/{p.max_staff}) on "{p.name}".'
     return True, None
+
+
+def check_can_create_or_activate_counter(tenant_id, store_id=None, *, exclude_terminal_id=None):
+    """Enforce subscription lock and plan max_counters limit (default 5 counters per store)."""
+    if not tenant_id:
+        return True, None
+    sub = get_tenant_subscription(tenant_id, auto_create=True)
+    if not sub:
+        return False, 'No active subscription found for this store.'
+    timing = compute_subscription_timing(sub)
+    if timing['is_suspended']:
+        return False, 'Your workspace is suspended. Renew your subscription to manage billing counters.'
+    if timing['is_expired']:
+        return False, 'Your trial or subscription has expired. Renew in Settings → Plan & billing to add billing counters.'
+
+    max_counters = int(getattr(sub.plan, 'max_counters', 5) if getattr(sub.plan, 'max_counters', None) is not None else 5)
+    if max_counters > 0:
+        from orders.models import PosTerminal
+        qs = PosTerminal.objects.filter(store__tenant_id=tenant_id, is_active=True)
+        if store_id:
+            qs = qs.filter(store_id=store_id)
+        if exclude_terminal_id:
+            qs = qs.exclude(pk=exclude_terminal_id)
+        current = qs.count()
+        if current >= max_counters:
+            return (
+                False,
+                f'Billing counter limit reached ({current}/{max_counters}) on your "{sub.plan.name}" plan. '
+                f'Deactivate an unused counter or contact support to increase your counter limit.',
+            )
+    return True, None
+
+
+def issue_offline_lease(tenant_id, *, device_id='', terminal_id='', max_lease_hours=72):
+    """Issue an HMAC-SHA256 signed offline lease bounded by min(now + 72h, subscription expiry)."""
+    import hashlib
+    import hmac
+    import json
+    from django.conf import settings as django_settings
+
+    sub = get_tenant_subscription(tenant_id, auto_create=False)
+    if not sub:
+        return None
+    timing = compute_subscription_timing(sub)
+    now = timezone.now()
+    if timing['is_locked']:
+        return {
+            'tenant_id': int(tenant_id),
+            'device_id': str(device_id or '')[:120],
+            'terminal_id': str(terminal_id or '')[:24],
+            'is_locked': True,
+            'issued_at': now.isoformat(),
+            'expires_at': now.isoformat(),
+            'max_counters': int(getattr(sub.plan, 'max_counters', 5) or 5),
+            'signature': '',
+        }
+
+    lease_end = now + timedelta(hours=int(max_lease_hours or 72))
+    sub_end = timing.get('end_dt')
+    if sub_end and sub_end < lease_end:
+        lease_end = sub_end
+
+    payload = {
+        'tenant_id': int(tenant_id),
+        'device_id': str(device_id or '')[:120],
+        'terminal_id': str(terminal_id or '')[:24],
+        'plan_code': sub.plan.code,
+        'max_counters': int(getattr(sub.plan, 'max_counters', 5) or 5),
+        'is_locked': False,
+        'issued_at': now.isoformat(),
+        'expires_at': lease_end.isoformat(),
+    }
+    canonical = json.dumps(payload, sort_keys=True, separators=(',', ':')).encode('utf-8')
+    key = hashlib.sha256(f"exidash-offline-lease-v1:{django_settings.SECRET_KEY}".encode('utf-8')).digest()
+    payload['signature'] = hmac.new(key, canonical, hashlib.sha256).hexdigest()
+    return payload
 
 
 def check_feature_allowed(tenant_id, feature_key):

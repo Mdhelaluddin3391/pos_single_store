@@ -573,7 +573,7 @@ export default function PosScannerPage({ navigation, route }) {
             style={styles.modeToggleBtn}
             activeOpacity={0.7}
           >
-            <Camera size={16} color="#00E676" style={{ marginRight: 5 }} />
+            <Camera size={16} color="#4ADE80" style={{ marginRight: 5 }} />
             <Text style={styles.modeToggleText}>Camera</Text>
           </TouchableOpacity>
         </View>
@@ -601,7 +601,7 @@ export default function PosScannerPage({ navigation, route }) {
         {/* Center Scanner Body */}
         <View style={styles.laserBody}>
           <View style={styles.laserIconCircle}>
-            <ScanBarcode size={64} color="#00E676" />
+            <ScanBarcode size={64} color="#4ADE80" />
           </View>
 
           <Text style={styles.laserTitle}>Hardware Laser Mode Active</Text>
@@ -632,11 +632,11 @@ export default function PosScannerPage({ navigation, route }) {
                 {scanStatus === 'error' ? (
                   <AlertCircle size={18} color="#FF5252" />
                 ) : scanStatus === 'pending' ? (
-                  <ActivityIndicator size="small" color="#00E676" />
+                  <ActivityIndicator size="small" color="#4ADE80" />
                 ) : (
-                  <CheckCircle2 size={18} color="#00E676" />
+                  <CheckCircle2 size={18} color="#4ADE80" />
                 )}
-                <Text style={{ color: scanStatus === 'error' ? '#FF5252' : '#00E676', fontWeight: 'bold' }}>
+                <Text style={{ color: scanStatus === 'error' ? '#FF5252' : '#4ADE80', fontWeight: 'bold' }}>
                   {scanStatus === 'error' ? (errorMessage || 'Scan Rejected') : scanStatus === 'pending' ? 'Sending to POS Billing PC...' : 'Sent to POS Billing PC'}
                 </Text>
               </View>
@@ -658,7 +658,7 @@ export default function PosScannerPage({ navigation, route }) {
   if (!permission) {
     return (
       <View style={styles.centerContainer}>
-        <ActivityIndicator color="#00E676" size="large" />
+        <ActivityIndicator color="#4ADE80" size="large" />
         <Text style={styles.initializingText}>Checking camera access...</Text>
       </View>
     );
@@ -678,7 +678,7 @@ export default function PosScannerPage({ navigation, route }) {
           </Text>
         </TouchableOpacity>
         <TouchableOpacity onPress={() => handleSwitchMode('LASER')} style={{ marginTop: 20, padding: 8 }}>
-          <Text style={{ color: '#00E676', fontWeight: 'bold' }}>Use Hardware Laser Scanner Mode Instead</Text>
+          <Text style={{ color: '#4ADE80', fontWeight: 'bold' }}>Use Hardware Laser Scanner Mode Instead</Text>
         </TouchableOpacity>
       </SafeAreaView>
     );
@@ -713,7 +713,7 @@ export default function PosScannerPage({ navigation, route }) {
         {/* Loading overlay while camera initializes (or recovery button if CameraX stalled) */}
         {(!isScreenReady || !isCameraReady) && !cameraError && (
           <View style={styles.loadingOverlay} pointerEvents={cameraStalled ? 'auto' : 'none'}>
-            <ActivityIndicator size="large" color="#00E676" />
+            <ActivityIndicator size="large" color="#4ADE80" />
             <Text style={styles.loadingText}>
               {cameraStalled ? 'Camera preview paused or blocked' : 'Initializing camera...'}
             </Text>
@@ -737,7 +737,7 @@ export default function PosScannerPage({ navigation, route }) {
               <Text style={styles.retryBtnText}>Retry Camera</Text>
             </TouchableOpacity>
             <TouchableOpacity onPress={() => handleSwitchMode('LASER')} style={{ marginTop: 16, padding: 8 }}>
-              <Text style={{ color: '#00E676', fontWeight: 'bold' }}>Switch to Laser Scanner Mode</Text>
+              <Text style={{ color: '#4ADE80', fontWeight: 'bold' }}>Switch to Laser Scanner Mode</Text>
             </TouchableOpacity>
           </View>
         )}
@@ -777,7 +777,7 @@ export default function PosScannerPage({ navigation, route }) {
             >
               {scanMethod === 'AUTO' ? (
                 <>
-                  <Sparkles size={14} color="#00E676" style={{ marginRight: 5 }} />
+                  <Sparkles size={14} color="#4ADE80" style={{ marginRight: 5 }} />
                   <Text style={styles.methodToggleTextAuto}>Auto Scan</Text>
                 </>
               ) : (
@@ -803,7 +803,7 @@ export default function PosScannerPage({ navigation, route }) {
                 style={styles.modeToggleBtn}
                 activeOpacity={0.7}
               >
-                <ScanBarcode size={15} color="#00E676" style={{ marginRight: 4 }} />
+                <ScanBarcode size={15} color="#4ADE80" style={{ marginRight: 4 }} />
                 <Text style={styles.modeToggleText}>Laser</Text>
               </TouchableOpacity>
 
@@ -880,7 +880,7 @@ export default function PosScannerPage({ navigation, route }) {
                 <View style={styles.triggerBtnInner}>
                   <ScanBarcode 
                     size={30} 
-                    color={isArmed ? "#000" : "#00E676"} 
+                    color={isArmed ? "#000" : "#4ADE80"} 
                   />
                   <Text style={[
                     styles.triggerBtnText,
@@ -896,7 +896,7 @@ export default function PosScannerPage({ navigation, route }) {
             <View pointerEvents="box-none" style={styles.statusContainer}>
               {scanStatus === 'success' && (
                 <View style={[styles.statusPill, styles.statusSuccess]}>
-                  <CheckCircle2 size={18} color="#00E676" style={{ marginRight: 6 }} />
+                  <CheckCircle2 size={18} color="#4ADE80" style={{ marginRight: 6 }} />
                   <Text style={styles.statusText} numberOfLines={1}>
                     Sent: {lastScanned}
                   </Text>
@@ -905,7 +905,7 @@ export default function PosScannerPage({ navigation, route }) {
 
               {scanStatus === 'pending' && (
                 <View style={[styles.statusPill, styles.statusSuccess]}>
-                  <ActivityIndicator size="small" color="#00E676" style={{ marginRight: 6 }} />
+                  <ActivityIndicator size="small" color="#4ADE80" style={{ marginRight: 6 }} />
                   <Text style={styles.statusText} numberOfLines={1}>
                     Sending: {lastScanned}
                   </Text>
@@ -1009,7 +1009,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#00E676',
+    backgroundColor: '#4ADE80',
     paddingVertical: 14,
     paddingHorizontal: 28,
     borderRadius: 12,
@@ -1041,7 +1041,7 @@ const styles = StyleSheet.create({
     lineHeight: 20,
   },
   permBtn: {
-    backgroundColor: '#00E676',
+    backgroundColor: '#4ADE80',
     paddingVertical: 13,
     paddingHorizontal: 32,
     borderRadius: 12,
@@ -1094,7 +1094,7 @@ const styles = StyleSheet.create({
     width: 8,
     height: 8,
     borderRadius: 4,
-    backgroundColor: '#00E676',
+    backgroundColor: '#4ADE80',
   },
   liveDotOffline: {
     backgroundColor: '#F59E0B',
@@ -1115,13 +1115,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     backgroundColor: 'rgba(0, 230, 118, 0.15)',
     borderWidth: 1,
-    borderColor: '#00E676',
+    borderColor: '#4ADE80',
     paddingHorizontal: 10,
     paddingVertical: 7,
     borderRadius: 20,
   },
   modeToggleText: {
-    color: '#00E676',
+    color: '#4ADE80',
     fontSize: 12,
     fontWeight: '700',
   },
@@ -1139,11 +1139,11 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(96, 165, 250, 0.12)',
   },
   methodToggleBtnAuto: {
-    borderColor: '#00E676',
+    borderColor: '#4ADE80',
     backgroundColor: 'rgba(0, 230, 118, 0.12)',
   },
   methodToggleTextAuto: {
-    color: '#00E676',
+    color: '#4ADE80',
     fontSize: 12,
     fontWeight: '700',
     letterSpacing: 0.3,
@@ -1176,17 +1176,17 @@ const styles = StyleSheet.create({
     borderRadius: 26,
     backgroundColor: 'rgba(0, 230, 118, 0.15)',
     borderWidth: 2,
-    borderColor: '#00E676',
+    borderColor: '#4ADE80',
     justifyContent: 'center',
     alignItems: 'center',
-    shadowColor: '#00E676',
+    shadowColor: '#4ADE80',
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.35,
     shadowRadius: 8,
     elevation: 6,
   },
   triggerBtnArmed: {
-    backgroundColor: '#00E676',
+    backgroundColor: '#4ADE80',
     borderColor: '#FFF',
   },
   triggerBtnInner: {
@@ -1195,7 +1195,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   triggerBtnText: {
-    color: '#00E676',
+    color: '#4ADE80',
     fontSize: 14,
     fontWeight: '800',
     letterSpacing: 0.8,
@@ -1225,7 +1225,7 @@ const styles = StyleSheet.create({
   statusSuccess: {
     backgroundColor: 'rgba(15, 30, 20, 0.92)',
     borderWidth: 1.5,
-    borderColor: '#00E676',
+    borderColor: '#4ADE80',
   },
   statusError: {
     backgroundColor: 'rgba(40, 15, 15, 0.92)',
@@ -1275,7 +1275,7 @@ const styles = StyleSheet.create({
     borderRadius: 60,
     backgroundColor: 'rgba(0, 230, 118, 0.1)',
     borderWidth: 2,
-    borderColor: '#00E676',
+    borderColor: '#4ADE80',
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 24,
@@ -1303,7 +1303,7 @@ const styles = StyleSheet.create({
   laserTextInput: {
     backgroundColor: '#111827',
     borderWidth: 1.5,
-    borderColor: '#00E676',
+    borderColor: '#4ADE80',
     borderRadius: 14,
     color: '#FFF',
     paddingHorizontal: 18,
@@ -1322,7 +1322,7 @@ const styles = StyleSheet.create({
   laserCardSuccess: {
     backgroundColor: 'rgba(15, 30, 20, 0.92)',
     borderWidth: 1.5,
-    borderColor: '#00E676',
+    borderColor: '#4ADE80',
   },
   laserCardError: {
     backgroundColor: 'rgba(40, 15, 15, 0.92)',

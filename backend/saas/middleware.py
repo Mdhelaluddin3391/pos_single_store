@@ -5,7 +5,18 @@ from core.utils.stores import is_global_admin, resolve_user_tenant_id
 from saas.entitlements import get_tenant_subscription
 
 ALLOWED_PREFIXES = (
-    '/api/auth/',
+    '/api/auth/admin-login/',
+    '/api/auth/google-login/',
+    '/api/auth/login/',
+    '/api/auth/verify/',
+    '/api/auth/me/',
+    '/api/auth/token/',
+    '/api/auth/register/',
+    '/api/auth/forgot-password/',
+    '/api/auth/reset-password/',
+    '/api/auth/change-password/',
+    '/api/auth/logout/',
+    '/api/admin/token/refresh/',
     '/api/health/',
     '/api/core/health/',
     '/api/saas/site/',
@@ -95,18 +106,28 @@ class TenantSubscriptionMiddleware:
                 tid = resolve_user_tenant_id(user)
                 if tid:
                     sub = get_tenant_subscription(tid, auto_create=False)
-                    if sub:
-                        now = timezone.now()
-                        if not sub.tenant.is_active or sub.status == 'SUSPENDED':
-                            return JsonResponse(
-                                {
-                                    'error': 'Your ExiDash workspace is suspended. Please renew in Settings → Plan & billing or contact Support.',
-                                    'code': 'SUBSCRIPTION_LOCKED',
-                                    'reason': 'SUSPENDED',
-                                },
-                                status=402,
-                            )
+                    if not sub:
+                        return JsonResponse(
+                            {
+                                'error': 'No active ExiDash subscription found for your store. Please activate a plan in Settings → Plan & billing.',
+                                'code': 'SUBSCRIPTION_LOCKED',
+                                'reason': 'NO_SUBSCRIPTION',
+                            },
+                            status=402,
+                        )
+                    now = timezone.now()
+                    if not sub.tenant.is_active or sub.status in ('SUSPENDED', 'PAST_DUE'):
+                        return JsonResponse(
+                            {
+                                'error': 'Your ExiDash workspace is suspended or past due. Please renew in Settings → Plan & billing or contact Support.',
+                                'code': 'SUBSCRIPTION_LOCKED',
+                                'reason': sub.status if sub.status in ('SUSPENDED', 'PAST_DUE') else 'SUSPENDED',
+                            },
+                            status=402,
+                        )
 
+                    is_lifetime = bool(sub.status == 'LIFETIME' or sub.billing_cycle == 'LIFETIME' or getattr(sub.plan, 'is_lifetime', False))
+                    if not is_lifetime:
                         end_dt = sub.trial_ends_at if (sub.status == 'TRIAL' and sub.trial_ends_at) else sub.current_period_end
                         if end_dt and end_dt < now:
                             if not sub.paused_at:
@@ -121,43 +142,43 @@ class TenantSubscriptionMiddleware:
                                 status=402,
                             )
 
-                        # Strict channel & multi-branch entitlement checks
-                        plan = sub.plan
-                        if any(path.startswith(p) for p in ONLINE_ONLY_PREFIXES) and not plan.allow_online:
-                            return JsonResponse(
-                                {
-                                    'error': f'Commerce & Delivery features (Fulfillment Centers, Zones, Riders, Storefront Orders) are not included in your "{plan.name}" plan.',
-                                    'code': 'FEATURE_NOT_IN_PLAN',
-                                    'required': 'ONLINE',
-                                },
-                                status=403,
-                            )
-                        if any(path.startswith(p) for p in OFFLINE_POS_ONLY_PREFIXES) and not plan.allow_pos:
-                            return JsonResponse(
-                                {
-                                    'error': f'Point of Sale features (In-Store Billing, Shifts, Credit Accounts, Loyalty) are not included in your "{plan.name}" plan.',
-                                    'code': 'FEATURE_NOT_IN_PLAN',
-                                    'required': 'OFFLINE_POS',
-                                },
-                                status=403,
-                            )
-                        if any(path.startswith(p) for p in HQ_PANEL_PREFIXES) and not (plan.allow_hq_panel or plan.max_mega_stores != 0):
-                            return JsonResponse(
-                                {
-                                    'error': f'The HQ Console (3-Tier) is not included in your "{plan.name}" single-location plan. Upgrade to a Multi-Location plan.',
-                                    'code': 'FEATURE_NOT_IN_PLAN',
-                                    'required': 'MULTI_BRANCH',
-                                },
-                                status=403,
-                            )
-                        if any(path.startswith(p) for p in MEGA_HUB_ONLY_PREFIXES) and not (plan.allow_mega_hub or plan.max_mega_stores != 0):
-                            return JsonResponse(
-                                {
-                                    'error': f'Central Hub transfers are not included in your "{plan.name}" single-location plan. Upgrade to a Multi-Location plan.',
-                                    'code': 'FEATURE_NOT_IN_PLAN',
-                                    'required': 'MULTI_BRANCH',
-                                },
-                                status=403,
-                            )
+                    # Strict channel & multi-branch entitlement checks
+                    plan = sub.plan
+                    if any(path.startswith(p) for p in ONLINE_ONLY_PREFIXES) and not plan.allow_online:
+                        return JsonResponse(
+                            {
+                                'error': f'Commerce & Delivery features (Fulfillment Centers, Zones, Riders, Storefront Orders) are not included in your "{plan.name}" plan.',
+                                'code': 'FEATURE_NOT_IN_PLAN',
+                                'required': 'ONLINE',
+                            },
+                            status=403,
+                        )
+                    if any(path.startswith(p) for p in OFFLINE_POS_ONLY_PREFIXES) and not plan.allow_pos:
+                        return JsonResponse(
+                            {
+                                'error': f'Point of Sale features (In-Store Billing, Shifts, Credit Accounts, Loyalty) are not included in your "{plan.name}" plan.',
+                                'code': 'FEATURE_NOT_IN_PLAN',
+                                'required': 'OFFLINE_POS',
+                            },
+                            status=403,
+                        )
+                    if any(path.startswith(p) for p in HQ_PANEL_PREFIXES) and not (plan.allow_hq_panel or plan.max_mega_stores != 0):
+                        return JsonResponse(
+                            {
+                                'error': f'The HQ Console (3-Tier) is not included in your "{plan.name}" single-location plan. Upgrade to a Multi-Location plan.',
+                                'code': 'FEATURE_NOT_IN_PLAN',
+                                'required': 'MULTI_BRANCH',
+                            },
+                            status=403,
+                        )
+                    if any(path.startswith(p) for p in MEGA_HUB_ONLY_PREFIXES) and not (plan.allow_mega_hub or plan.max_mega_stores != 0):
+                        return JsonResponse(
+                            {
+                                'error': f'Central Hub transfers are not included in your "{plan.name}" single-location plan. Upgrade to a Multi-Location plan.',
+                                'code': 'FEATURE_NOT_IN_PLAN',
+                                'required': 'MULTI_BRANCH',
+                            },
+                            status=403,
+                        )
 
         return self.get_response(request)

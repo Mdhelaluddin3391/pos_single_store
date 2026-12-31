@@ -2,13 +2,14 @@
 import io
 import os
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont, QImage, QPixmap
+from PySide6.QtGui import QFont, QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
-    QPlainTextEdit,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -36,11 +37,11 @@ def _make_qr_pixmap(data: str, size_px: int = 112) -> QPixmap | None:
     return None
 
 
-def _make_bw_logo_pixmap(logo_path: str, max_w: int = 150, max_h: int = 56) -> QPixmap | None:
+def _make_bw_logo_pixmap(logo_path: str, max_w: int = 160, max_h: int = 58) -> QPixmap | None:
     if not logo_path or not os.path.isfile(logo_path):
         return None
     try:
-        from PIL import Image
+        from PIL import Image, ImageOps
         img = Image.open(logo_path)
         if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
             rgba = img.convert("RGBA")
@@ -48,8 +49,13 @@ def _make_bw_logo_pixmap(logo_path: str, max_w: int = 150, max_h: int = 56) -> Q
             img = Image.alpha_composite(bg, rgba).convert("L")
         else:
             img = img.convert("L")
+        img = ImageOps.autocontrast(img, cutoff=1)
+        inv = ImageOps.invert(img)
+        bbox = inv.point(lambda p: 255 if p > 22 else 0).getbbox()
+        if bbox:
+            img = img.crop(bbox)
         img.thumbnail((max_w, max_h), Image.Resampling.LANCZOS)
-        bw = img.point(lambda p: 0 if p < 165 else 255, mode="L")
+        bw = img.point(lambda p: 0 if p < 175 else 255, mode="L")
         buf = io.BytesIO()
         bw.save(buf, format="PNG")
         pm = QPixmap()
@@ -248,6 +254,282 @@ class ThermalReceiptPreview(QFrame):
             _lbl(inv, "font-size: 8.5px; font-weight: 700;", center=True)
             _lbl("Scan for returns & bill lookup", "font-size: 8px; color: #475569;", center=True)
 
+    def render_order(self, order: dict, store: dict | None = None, paper_width: int | None = None):
+        """Render an actual completed POS bill onto crisp white thermal paper synced 100% with Settings template & flags."""
+        self._clear()
+        cfg = load_config()
+        st = store or {}
+        tcfg = st.get("terminal_config") if isinstance(st.get("terminal_config"), dict) else {}
+        roll_mm = str(cfg.get("paper_width") or "58mm").lower()
+        effective_px = paper_width if paper_width else (346 if roll_mm == "58mm" else 408)
+        self.setFixedWidth(effective_px)
+
+        bill_template = str(
+            st.get("bill_template") or cfg.get("bill_template") or "CLASSIC_THERMAL"
+        ).upper()
+        is_modern = bill_template == "MODERN_CLEAN"
+        is_compact = bill_template == "COMPACT_MINI"
+
+        self._lay.setContentsMargins(16 if is_compact else 18, 10 if is_compact else 14, 16 if is_compact else 18, 12 if is_compact else 14)
+        self._lay.setSpacing(1 if is_compact else 3)
+
+        raw_flags = (
+            st.get("bill_config")
+            if isinstance(st.get("bill_config"), dict) and st.get("bill_config")
+            else (cfg.get("bill_config") if isinstance(cfg.get("bill_config"), dict) else (tcfg.get("bill_config") if isinstance(tcfg.get("bill_config"), dict) else {}))
+        )
+        f = {
+            "show_logo": True,
+            "show_gstin": True,
+            "show_cashier": True,
+            "show_customer": True,
+            "show_sku": False,
+            "show_mrp": True,
+            "show_savings": True,
+            "show_qr": True,
+            "show_policy": True,
+            "show_footer": True,
+            **raw_flags,
+        }
+
+        store_name = st.get("pos_display_name") or st.get("name") or cfg.get("receipt_header") or "ExiDash Store"
+        addr = st.get("address") or ""
+        phone = st.get("support_phone") or ""
+        gstin = (st.get("gstin") or "").strip().upper()
+        inv = str(order.get("invoice_number") or order.get("order_number") or order.get("id") or "BILL")
+        created = str(order.get("created_at") or "")[:19].replace("T", " ")
+        cust = order.get("customer_name") or "Walk-in Customer"
+        cust_phone = order.get("customer_phone") or ""
+        pm = str(order.get("payment_method") or "CASH").upper()
+        cashier = order.get("cashier_name") or ((cfg.get("user") or {}).get("name")) or cfg.get("terminal_name") or "Counter 1"
+        counter_name = order.get("counter_name") or cfg.get("terminal_name") or "Counter 1"
+
+        sans = "font-family: 'Segoe UI', 'Inter', 'Ubuntu', 'Noto Sans', sans-serif;"
+        mono = "font-family: 'Consolas', 'DejaVu Sans Mono', 'Menlo', 'Courier New', monospace;"
+        body_fs = 10 if is_compact else 11
+
+        def _lbl(text: str, css: str = "", center: bool = False, wrap: bool = False):
+            l = QLabel(text)
+            if center:
+                l.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            if wrap:
+                l.setWordWrap(True)
+            l.setStyleSheet(f"{sans} font-size: {body_fs}px; color: #0F172A; {css}")
+            self._lay.addWidget(l)
+            return l
+
+        def _divider(thick: bool = False):
+            line = QFrame()
+            line.setFixedHeight(2 if thick else 1)
+            line.setStyleSheet(
+                f"background: {'#0F172A' if thick else '#CBD5E1'}; border: none; margin: 2px 0px;"
+            )
+            self._lay.addWidget(line)
+
+        def _kv(left_txt: str, right_txt: str, bold: bool = False, color: str = "#0F172A", size: int = 11):
+            row_w = QWidget()
+            row_w.setStyleSheet("background: transparent;")
+            hl = QHBoxLayout(row_w)
+            hl.setContentsMargins(0, 0 if is_compact else 1, 0, 0 if is_compact else 1)
+            hl.setSpacing(6)
+            fw = "700" if bold else "500"
+            adj_size = max(9, size - 1) if is_compact else size
+            l1 = QLabel(left_txt)
+            l1.setStyleSheet(f"{sans} font-size: {adj_size}px; font-weight: {fw}; color: {color};")
+            l2 = QLabel(right_txt)
+            l2.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            l2.setStyleSheet(f"{mono} font-size: {adj_size}px; font-weight: {'800' if bold else '600'}; color: {color};")
+            hl.addWidget(l1, 1)
+            hl.addWidget(l2)
+            self._lay.addWidget(row_w)
+
+        # Optional B&W Store Logo (auto-cropped & synced with Settings)
+        logo_path = st.get("logo") or cfg.get("receipt_logo_path") or ""
+        if f.get("show_logo") and logo_path:
+            pm_logo = _make_bw_logo_pixmap(logo_path, max_w=150 if roll_mm == "58mm" else 180, max_h=48 if is_compact else 60)
+            if pm_logo:
+                pic = QLabel()
+                pic.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                pic.setPixmap(pm_logo)
+                self._lay.addWidget(pic)
+
+        _lbl("RETAIL TAX INVOICE" if gstin else "RETAIL BILL / RECEIPT", "font-size: 9px; font-weight: 800; color: #475569; letter-spacing: 1px;", center=True)
+        _lbl(store_name.upper(), f"font-size: {14 if is_compact else 16}px; font-weight: 900; color: #0F172A;", center=True, wrap=True)
+        if addr:
+            _lbl(addr, "font-size: 9.5px; color: #475569;", center=True, wrap=True)
+        if phone:
+            _lbl(f"Ph: {phone}", "font-size: 9.5px; color: #475569;", center=True)
+        if f.get("show_gstin") and gstin:
+            _lbl(f"GSTIN: {gstin}", "font-size: 10px; font-weight: 700; color: #0F172A;", center=True)
+
+        _divider(thick=True)
+
+        _kv("Invoice No.", inv, bold=True, size=10.5)
+        if created:
+            _kv("Date & Time", created, color="#334155", size=10)
+        if f.get("show_cashier"):
+            _kv("Counter / Staff", f"{counter_name} · {cashier}", color="#334155", size=10)
+        if f.get("show_customer"):
+            cust_disp = f"{cust} ({cust_phone})" if cust_phone else cust
+            _kv("Customer", cust_disp, color="#334155", size=10)
+
+        _divider()
+
+        # Crisp 4-column Items Table
+        grid_w = QWidget()
+        grid_w.setStyleSheet("background: transparent;")
+        gl = QGridLayout(grid_w)
+        gl.setContentsMargins(0, 2, 0, 2)
+        gl.setHorizontalSpacing(8)
+        gl.setVerticalSpacing(2 if is_compact else 4)
+        for col, (title, align) in enumerate([
+            ("ITEM", Qt.AlignmentFlag.AlignLeft),
+            ("QTY", Qt.AlignmentFlag.AlignRight),
+            ("RATE", Qt.AlignmentFlag.AlignRight),
+            ("AMOUNT", Qt.AlignmentFlag.AlignRight),
+        ]):
+            hlbl = QLabel(title)
+            hlbl.setAlignment(align | Qt.AlignmentFlag.AlignVCenter)
+            hlbl.setStyleSheet(f"{sans} font-size: 9px; font-weight: 800; color: #475569;")
+            gl.addWidget(hlbl, 0, col)
+
+        items = order.get("items") or []
+        total_qty = 0.0
+        mrp_savings = 0.0
+        row_idx = 1
+        for it in items:
+            name = str(it.get("product_name") or it.get("name") or "Item")
+            sku = str(it.get("sku") or it.get("barcode") or "").strip()
+            qty = float(it.get("quantity") or 1)
+            unit_price = float(it.get("unit_price") or it.get("price") or 0)
+            mrp = float(it.get("mrp") or unit_price)
+            line_total = float(it.get("total_price") or it.get("line_total") or (unit_price * qty))
+            total_qty += qty
+            if mrp > unit_price:
+                mrp_savings += (mrp - unit_price) * qty
+
+            qty_str = str(int(qty)) if qty.is_integer() else f"{qty:.2f}"
+            nm_lbl = QLabel(name)
+            nm_lbl.setWordWrap(True)
+            nm_lbl.setStyleSheet(f"{sans} font-size: {body_fs}px; font-weight: 600; color: #0F172A;")
+            q_lbl = QLabel(qty_str)
+            q_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
+            q_lbl.setStyleSheet(f"{mono} font-size: {body_fs - 0.5}px; color: #334155;")
+            r_lbl = QLabel(f"{unit_price:.2f}")
+            r_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
+            r_lbl.setStyleSheet(f"{mono} font-size: {body_fs - 0.5}px; color: #334155;")
+            t_lbl = QLabel(f"₹{line_total:.2f}")
+            t_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
+            t_lbl.setStyleSheet(f"{mono} font-size: {body_fs}px; font-weight: 700; color: #0F172A;")
+            gl.addWidget(nm_lbl, row_idx, 0)
+            gl.addWidget(q_lbl, row_idx, 1)
+            gl.addWidget(r_lbl, row_idx, 2)
+            gl.addWidget(t_lbl, row_idx, 3)
+            row_idx += 1
+
+            sub_parts = []
+            if f.get("show_sku") and sku:
+                sub_parts.append(f"SKU: {sku}")
+            if f.get("show_mrp") and mrp > unit_price:
+                sub_parts.append(f"MRP ₹{mrp:.2f}")
+            if sub_parts:
+                sub_lbl = QLabel("  " + " · ".join(sub_parts))
+                sub_lbl.setStyleSheet(f"{mono} font-size: 8.5px; color: #64748B;")
+                gl.addWidget(sub_lbl, row_idx, 0, 1, 4)
+                row_idx += 1
+
+        gl.setColumnStretch(0, 4)
+        gl.setColumnStretch(1, 1)
+        gl.setColumnStretch(2, 2)
+        gl.setColumnStretch(3, 2)
+        self._lay.addWidget(grid_w)
+
+        _divider()
+
+        subtotal = float(order.get("subtotal") or order.get("total_amount") or 0)
+        disc = float(order.get("discount_amount") or 0)
+        bag = float(order.get("handling_fee") or 0)
+        tax_amt = float(order.get("tax_amount") or order.get("tax") or 0)
+        round_off = float(order.get("round_off") or 0)
+        total = float(order.get("total_amount") or (subtotal - disc + bag))
+        tot_qty_s = str(int(total_qty)) if total_qty.is_integer() else f"{total_qty:.2f}"
+
+        _kv(f"Items ({len(items)}) · Qty ({tot_qty_s})", fmt_inr(subtotal), color="#334155", size=10.5)
+        if disc > 0:
+            _kv("Bill / Item Discount", f"-{fmt_inr(disc)}", color="#B45309", size=10.5)
+        if bag > 0:
+            _kv("Carry Bag", fmt_inr(bag), color="#334155", size=10.5)
+        if f.get("show_gstin") and tax_amt > 0:
+            _kv("GST (Included)", fmt_inr(tax_amt), color="#475569", size=10)
+        if abs(round_off) >= 0.005:
+            sign = "+" if round_off > 0 else "-"
+            _kv("Round-Off", f"{sign}₹{abs(round_off):.2f}", color="#475569", size=10)
+
+        # Template-aware Grand Total Section (Modern Bold Bar vs Classic/Compact Lines)
+        if is_modern:
+            bar = QFrame()
+            bar.setStyleSheet("QFrame { background: #0F172A; border-radius: 6px; margin: 4px 0px; }")
+            bl = QHBoxLayout(bar)
+            bl.setContentsMargins(12, 8, 12, 8)
+            tl = QLabel("GRAND TOTAL")
+            tl.setStyleSheet(f"{sans} font-size: 12px; font-weight: 800; color: #E2E8F0; background: transparent;")
+            tr = QLabel(fmt_inr(total))
+            tr.setStyleSheet(f"{mono} font-size: 16px; font-weight: 900; color: #4ADE80; background: transparent;")
+            bl.addWidget(tl)
+            bl.addStretch()
+            bl.addWidget(tr)
+            self._lay.addWidget(bar)
+        else:
+            _divider(thick=not is_compact)
+            _kv("GRAND TOTAL", fmt_inr(total), bold=True, color="#0F172A", size=13 if is_compact else 14)
+            _divider(thick=not is_compact)
+
+        total_saved = mrp_savings + disc
+        if f.get("show_savings") and total_saved > 0.01:
+            sav = QLabel(f"You saved {fmt_inr(total_saved)} on this bill!")
+            sav.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            sav.setStyleSheet(
+                f"{sans} background: #ECFDF5; color: #15803D; border: 1px solid #BBF7D0; "
+                "border-radius: 5px; padding: 4px 8px; font-size: 10px; font-weight: 700;"
+            )
+            self._lay.addWidget(sav)
+
+        _kv("Payment Mode", pm, bold=True, color="#0F172A", size=10.5)
+        tendered = float(order.get("cash_tendered") or 0)
+        if pm == "CASH" and tendered > 0:
+            change = max(0.0, tendered - total)
+            _kv("Cash Received", fmt_inr(tendered), color="#334155", size=10)
+            _kv("Change Returned", fmt_inr(change), bold=True, color="#15803D", size=10)
+
+        pld = order.get("pay_later_details")
+        if isinstance(pld, dict):
+            _divider()
+            _lbl("PAY LATER ACCOUNT SUMMARY", "font-size: 9.5px; font-weight: 800; color: #475569;", center=True)
+            _kv("Previous Due", fmt_inr(pld.get("previous_due") or 0), size=10)
+            _kv("Added on This Bill", fmt_inr(pld.get("current_bill") or 0), size=10)
+            _kv("Total Due", fmt_inr(pld.get("total_due") or 0), bold=True, color="#B91C1C", size=10.5)
+            if pld.get("credit_limit") is not None:
+                _kv("Available Credit", fmt_inr(pld.get("available_credit") or 0), color="#15803D", size=10)
+
+        footer = st.get("receipt_footer") or cfg.get("receipt_footer") or "Thank you for shopping with us!"
+        policy = st.get("return_policy_text") or st.get("return_policy") or cfg.get("return_policy_text") or ""
+        if f.get("show_footer") and footer:
+            _divider()
+            _lbl(footer, "font-size: 10px; font-weight: 700; color: #1E293B;", center=True, wrap=True)
+        if f.get("show_policy") and policy:
+            _lbl(policy, "font-size: 9px; color: #64748B;", center=True, wrap=True)
+
+        if f.get("show_qr"):
+            qr_pm = _make_qr_pixmap(inv, 80 if is_compact else 92)
+            if qr_pm:
+                ql = QLabel()
+                ql.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                ql.setPixmap(qr_pm)
+                ql.setStyleSheet("padding-top: 4px;")
+                self._lay.addWidget(ql)
+            _lbl(inv, f"{mono} font-size: 9.5px; font-weight: 700; color: #0F172A;", center=True)
+            _lbl("Scan at counter for returns & lookup", "font-size: 8.5px; color: #64748B;", center=True)
+
 
 def format_receipt_text(order: dict, store: dict | None = None) -> str:
     cfg = load_config()
@@ -315,40 +597,88 @@ def format_receipt_text(order: dict, store: dict | None = None) -> str:
 
 
 class ReceiptDialog(FreeDialog):
-    def __init__(self, parent, order: dict, store: dict | None = None):
+    def __init__(self, parent, order: dict, store: dict | None = None, auto_printed: bool = False, print_msg: str = ""):
         super().__init__(parent)
         self.order = order
         self.store = store or {}
+        self._plain_text = format_receipt_text(order, store)
         inv = order.get("invoice_number") or order.get("order_number") or "Receipt"
         self.setWindowTitle(f"Bill Preview — {inv}")
-        self.resize(440, 560)
+        screen = QApplication.primaryScreen()
+        max_h = int(screen.availableGeometry().height() * 0.90) if screen else 780
+        self.resize(520, min(800, max(600, max_h)))
+        self.setMinimumSize(490, 560)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 16, 16, 16)
+        root.setContentsMargins(18, 16, 18, 16)
         root.setSpacing(12)
 
-        hdr = QLabel(f"Invoice {inv}")
-        hdr.setStyleSheet("font-size: 16px; font-weight: 700; color: #F8FAFC;")
-        root.addWidget(hdr)
+        top_row = QHBoxLayout()
+        hdr = QLabel(f"Invoice  {inv}")
+        hdr.setStyleSheet("font-size: 16px; font-weight: 800; color: #F8FAFC;")
+        top_row.addWidget(hdr, 1)
+        status_pill = QLabel("✓ Auto-Printed" if auto_printed else "Ready to Print")
+        status_pill.setStyleSheet(
+            "background: #0D2E20; color: #4ADE80; border: 1px solid #166534; "
+            "border-radius: 6px; padding: 4px 10px; font-size: 11px; font-weight: 700;"
+            if auto_printed else
+            "background: #17253D; color: #93C5FD; border: 1px solid #2A3F63; "
+            "border-radius: 6px; padding: 4px 10px; font-size: 11px; font-weight: 700;"
+        )
+        top_row.addWidget(status_pill)
+        root.addLayout(top_row)
 
-        self.preview = QPlainTextEdit()
-        self.preview.setReadOnly(True)
-        mono = QFont()
-        mono.setFamilies(["Consolas", "DejaVu Sans Mono", "Menlo", "Courier New"])
-        mono.setPointSize(10)
-        mono.setStyleHint(QFont.StyleHint.Monospace)
-        self.preview.setFont(mono)
-        self.preview.setPlainText(format_receipt_text(order, store))
-        root.addWidget(self.preview, 1)
+        if print_msg and not auto_printed:
+            note = QLabel(print_msg)
+            note.setWordWrap(True)
+            note.setStyleSheet("color: #FBBF24; font-size: 11px;")
+            root.addWidget(note)
+
+        # Clean scrollable stage displaying crisp white Thermal Paper Receipt centered
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.scroll.setStyleSheet(
+            "QScrollArea { background: #162033; border: 1px solid #334155; border-radius: 10px; }"
+        )
+        stage = QWidget()
+        stage.setStyleSheet("background: #162033;")
+        sl = QVBoxLayout(stage)
+        sl.setContentsMargins(14, 14, 14, 14)
+        sl.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
+
+        self.paper = ThermalReceiptPreview()
+        self.paper.render_order(order, store=self.store)
+        sl.addWidget(self.paper, 0, Qt.AlignmentFlag.AlignHCenter)
+        sl.addStretch(1)
+        self.scroll.setWidget(stage)
+        self.scroll.verticalScrollBar().setValue(0)
+        root.addWidget(self.scroll, 1)
+
+        hint = QLabel("Shortcuts:  Press  [P]  to Print   ·   Press  [Space]  for New Sale")
+        hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        hint.setStyleSheet("color: #94A3B8; font-size: 11.5px; font-weight: 600;")
+        root.addWidget(hint)
 
         row = QHBoxLayout()
         row.setSpacing(8)
-        row.addWidget(make_btn("Print Thermal", "PrimaryBtn", self._on_print))
-        row.addWidget(make_btn("Open Drawer", "", self._on_drawer))
-        row.addWidget(make_btn("Copy Text", "", self._on_copy))
+        self.print_btn = make_btn("Print (P)", "DarkBtn", self._on_print)
+        row.addWidget(self.print_btn)
+        row.addWidget(make_btn("Drawer", "", self._on_drawer))
+        row.addWidget(make_btn("Copy", "", self._on_copy))
         row.addStretch()
-        row.addWidget(make_btn("Close", "DarkBtn", self.accept))
+        self.new_sale_btn = make_btn("New Sale (Space)", "PrimaryBtn", self.accept)
+        self.new_sale_btn.setDefault(True)
+        row.addWidget(self.new_sale_btn)
         root.addLayout(row)
+
+        # Fast cashier keyboard shortcuts: P = Print, Space / Enter = New Sale
+        QShortcut(QKeySequence("P"), self, activated=self._on_print)
+        QShortcut(QKeySequence(Qt.Key.Key_Space), self, activated=self.accept)
+        QShortcut(QKeySequence(Qt.Key.Key_Return), self, activated=self.accept)
+        self.new_sale_btn.setFocus()
 
     def _on_print(self):
         ok, msg = print_receipt_direct(self.order, store=self.store)
@@ -365,5 +695,5 @@ class ReceiptDialog(FreeDialog):
             show_error(self, "Cash Drawer Error", msg)
 
     def _on_copy(self):
-        QApplication.clipboard().setText(self.preview.toPlainText())
+        QApplication.clipboard().setText(self._plain_text)
         show_info(self, "Copied", "Receipt text copied to clipboard.")

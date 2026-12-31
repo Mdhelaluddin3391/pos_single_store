@@ -17,7 +17,6 @@ urlpatterns = [
     path('api/store/', include('warehouse.urls')),
     path('api/inventory/', include('inventory.urls')),
     path('api/vendors/', include('vendors.urls')),
-    path('api/delivery/', include('delivery.urls')),
     path('api/admin/', include('core.admin_urls')),
     path('api/fmcg/', include('core.fmcg_api_urls')),
     path('api/skus/', include('core.sku_api_urls')),

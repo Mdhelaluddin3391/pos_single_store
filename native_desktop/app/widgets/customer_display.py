@@ -260,7 +260,7 @@ class CustomerDisplayWindow(QWidget):
         else:
             self.status_pill.setText("READY")
             self.status_pill.setStyleSheet(
-                "background: #1C222D; color: #94A3B8; border: 1px solid #2E3646; "
+                "background: #273549; color: #CBD5E1; border: 1px solid #334155; "
                 "border-radius: 12px; padding: 5px 14px; font-size: 11px; font-weight: 800;"
             )
             self.qr_title_lbl.setText("Counter UPI QR")

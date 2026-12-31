@@ -111,21 +111,10 @@ export function createProcurementApi({ storeApi, getActiveStoreId }) {
       const res = await storeApi.post('/inventory/procurement/quarantine-staged-grn-item/', { store_id: activeStore, ...data });
       return res.data;
     },
-    getBoxManifest: async (boxBarcode, storeId = null) => {
-      const activeStore = storeId || getActiveStoreId();
-      const res = await storeApi.get(`/inventory/procurement/receive-box/?box_barcode=${encodeURIComponent(boxBarcode)}${activeStore ? `&store_id=${activeStore}` : ''}`);
-      return res.data;
-    },
-    getTransferBoxes: async (storeId = null) => {
-      const activeStore = storeId || getActiveStoreId();
-      const res = await storeApi.get(`/inventory/procurement/outbound-transfer/${activeStore ? `?store_id=${activeStore}` : ''}`);
-      return res.data;
-    },
-    confirmBoxInward: async (data) => {
-      const activeStore = getActiveStoreId();
-      const res = await storeApi.post('/inventory/procurement/receive-box/', { store_id: activeStore, ...data });
-      return res.data;
-    },
+    // Single-store POS: Mega Hub box transfers are disabled (safe no-op stubs)
+    getBoxManifest: async () => ({ items: [] }),
+    getTransferBoxes: async () => ({ incoming_boxes: [] }),
+    confirmBoxInward: async () => ({ status: 'disabled_single_store' }),
     dockReceiving: async (data) => {
       const activeStore = getActiveStoreId();
       const res = await storeApi.post('/inventory/procurement/receive-dock/', { store_id: activeStore, ...data });
@@ -139,63 +128,15 @@ export function createProcurementApi({ storeApi, getActiveStoreId }) {
   };
 }
 
-export function createOperationsApi({ storeApi, cachedFetch, invalidateCache, getActiveStoreId }) {
+export function createOperationsApi() {
+  // Single-store POS does not run online dark-store pick/pack/rider fulfillment
   return {
-    getDashboardStats: async () => {
-      try {
-        const res = await storeApi.get('/orders/picktasks/summary_counts/');
-        return res.data;
-      } catch {
-        const picksRes = await storeApi.get('/orders/picktasks/').catch(() => ({ data: [] }));
-        const packagesRes = await storeApi.get('/orders/packages/').catch(() => ({ data: [] }));
-        const picks = Array.isArray(picksRes.data) ? picksRes.data : (picksRes.data?.results || []);
-        const packages = Array.isArray(packagesRes.data) ? packagesRes.data : (packagesRes.data?.results || []);
-        const terminalStatuses = ['DELIVERED', 'COMPLETED', 'CANCELLED', 'RETURNED', 'FAILED'];
-        const pendingPicks = picks.filter(
-          (t) => (t.status === 'PENDING' || t.status === 'PICKING') && !terminalStatuses.includes(t.order?.status)
-        ).length;
-        const pendingDispatches = packages.filter(
-          (p) => p.order_status === 'PACKING' && !terminalStatuses.includes(p.order_status)
-        ).length;
-        return { pending_picks: pendingPicks, pending_dispatches: pendingDispatches };
-      }
-    },
-    getStagingBins: async (force = false) => {
-      const storeId = getActiveStoreId();
-      const cacheKey = `staging_bins:${storeId || 'default'}`;
-      if (force) invalidateCache(cacheKey);
-      return cachedFetch(cacheKey, async () => {
-        try {
-          const url = storeId ? `/store/staging-bins/?store_id=${storeId}` : '/store/staging-bins/';
-          const res = await storeApi.get(url);
-          return Array.isArray(res.data) ? res.data : (res.data?.results || []);
-        } catch {
-          return [];
-        }
-      }, 60000);
-    },
-    getPickTasks: async () => {
-      const res = await storeApi.get('/orders/picktasks/');
-      return Array.isArray(res.data) ? res.data : (res.data?.results || []);
-    },
-    completePickTask: async (taskId, pickedItems, binBarcode) => {
-      const res = await storeApi.post(`/orders/picktasks/${taskId}/complete_pick/`, {
-        picked_items: pickedItems,
-        bin_barcode: binBarcode,
-      });
-      return res.data;
-    },
-    getPackages: async () => {
-      const res = await storeApi.get('/orders/packages/');
-      return Array.isArray(res.data) ? res.data : (res.data?.results || []);
-    },
-    stagePackage: async (packageId, binBarcode) => {
-      const res = await storeApi.post(`/orders/packages/${packageId}/stage_package/`, { bin_barcode: binBarcode });
-      return res.data;
-    },
-    dispatchPackage: async (packageId) => {
-      const res = await storeApi.post(`/orders/packages/${packageId}/dispatch_package/`);
-      return res.data;
-    },
+    getDashboardStats: async () => ({ pending_picks: 0, pending_dispatches: 0 }),
+    getStagingBins: async () => [],
+    getPickTasks: async () => [],
+    completePickTask: async () => ({ status: 'disabled_single_store' }),
+    getPackages: async () => [],
+    stagePackage: async () => ({ status: 'disabled_single_store' }),
+    dispatchPackage: async () => ({ status: 'disabled_single_store' }),
   };
 }

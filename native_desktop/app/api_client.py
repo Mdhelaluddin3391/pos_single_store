@@ -33,6 +33,7 @@ class ExiDashApiClient:
         self._http: httpx.Client | None = None
         self._online = True
         self._on_unauthorized = None
+        self._on_subscription_locked = None
 
     def _client(self) -> httpx.Client:
         with self._http_lock:
@@ -55,6 +56,9 @@ class ExiDashApiClient:
 
     def set_unauthorized_handler(self, handler):
         self._on_unauthorized = handler
+
+    def set_subscription_locked_handler(self, handler):
+        self._on_subscription_locked = handler
 
     @property
     def is_online(self) -> bool:
@@ -82,7 +86,7 @@ class ExiDashApiClient:
                 return False
             try:
                 res = self._client().post(
-                    f"{self.base_url()}/admin/token/refresh/",
+                    f"{self.base_url()}/auth/token/refresh/",
                     json={"refresh": refresh},
                     timeout=10.0,
                 )
@@ -123,6 +127,11 @@ class ExiDashApiClient:
 
         if resp.status_code >= 400:
             msg = _extract_error(data, f"Request failed ({resp.status_code})")
+            if resp.status_code == 402 and self._on_subscription_locked:
+                try:
+                    self._on_subscription_locked(msg, data)
+                except Exception:
+                    pass
             raise ApiError(msg, status_code=resp.status_code, data=data)
         return data
 

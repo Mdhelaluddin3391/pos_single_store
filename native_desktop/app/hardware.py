@@ -160,9 +160,15 @@ def _dispatch_raw(raw_bytes: bytes, printer_name: str | None = None, label: str 
         return False, "Thermal hardware module unavailable."
     try:
         printers, default_p = list_printers()
+        resolved = (printer_name or default_p or "").strip()
+        if not resolved:
+            return False, "No printer configured. Select your thermal printer in Settings → Printers & Counter."
+        state, detail = get_printer_connection_status(resolved)
+        if state == "disconnected":
+            return False, f"Printer '{resolved}' is offline ({detail}). Please plug in / power on the printer and retry."
         res = thermal.send_raw_to_printer(
             raw_bytes,
-            target_printer=printer_name or default_p,
+            target_printer=resolved,
             printers=printers,
             default_printer=default_p,
         )
@@ -187,7 +193,7 @@ def print_receipt_direct(
         return False, "Hardware printing module is not available."
     cfg = load_config()
     p_name = (printer_name or cfg.get("printer_name") or "").strip() or None
-    width = paper_width or cfg.get("paper_width") or "80mm"
+    width = paper_width or cfg.get("paper_width") or "58mm"
     store_info = dict(store or {})
     if cfg.get("receipt_header") and not store_info.get("name"):
         store_info["name"] = cfg["receipt_header"]
@@ -197,9 +203,15 @@ def print_receipt_direct(
         store_info["logo"] = cfg["receipt_logo_path"]
     if cfg.get("upi_id") and not store_info.get("upi_id"):
         store_info["upi_id"] = cfg["upi_id"]
+    if cfg.get("bill_template") and not store_info.get("bill_template"):
+        store_info["bill_template"] = cfg["bill_template"]
+    if isinstance(cfg.get("bill_config"), dict) and not store_info.get("bill_config"):
+        store_info["bill_config"] = cfg["bill_config"]
+    if cfg.get("return_policy_text") and not store_info.get("return_policy_text"):
+        store_info["return_policy_text"] = cfg["return_policy_text"]
     try:
         raw = thermal.build_escpos_receipt(order, store_settings=store_info, paper_width=width)
-        return _dispatch_raw(raw, p_name, label="Receipt")
+        return _dispatch_raw(raw, p_name, label=f"Receipt ({width})")
     except Exception as exc:
         return False, str(exc)
 
@@ -231,20 +243,23 @@ def print_test_receipt(printer_name: str | None = None, paper_width: str | None 
     pref = ("".join(w[0] for w in words[:4])[:6] if len(words) >= 2 else (words[0][:4] if words else "STR")) or "STR"
     sample_order = {
         "invoice_number": f"{pref}-POS-TEST01",
-        "created_at": "2026-12-30T15:00:00+05:30",
+        "created_at": "2026-12-31T15:00:00+05:30",
         "payment_method": "CASH",
         "total_amount": 100.00,
         "subtotal": 100.00,
         "discount_amount": 0.00,
         "customer_name": "Walk-in Customer",
         "items": [
-            {"name": "Thermal Print Test Item", "quantity": 1, "unit_price": 100.00, "price": 100.00, "line_total": 100.00, "total_price": 100.00}
+            {"name": "Thermal Print Test Item", "sku": "8901234567890", "quantity": 1, "mrp": 110.00, "unit_price": 100.00, "price": 100.00, "line_total": 100.00, "total_price": 100.00}
         ],
     }
     store = {
         "name": store_name,
         "logo": cfg.get("receipt_logo_path") or "",
-        "receipt_footer": cfg.get("receipt_footer") or "Hardware OK - Native Qt 6 App",
+        "bill_template": cfg.get("bill_template") or "CLASSIC_THERMAL",
+        "bill_config": cfg.get("bill_config") if isinstance(cfg.get("bill_config"), dict) else {},
+        "return_policy_text": cfg.get("return_policy_text") or "",
+        "receipt_footer": cfg.get("receipt_footer") or "Hardware OK - ExiDash POS",
     }
     return print_receipt_direct(sample_order, store=store, paper_width=paper_width, printer_name=printer_name)
 
@@ -289,12 +304,12 @@ def print_apparel_hangtag(
     height_mm: int = 75,
     gap_mm: int = 3,
 ) -> tuple[bool, str]:
-    if not label_gen or not hasattr(label_gen, "build_apparel_hangtag"):
+    if not barcode_labels or not hasattr(barcode_labels, "build_apparel_hangtag"):
         return False, "Apparel hang-tag module is not available."
     cfg = load_config()
     target = (printer_name or cfg.get("label_printer_name") or cfg.get("printer_name") or "").strip() or None
     proto = protocol or cfg.get("label_protocol") or "auto"
-    raw, used = label_gen.build_apparel_hangtag(
+    raw, used = barcode_labels.build_apparel_hangtag(
         tag,
         protocol=proto,
         printer_name=target or "",
@@ -372,15 +387,33 @@ def get_offline_stats() -> dict:
         return {"cached_items": 0, "pending_bills": 0, "failed_bills": 0, "synced_bills": 0, "last_catalog_sync": None}
 
 
-def sync_pending_offline_bills(api_base_url: str, jwt_token: str, terminal_code: str = "POS1") -> dict:
+def sync_pending_offline_bills(api_base_url: str, jwt_token: str, terminal_code: str | None = None) -> dict:
     if not offline_store:
         return {"synced": 0, "failed": 0}
+    cfg = load_config()
+    t_code = terminal_code or cfg.get("terminal_id") or "POS-001"
+    s_id = cfg.get("active_store_id")
     try:
-        return offline_store.sync_pending_to_cloud(
+        res = offline_store.sync_pending_to_cloud(
             cloud_api_url=api_base_url,
             jwt_token=jwt_token,
-            terminal_code=terminal_code,
+            terminal_code=t_code,
             db_path=str(get_offline_db_path()),
+            store_id=s_id,
         )
+        # If access token expired while offline, refresh JWT once and retry sync automatically
+        if isinstance(res, dict) and "HTTP 401" in str(res.get("error") or ""):
+            from .api_client import api
+            if api._refresh_token():
+                new_tok = load_config().get("access_token") or ""
+                if new_tok:
+                    res = offline_store.sync_pending_to_cloud(
+                        cloud_api_url=api_base_url,
+                        jwt_token=new_tok,
+                        terminal_code=t_code,
+                        db_path=str(get_offline_db_path()),
+                        store_id=s_id,
+                    )
+        return res
     except Exception as exc:
         return {"synced": 0, "failed": 0, "error": str(exc)}

@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import { QrCode, X, Store, ExternalLink, ShieldCheck, CheckCircle2 } from 'lucide-react-native';
 import { usePosDisplayStore } from '../store/usePosDisplayStore';
+import { useSettingsStore } from '../store/useSettingsStore';
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 
@@ -19,6 +20,7 @@ export default function GlobalPosQrModal() {
   const displayData = usePosDisplayStore((s) => s.displayData);
   const isModalVisible = usePosDisplayStore((s) => s.isModalVisible);
   const closeModal = usePosDisplayStore((s) => s.closeModal);
+  const counterName = useSettingsStore((s) => s.counterName) || 'Counter 1';
 
   if (!isModalVisible || !displayData || !displayData.qr_base64) {
     return null;
@@ -30,7 +32,7 @@ export default function GlobalPosQrModal() {
     }
   };
 
-  const amount = Number(displayData?.total_amount || 0).toFixed(2);
+  const amount = Number(displayData?.qr_amount || displayData?.total_amount || 0).toFixed(2);
   const itemsCount = displayData?.items_count || (displayData?.items ? displayData.items.length : 0);
   const itemsPreview = Array.isArray(displayData?.items) && displayData.items.length > 0
     ? displayData.items.map(i => i.name).slice(0, 3).join(', ') + (displayData.items.length > 3 ? '...' : '')
@@ -55,7 +57,7 @@ export default function GlobalPosQrModal() {
               <View style={{ marginLeft: 10 }}>
                 <Text style={styles.headerTitle}>Counter UPI Payment</Text>
                 <Text style={styles.headerSubtitle}>
-                  {displayData?.payee_name || 'ExiDash Store'} • Counter #1
+                  {displayData?.payee_name || 'ExiDash Store'} • {displayData?.counter_name || counterName}
                 </Text>
               </View>
             </View>

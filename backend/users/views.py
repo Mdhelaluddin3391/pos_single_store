@@ -232,17 +232,27 @@ class VerifyOTPView(APIView):
             refresh = RefreshToken.for_user(user)
             refresh['role'] = user.role
             refresh['designation'] = user.designation
+            session_expires_at = None
+            if app_type == 'STORE':
+                from .store_pairing_views import apply_store_app_1am_expiry
+                access_str, exp_utc = apply_store_app_1am_expiry(refresh)
+                session_expires_at = exp_utc.isoformat()
+            else:
+                access_str = str(refresh.access_token)
             
             from .serializers import UserSerializer
             user_data = UserSerializer(user, context={'request': request}).data
             
-            return Response({
+            resp_body = {
                 'message': 'Login successful',
-                'token': str(refresh.access_token),
-                'access': str(refresh.access_token),
+                'token': access_str,
+                'access': access_str,
                 'refresh': str(refresh),
                 'user': user_data
-            })
+            }
+            if session_expires_at:
+                resp_body['session_expires_at'] = session_expires_at
+            return Response(resp_body)
             
         if not settings.DEBUG:
             cache.set(verify_limit_key, verify_attempts + 1, timeout=300)

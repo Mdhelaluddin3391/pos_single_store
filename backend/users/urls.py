@@ -17,6 +17,7 @@ from .store_pairing_views import (
     RevokePairedDeviceView,
     StoreCountersView,
     CloseTerminalSessionView,
+    StoreAwareTokenRefreshView,
 )
 from rest_framework.routers import DefaultRouter
 
@@ -35,7 +36,7 @@ urlpatterns = [
     path('workspace/<slug:slug>/', WorkspaceBrandingView.as_view(), name='workspace-branding'),
     path('bootstrap-superadmin/', BootstrapSuperAdminView.as_view(), name='bootstrap-superadmin'),
     path('accept-terms/', AcceptTermsView.as_view(), name='accept-terms'),
-    path('token/refresh/', TokenRefreshView.as_view(), name='token-refresh'),
+    path('token/refresh/', StoreAwareTokenRefreshView.as_view(), name='token-refresh'),
     path('switch-store/', SwitchStoreView.as_view(), name='switch-store'),
     path('me/', CurrentUserView.as_view(), name='auth-me'),
     path('profile/', SelfProfileUpdateView.as_view(), name='auth-profile-update'),

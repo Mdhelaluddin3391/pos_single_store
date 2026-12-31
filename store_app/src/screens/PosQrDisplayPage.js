@@ -26,9 +26,12 @@ import {
 import { getActiveStoreId } from '../api/client';
 import { useAuthStore } from '../store/useAuthStore';
 import { usePosDisplayStore } from '../store/usePosDisplayStore';
+import { useSettingsStore } from '../store/useSettingsStore';
 
 export default function PosQrDisplayPage() {
   const user = useAuthStore(state => state.user);
+  const pairedStore = useAuthStore(state => state.pairedStore);
+  const counterName = useSettingsStore(state => state.counterName) || 'Counter 1';
   const activeStoreId = getActiveStoreId() || user?.store || 1;
 
   const displayState = usePosDisplayStore(state => state.displayData);
@@ -78,7 +81,7 @@ export default function PosQrDisplayPage() {
           <View style={{ marginLeft: 8 }}>
             <Text style={styles.headerTitle}>Counter QR & Pay</Text>
             <Text style={styles.headerSubtitle}>
-              Store ID #{activeStoreId} • {displayState?.payee_name || user?.name || 'Counter Terminal'}
+              {pairedStore?.name || displayState?.payee_name || `Store #${activeStoreId}`} • {displayState?.counter_name || counterName}
             </Text>
           </View>
         </View>
@@ -293,7 +296,7 @@ export default function PosQrDisplayPage() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#121212',
+    backgroundColor: '#0F172A',
   },
   header: {
     flexDirection: 'row',

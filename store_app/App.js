@@ -1,5 +1,6 @@
 /** @jsxImportSource react */
 import React, { useEffect } from 'react';
+import { AppState } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import * as ExpoSplashScreen from 'expo-splash-screen';
 import { NavigationContainer } from '@react-navigation/native';
@@ -111,6 +112,32 @@ export default function App() {
       })
       .catch(() => {});
     return () => { active = false; };
+  }, [userToken]);
+
+  // Daily 1:00 AM automatic security logout guard (on foreground resume + every 30s)
+  useEffect(() => {
+    if (!userToken) return;
+    const enforceCutoff = async () => {
+      const loggedOut = await useAuthStore.getState().checkDailyAutoLogout();
+      if (loggedOut) {
+        usePosDisplayStore.getState().stopSync();
+        try {
+          const { useToastStore } = require('./src/store/useToastStore');
+          useToastStore.getState().showToast('Daily 1:00 AM security logout — please sign in again.', 'info');
+        } catch {}
+      }
+    };
+    enforceCutoff();
+    const timer = setInterval(enforceCutoff, 30000);
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        enforceCutoff();
+      }
+    });
+    return () => {
+      clearInterval(timer);
+      sub?.remove?.();
+    };
   }, [userToken]);
 
   useEffect(() => {

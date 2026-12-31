@@ -9,16 +9,23 @@ block_cipher = None
 SPEC_DIR = Path(SPECPATH).resolve()
 BRIDGE_DIR = SPEC_DIR.parent / "hardware_bridge"
 
+from PyInstaller.utils.hooks import collect_data_files
+
 datas = [
     (str(BRIDGE_DIR / "offline_store.py"), "hardware_bridge"),
     (str(BRIDGE_DIR / "barcode_labels.py"), "hardware_bridge"),
     (str(BRIDGE_DIR / "pos_thermal_service.py"), "hardware_bridge"),
 ]
+try:
+    datas += collect_data_files("certifi")
+except Exception:
+    pass
 
 hiddenimports = [
     "offline_store",
     "barcode_labels",
     "pos_thermal_service",
+    "certifi",
     "qrcode",
     "PIL",
     "PIL.Image",

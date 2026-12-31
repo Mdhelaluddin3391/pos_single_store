@@ -51,6 +51,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QSpinBox,
     QSplitter,
@@ -62,7 +63,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..api_client import ApiError, api
-from ..config import fmt_inr, get_active_draft_path, get_held_bills_path, load_config, save_config
+from ..config import check_offline_lease_valid, fmt_inr, get_active_draft_path, get_held_bills_path, load_config, save_config
 from ..utils.weight_barcode import (
     format_preset_qty,
     get_presets_for_unit,
@@ -98,23 +99,45 @@ def _norm_item(raw: dict) -> dict:
     mrp = float(raw.get("mrp") or price)
     cost = float(raw.get("cost_price") if raw.get("cost_price") is not None else (raw.get("purchase_cost") or 0))
     stock = float(raw.get("available_stock") if raw.get("available_stock") is not None else (raw.get("stock_quantity") or 0))
+    gst = float(raw.get("gst_rate") or 0)
+    name = str(raw.get("name") or "Item")
+    barcode = str(raw.get("barcode") or raw.get("gtin") or raw.get("sku") or "")
+    sku = str(raw.get("sku") or barcode or "")
+    extra_gtins = [str(g).strip() for g in (raw.get("extra_gtins") or []) if str(g).strip()]
+    kws = str(raw.get("search_keywords") or "")
+    blob = f"{name} {barcode} {sku} {' '.join(extra_gtins)} {kws}".lower()
     return {
         "id": pid,
         "pos_item_id": raw.get("pos_item_id"),
         "product_id": raw.get("product_id"),
-        "name": str(raw.get("name") or "Item"),
-        "barcode": str(raw.get("barcode") or raw.get("gtin") or raw.get("sku") or ""),
-        "sku": str(raw.get("sku") or raw.get("barcode") or ""),
-        "extra_gtins": [str(g).strip() for g in (raw.get("extra_gtins") or []) if str(g).strip()],
-        "search_keywords": str(raw.get("search_keywords") or ""),
+        "name": name,
+        "barcode": barcode,
+        "sku": sku,
+        "extra_gtins": extra_gtins,
+        "search_keywords": kws,
         "unit": str(raw.get("unit") or "pcs"),
         "price": price,
         "mrp": mrp,
         "cost": cost,
+        "gst_rate": gst,
         "stock": stock,
         "is_loose": bool(raw.get("is_loose_item")),
         "batch_id": raw.get("batch_id"),
+        "_name_l": name.lower(),
+        "_blob": blob,
     }
+
+
+class SmartDoubleSpinBox(QDoubleSpinBox):
+    """Auto-selects numeric text on focus/click so cashiers never have to delete '0.00' before typing."""
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        QTimer.singleShot(0, self.selectAll)
+
+    def mousePressEvent(self, event):
+        super().mousePressEvent(event)
+        if self.value() == 0:
+            QTimer.singleShot(0, self.selectAll)
 
 
 _SCANNER_RE = re.compile(
@@ -651,63 +674,47 @@ class PosBillingModule(QWidget):
         self._loyalty_discount_amt: float = 0.0
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 12, 16, 10)
-        root.setSpacing(10)
+        root.setContentsMargins(14, 12, 14, 12)
+        root.setSpacing(0)
 
-        # ── Single-Row Unified Top Bar: Compact Scan Box | Live Scanners | Actions ──
-        top = QHBoxLayout()
-        top.setSpacing(6)
+        # ── Locked Two-Column Enterprise Layout:
+        #    LEFT (63%): Search/Scan Box aligned strictly over Bill Table
+        #    RIGHT (37%): 4 Cashier Action Buttons aligned strictly over Checkout Card
+        # ──
+        main_panes = QHBoxLayout()
+        main_panes.setSpacing(12)
+
+        # LEFT COLUMN: Search Box + Bill Table (exact matching width!)
+        left_col = QVBoxLayout()
+        left_col.setContentsMargins(0, 0, 0, 0)
+        left_col.setSpacing(10)
+
         self.scan_input = QLineEdit()
-        self.scan_input.setPlaceholderText("Scan GTIN / SKU or search item… (F2)")
-        self.scan_input.setMinimumHeight(38)
-        self.scan_input.setMinimumWidth(260)
-        self.scan_input.setMaximumWidth(380)
-        self.scan_input.setStyleSheet("font-size: 13px; font-weight: 500; padding: 5px 12px;")
+        self.scan_input.setPlaceholderText("Scan barcode / GTIN or search item by name, SKU…  (F2)")
+        self.scan_input.setMinimumHeight(40)
+        self.scan_input.setStyleSheet(
+            "QLineEdit { font-size: 13.5px; font-weight: 500; padding: 6px 14px; "
+            "border-radius: 9px; }"
+        )
         self.scan_input.returnPressed.connect(self._on_scan_enter)
         self.scan_input.textChanged.connect(self._on_search_changed)
-        top.addWidget(self.scan_input, 1)
+        left_col.addWidget(self.scan_input)
+        self._mobile_scan_enabled = True
 
-        top.addStretch(1)
-
+        # Hidden state-holder widgets synced to MainWindow's bottom OS Taskbar Tray (zero double-footer clutter)
         self.focus_mode_btn = QPushButton("● Focus: ON")
         self.focus_mode_btn.setCheckable(True)
         self.focus_mode_btn.setChecked(True)
-        self.focus_mode_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.focus_mode_btn.setFixedHeight(32)
-        self.focus_mode_btn.setToolTip("Always keeps cursor ready on Scan Box (never fights other inputs)")
         self.focus_mode_btn.clicked.connect(lambda: self._set_focus_mode(self.focus_mode_btn.isChecked()))
-        top.addWidget(self.focus_mode_btn)
+        self.focus_mode_btn.hide()
 
         self.store_app_pill = QPushButton("○ App: …")
-        self.store_app_pill.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.store_app_pill.setFixedHeight(32)
-        self.store_app_pill.setToolTip("ExiDash Store App remote scanner status (click to configure)")
         self.store_app_pill.clicked.connect(self._open_scanner_dialog)
-        top.addWidget(self.store_app_pill)
-
-        self.pair_btn = make_btn("Mobile Scanner", "", lambda: MobilePairingDialog(self).exec())
-        self.pair_btn.setToolTip("Connect Store App phone as a wireless barcode scanner (QR pairing)")
-        self.pair_btn.setFixedHeight(32)
-        self.pair_btn.setToolTip("Generate a single-use 6-digit OTP to pair an employee's Store App with this counter")
-        user_role = str((load_config().get("user") or {}).get("role") or "").upper()
-        self.pair_btn.setVisible(user_role in ("ADMIN", "CEO", "MANAGER", "STORE_SUPERVISOR"))
-        top.addWidget(self.pair_btn)
+        self.store_app_pill.hide()
 
         self.gun_pill = QPushButton("○ Gun: …")
-        self.gun_pill.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.gun_pill.setFixedHeight(32)
-        self.gun_pill.setToolTip("Connected USB / Cable / Bluetooth barcode gun (click for details)")
         self.gun_pill.clicked.connect(self._open_scanner_dialog)
-        top.addWidget(self.gun_pill)
-
-        top.addWidget(make_btn("Hold (F4)", "", self._hold_bill))
-        self.held_btn = make_btn("Held (0)", "", self._open_held)
-        top.addWidget(self.held_btn)
-        top.addWidget(make_btn("Drawer (F8)", "", self._kick_drawer, icon_name="cash"))
-        self.sync_btn = make_btn("Sync", "", self._sync_offline, icon_name="refresh")
-        top.addWidget(self.sync_btn)
-        root.addLayout(top)
-        self._mobile_scan_enabled = True
+        self.gun_pill.hide()
 
         self._usb_dedicated: list[str] = []
         self._usb_hid: list[str] = []
@@ -722,28 +729,23 @@ class PosBillingModule(QWidget):
         self.suggest_list = QListWidget(self)
         self.suggest_list.setObjectName("FloatingSuggest")
         self.suggest_list.setStyleSheet(
-            "QListWidget#FloatingSuggest { background: #121D30; border: 1.5px solid #314669; "
-            "border-radius: 10px; padding: 4px; color: #F1F5F9; font-size: 12.5px; }"
+            "QListWidget#FloatingSuggest { background: #1E293B; border: 1.5px solid #475569; "
+            "border-radius: 10px; padding: 4px; color: #F8FAFC; font-size: 12.5px; }"
             "QListWidget#FloatingSuggest::item { padding: 8px 12px; border-radius: 6px; }"
-            "QListWidget#FloatingSuggest::item:hover { background: #17253D; }"
-            "QListWidget#FloatingSuggest::item:selected { background: #1F3354; color: #FFFFFF; font-weight: 700; }"
+            "QListWidget#FloatingSuggest::item:hover { background: #273549; }"
+            "QListWidget#FloatingSuggest::item:selected { background: #166534; color: #FFFFFF; font-weight: 700; }"
         )
-        sg_shadow = QGraphicsDropShadowEffect(self.suggest_list)
-        sg_shadow.setBlurRadius(24)
-        sg_shadow.setOffset(0, 8)
-        sg_shadow.setColor(QColor(0, 0, 0, 150))
-        self.suggest_list.setGraphicsEffect(sg_shadow)
         self.suggest_list.hide()
         self.suggest_list.itemClicked.connect(self._on_suggestion_clicked)
         self.scan_input.installEventFilter(self)
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.timeout.connect(self._run_advanced_search)
 
-        # ── Main Two-Pane Split: LEFT Full Bill Table (68%) | RIGHT Checkout (32%) ──
-        splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.setHandleWidth(10)
-
-        # LEFT: SINGLE BILL TABLE (Supermarket Standard)
+        # LEFT CARD: SINGLE BILL TABLE (Supermarket Standard)
         left_card = QFrame()
         left_card.setObjectName("SurfaceCard")
+        left_card.setMinimumWidth(520)
         l_lay = QVBoxLayout(left_card)
         l_lay.setContentsMargins(14, 12, 14, 12)
         l_lay.setSpacing(10)
@@ -752,10 +754,15 @@ class PosBillingModule(QWidget):
         self.bill_hdr = QLabel("Current Bill (0 items)")
         self.bill_hdr.setStyleSheet("font-size: 14.5px; font-weight: 700;")
         lh.addWidget(self.bill_hdr)
-        lh.addSpacing(8)
-        self.hint_chip = QLabel("Latest scan highlighted at top")
-        lh.addWidget(self.hint_chip)
-        lh.addStretch()
+        lh.addSpacing(10)
+        # Compact inline status feedback inside Bill Card header (replaces bulky bottom bar)
+        self.status_lbl = QLabel("")
+        self.status_lbl.setStyleSheet("font-size: 11.5px; color: #64748B;")
+        lh.addWidget(self.status_lbl, 1)
+        self.hint_chip = QLabel("")
+        self.hint_chip.hide()
+        self.last_src_lbl = QLabel("")
+        self.last_src_lbl.hide()
         lh.addWidget(make_btn("Clear Bill", "GhostBtn", self._clear_cart))
         l_lay.addLayout(lh)
 
@@ -810,16 +817,38 @@ class PosBillingModule(QWidget):
         l_lay.addWidget(self.empty_box, 1)
         self.bill_tbl.hide()
 
-        splitter.addWidget(left_card)
+        left_col.addWidget(left_card, 1)
+        main_panes.addLayout(left_col, 12)
 
-        # RIGHT: CHECKOUT & PAYMENT PANEL ONLY (zero duplicate items!)
+        # RIGHT COLUMN: 4 Cashier Action Buttons + Spacious Locked Checkout Panel
+        right_col = QVBoxLayout()
+        right_col.setContentsMargins(0, 0, 0, 0)
+        right_col.setSpacing(10)
+
+        top_actions = QHBoxLayout()
+        top_actions.setSpacing(6)
+        self.hold_btn = make_btn("Hold (F4)", "", self._hold_bill)
+        self.hold_btn.setFixedHeight(40)
+        top_actions.addWidget(self.hold_btn, 1)
+        self.held_btn = make_btn("Held (0)", "", self._open_held)
+        self.held_btn.setFixedHeight(40)
+        top_actions.addWidget(self.held_btn, 1)
+        self.drawer_btn = make_btn("Drawer", "", self._kick_drawer, icon_name="cash")
+        self.drawer_btn.setToolTip("Open Cash Drawer (F8)")
+        self.drawer_btn.setFixedHeight(40)
+        top_actions.addWidget(self.drawer_btn, 1)
+        self.sync_btn = make_btn("Sync", "", self._sync_offline, icon_name="refresh")
+        self.sync_btn.setFixedHeight(40)
+        top_actions.addWidget(self.sync_btn, 1)
+        right_col.addLayout(top_actions)
+
+        # RIGHT CARD: CHECKOUT & PAYMENT PANEL ONLY (scrollable body + pinned bottom Grand Total & Charge!)
         right_card = QFrame()
         right_card.setObjectName("SurfaceCard")
-        right_card.setMinimumWidth(360)
-        right_card.setMaximumWidth(440)
-        r_lay = QVBoxLayout(right_card)
-        r_lay.setContentsMargins(16, 12, 16, 12)
-        r_lay.setSpacing(7)
+        right_card.setMinimumWidth(440)
+        r_outer = QVBoxLayout(right_card)
+        r_outer.setContentsMargins(14, 12, 14, 12)
+        r_outer.setSpacing(10)
 
         ch = QHBoxLayout()
         pay_hdr = QLabel("Checkout")
@@ -829,14 +858,28 @@ class PosBillingModule(QWidget):
         self.savings_chip = QLabel("")
         self.savings_chip.hide()
         ch.addWidget(self.savings_chip)
-        r_lay.addLayout(ch)
+        r_outer.addLayout(ch)
 
-        # Compact Bill Summary Box (fixed vertical policy so rows never crush!)
+        # Scrollable middle body so Split mode NEVER crushes or overlaps on 768p/900p laptops!
+        chk_scroll = QScrollArea()
+        chk_scroll.setWidgetResizable(True)
+        chk_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        chk_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        chk_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        chk_body = QWidget()
+        chk_body.setStyleSheet("background: transparent;")
+        r_lay = QVBoxLayout(chk_body)
+        r_lay.setContentsMargins(0, 0, 2, 0)
+        r_lay.setSpacing(9)
+        chk_scroll.setWidget(chk_body)
+        r_outer.addWidget(chk_scroll, 1)
+
+        # Bill Summary Box (crisp compact spacing so all 3 cards fit cleanly without scrolling on standard screens)
         self.summary_card = QFrame()
         self.summary_card.setObjectName("SummaryBox")
         self.summary_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         sl = QVBoxLayout(self.summary_card)
-        sl.setContentsMargins(12, 9, 12, 9)
+        sl.setContentsMargins(12, 10, 12, 10)
         sl.setSpacing(5)
 
         self.sum_items_val = self._add_summary_row(sl, "Items / Qty")
@@ -844,7 +887,9 @@ class PosBillingModule(QWidget):
         self.sum_mrp_save_val = self._add_summary_row(sl, "MRP Savings", accent="green")
         self.sum_item_disc_val = self._add_summary_row(sl, "Item Discount", accent="amber")
         self.sum_bill_disc_val = self._add_summary_row(sl, "Bill Discount", accent="amber")
-        self.sum_bag_val = self._add_summary_row(sl, "Carry Bag")
+        self.sum_gst_val = self._add_summary_row(sl, "Tax / GST (Incl.)")
+        self.sum_bag_val, self._bag_summary_row = self._add_summary_row_widget(sl, "Carry Bag")
+        self.sum_ro_val = self._add_summary_row(sl, "Round-Off")
         # Admin-only live profit row (STRICTLY hidden from Cashiers / Staff!)
         self.profit_row_w = QWidget()
         self.profit_row_w.setStyleSheet("background: transparent;")
@@ -873,28 +918,65 @@ class PosBillingModule(QWidget):
         r_lay.addWidget(self.summary_card)
         self._apply_admin_profit_role()
 
-        # Customer info (compact side-by-side row so Checkout fits comfortably on 720p laptops!)
+        # Section 2: Customer & Adjustments Card (zero center void — crisp grouped card!)
+        cust_card = QFrame()
+        cust_card.setObjectName("SummaryBox")
+        cust_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        cc_lay = QVBoxLayout(cust_card)
+        cc_lay.setContentsMargins(12, 9, 12, 10)
+        cc_lay.setSpacing(7)
+        cc_hdr = QLabel("CUSTOMER & ADJUSTMENTS")
+        cc_hdr.setStyleSheet("font-size: 10px; font-weight: 700; color: #64748B; letter-spacing: 0.8px; background: transparent;")
+        cc_lay.addWidget(cc_hdr)
+
+        # Customer info (with registered Pay Later searchable dropdown!)
+        self._paylater_customers: list[dict] = []
+        self._selected_paylater_cust: dict | None = None
         cust_row = QHBoxLayout()
-        cust_row.setSpacing(6)
+        cust_row.setSpacing(7)
         self.cust_phone = QLineEdit()
+        self.cust_phone.setMinimumHeight(34)
         self.cust_phone.setPlaceholderText("Mobile (req. for Pay Later)")
-        self.cust_phone.textChanged.connect(self._update_phone_validation)
+        self.cust_phone.textChanged.connect(lambda _t: self._on_customer_field_changed("phone"))
         self.cust_name = QLineEdit()
+        self.cust_name.setMinimumHeight(34)
         self.cust_name.setPlaceholderText("Customer name (Walk-in)")
+        self.cust_name.textChanged.connect(lambda _t: self._on_customer_field_changed("name"))
         cust_row.addWidget(self.cust_phone, 1)
         cust_row.addWidget(self.cust_name, 1)
-        r_lay.addLayout(cust_row)
+        cc_lay.addLayout(cust_row)
 
-        # Bill discount + Carry bag
+        # Registered Pay Later Account Status Strip (shown when Pay Later or Split is active)
+        self.pl_account_lbl = QLabel("")
+        self.pl_account_lbl.setWordWrap(True)
+        self.pl_account_lbl.hide()
+        cc_lay.addWidget(self.pl_account_lbl)
+
+        # Floating Pay Later Customer Suggestions Dropdown (registered accounts ONLY — no auto-create!)
+        self.pl_suggest_list = QListWidget(self)
+        self.pl_suggest_list.setObjectName("PayLaterSuggest")
+        self.pl_suggest_list.setStyleSheet(
+            "QListWidget#PayLaterSuggest { background: #1E293B; border: 1.5px solid #475569; "
+            "border-radius: 9px; padding: 4px; color: #F8FAFC; font-size: 12px; }"
+            "QListWidget#PayLaterSuggest::item { padding: 7px 10px; border-radius: 6px; }"
+            "QListWidget#PayLaterSuggest::item:hover { background: #273549; }"
+            "QListWidget#PayLaterSuggest::item:selected { background: #166534; color: #FFFFFF; font-weight: 700; }"
+        )
+        self.pl_suggest_list.hide()
+        self.pl_suggest_list.itemClicked.connect(self._on_paylater_cust_picked)
+
+        # Bill discount + Carry bag (Carry bag shown ONLY for Grocery / Supermarket stores)
         adj_row = QHBoxLayout()
-        adj_row.setSpacing(6)
-        self.bill_disc = QDoubleSpinBox()
+        adj_row.setSpacing(7)
+        self.bill_disc = SmartDoubleSpinBox()
+        self.bill_disc.setMinimumHeight(34)
         self.bill_disc.setRange(0, 999999)
         self.bill_disc.setDecimals(2)
         self.bill_disc.setPrefix("Bill Disc ₹")
         self.bill_disc.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
         self.bill_disc.valueChanged.connect(self._recalc)
-        self.bag_fee = QDoubleSpinBox()
+        self.bag_fee = SmartDoubleSpinBox()
+        self.bag_fee.setMinimumHeight(34)
         self.bag_fee.setRange(0, 500)
         self.bag_fee.setDecimals(2)
         self.bag_fee.setPrefix("Bag ₹")
@@ -902,26 +984,24 @@ class PosBillingModule(QWidget):
         self.bag_fee.valueChanged.connect(self._recalc)
         adj_row.addWidget(self.bill_disc, 1)
         adj_row.addWidget(self.bag_fee, 1)
-        r_lay.addLayout(adj_row)
+        cc_lay.addLayout(adj_row)
+        r_lay.addWidget(cust_card)
 
-        # Quick Round-Off toggle (defaults from Settings; strictly CASH payments only!)
-        ro_row = QHBoxLayout()
-        self.round_off_cb = QCheckBox("Round-Off to whole ₹ (Cash only)")
-        self.round_off_cb.setChecked(bool(load_config().get("round_off_enabled", True)))
-        self.round_off_cb.setStyleSheet("font-size: 11.5px; font-weight: 600;")
-        self.round_off_cb.toggled.connect(self._on_pos_round_off_toggled)
-        self._ro_user_override = False
-        ro_row.addWidget(self.round_off_cb)
-        ro_row.addStretch()
-        self.ro_badge_lbl = QLabel("")
-        self.ro_badge_lbl.setStyleSheet("font-size: 11px; font-weight: 700; color: #94A3B8;")
-        ro_row.addWidget(self.ro_badge_lbl)
-        r_lay.addLayout(ro_row)
+        # Section 3: Payment Mode & Tender Card
+        pay_card = QFrame()
+        pay_card.setObjectName("SummaryBox")
+        pay_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        pc_lay = QVBoxLayout(pay_card)
+        pc_lay.setContentsMargins(12, 9, 12, 10)
+        pc_lay.setSpacing(8)
+        pc_hdr = QLabel("PAYMENT METHOD")
+        pc_hdr.setStyleSheet("font-size: 10px; font-weight: 700; color: #64748B; letter-spacing: 0.8px; background: transparent;")
+        pc_lay.addWidget(pc_hdr)
 
-        # 1-tap Payment Method Pills (auto-packing grid — zero blank gaps when modes are toggled)
+        # 1-tap Payment Method Pills (auto-packing 3x2 grid — comfortable 34px buttons!)
         self._pm_grid = QGridLayout()
-        self._pm_grid.setHorizontalSpacing(5)
-        self._pm_grid.setVerticalSpacing(5)
+        self._pm_grid.setHorizontalSpacing(6)
+        self._pm_grid.setVerticalSpacing(6)
         self._pm_order = ("CASH", "UPI", "CARD", "CHEQUE", "PAY_LATER", "MIXED")
         for idx, (m, lbl) in enumerate((
             ("CASH", "Cash"),
@@ -932,20 +1012,25 @@ class PosBillingModule(QWidget):
             ("MIXED", "Split"),
         )):
             b = QPushButton(lbl)
+            b.setMinimumHeight(34)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.setAutoDefault(False)
             b.clicked.connect(lambda checked=False, method=m: self._set_pay_method(method))
             self._pay_btns[m] = b
             self._pm_grid.addWidget(b, idx // 3, idx % 3)
-        r_lay.addLayout(self._pm_grid)
+        pc_lay.addLayout(self._pm_grid)
 
-        # Cash tender + quick pills (live Return / Short indicator)
+        # Cash tender input (scoped QFrame#InnerPayPane so child SmartDoubleSpinBox keeps its crisp border!)
         self.cash_frame = QFrame()
+        self.cash_frame.setObjectName("InnerPayPane")
+        self.cash_frame.setStyleSheet("QFrame#InnerPayPane { background: transparent; border: none; }")
         cf = QVBoxLayout(self.cash_frame)
-        cf.setContentsMargins(0, 0, 0, 0)
-        cf.setSpacing(6)
+        cf.setContentsMargins(0, 2, 0, 0)
+        cf.setSpacing(4)
         cr = QHBoxLayout()
-        self.cash_recv = QDoubleSpinBox()
+        cr.setSpacing(10)
+        self.cash_recv = SmartDoubleSpinBox()
+        self.cash_recv.setMinimumHeight(36)
         self.cash_recv.setRange(0, 9999999)
         self.cash_recv.setDecimals(2)
         self.cash_recv.setPrefix("Cash ₹")
@@ -954,29 +1039,26 @@ class PosBillingModule(QWidget):
         self.cash_recv.valueChanged.connect(self._recalc)
         cr.addWidget(self.cash_recv, 1)
         self.change_lbl = QLabel("Return: ₹0.00")
+        self.change_lbl.setStyleSheet("font-size: 13px; font-weight: 800; background: transparent; border: none;")
         cr.addWidget(self.change_lbl)
         cf.addLayout(cr)
-        qr = QHBoxLayout()
-        qr.setSpacing(4)
-        qr.addWidget(make_btn("Exact", "", lambda: self.cash_recv.setValue(self._total())))
-        for amt in (100, 200, 500, 2000):
-            qr.addWidget(make_btn(f"₹{amt}", "", lambda checked=False, a=amt: self.cash_recv.setValue(a)))
-        cf.addLayout(qr)
-        r_lay.addWidget(self.cash_frame)
+        pc_lay.addWidget(self.cash_frame)
 
-        # Split payment box (2×2 grid: Cash, UPI, Card, Pay Later + live Remaining balance!)
+        # Split payment box (scoped QFrame#InnerPayPane so all 5 split spinboxes keep crisp borders!)
         self.split_frame = QFrame()
+        self.split_frame.setObjectName("InnerPayPane")
+        self.split_frame.setStyleSheet("QFrame#InnerPayPane { background: transparent; border: none; }")
         sf = QVBoxLayout(self.split_frame)
-        sf.setContentsMargins(0, 0, 0, 0)
-        sf.setSpacing(5)
+        sf.setContentsMargins(0, 2, 0, 0)
+        sf.setSpacing(6)
         sg = QGridLayout()
         sg.setHorizontalSpacing(6)
-        sg.setVerticalSpacing(5)
-        self.sp_cash = QDoubleSpinBox(); self.sp_cash.setRange(0, 9999999); self.sp_cash.setDecimals(2); self.sp_cash.setPrefix("Cash ₹")
-        self.sp_upi = QDoubleSpinBox(); self.sp_upi.setRange(0, 9999999); self.sp_upi.setDecimals(2); self.sp_upi.setPrefix("UPI ₹")
-        self.sp_card = QDoubleSpinBox(); self.sp_card.setRange(0, 9999999); self.sp_card.setDecimals(2); self.sp_card.setPrefix("Card ₹")
-        self.sp_cheque = QDoubleSpinBox(); self.sp_cheque.setRange(0, 9999999); self.sp_cheque.setDecimals(2); self.sp_cheque.setPrefix("Cheque ₹")
-        self.sp_paylater = QDoubleSpinBox(); self.sp_paylater.setRange(0, 9999999); self.sp_paylater.setDecimals(2); self.sp_paylater.setPrefix("Pay Later ₹")
+        sg.setVerticalSpacing(6)
+        self.sp_cash = SmartDoubleSpinBox(); self.sp_cash.setFixedHeight(34); self.sp_cash.setRange(0, 9999999); self.sp_cash.setDecimals(2); self.sp_cash.setPrefix("Cash ₹")
+        self.sp_upi = SmartDoubleSpinBox(); self.sp_upi.setFixedHeight(34); self.sp_upi.setRange(0, 9999999); self.sp_upi.setDecimals(2); self.sp_upi.setPrefix("UPI ₹")
+        self.sp_card = SmartDoubleSpinBox(); self.sp_card.setFixedHeight(34); self.sp_card.setRange(0, 9999999); self.sp_card.setDecimals(2); self.sp_card.setPrefix("Card ₹")
+        self.sp_cheque = SmartDoubleSpinBox(); self.sp_cheque.setFixedHeight(34); self.sp_cheque.setRange(0, 9999999); self.sp_cheque.setDecimals(2); self.sp_cheque.setPrefix("Cheque ₹")
+        self.sp_paylater = SmartDoubleSpinBox(); self.sp_paylater.setFixedHeight(34); self.sp_paylater.setRange(0, 9999999); self.sp_paylater.setDecimals(2); self.sp_paylater.setPrefix("Pay Later ₹")
         for w in (self.sp_cash, self.sp_upi, self.sp_card, self.sp_cheque, self.sp_paylater):
             w.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
             w.valueChanged.connect(self._on_split_changed)
@@ -996,29 +1078,35 @@ class PosBillingModule(QWidget):
         sf.addWidget(self.sp_phone_warn)
         sp_foot = QHBoxLayout()
         self.split_status_lbl = QLabel("Remaining: ₹0.00")
-        self.split_status_lbl.setStyleSheet("font-size: 11px; font-weight: 700; color: #64748B;")
+        self.split_status_lbl.setStyleSheet("font-size: 11px; font-weight: 700; color: #64748B; background: transparent; border: none;")
         sp_foot.addWidget(self.split_status_lbl)
         sp_foot.addStretch()
-        self.sp_qr_btn = make_btn("Show UPI QR", "", self._preview_upi_qr)
-        self.sp_qr_btn.setFixedHeight(26)
-        self.sp_qr_btn.hide()
+        self.sp_qr_btn = make_btn("Show UPI QR", "PrimaryBtn", self._preview_upi_qr, icon_name="barcode")
+        self.sp_qr_btn.setFixedHeight(28)
+        self.sp_qr_btn.setEnabled(False)
+        self.sp_qr_btn.setToolTip("Enter a UPI ₹ amount above to display dynamic UPI QR for the customer")
         sp_foot.addWidget(self.sp_qr_btn)
         sf.addLayout(sp_foot)
         self.split_frame.hide()
-        r_lay.addWidget(self.split_frame)
+        pc_lay.addWidget(self.split_frame)
 
         # UPI / Card reference row + instant Show QR button for UPI
         self.ref_frame = QFrame()
+        self.ref_frame.setObjectName("InnerPayPane")
+        self.ref_frame.setStyleSheet("QFrame#InnerPayPane { background: transparent; border: none; }")
         rf = QHBoxLayout(self.ref_frame)
-        rf.setContentsMargins(0, 0, 0, 0)
+        rf.setContentsMargins(0, 2, 0, 0)
         rf.setSpacing(6)
         self.ref_in = QLineEdit()
+        self.ref_in.setMinimumHeight(38)
         self.ref_in.setPlaceholderText("UPI / Card reference (optional)")
         rf.addWidget(self.ref_in, 1)
         self.show_qr_btn = make_btn("Show QR", "PrimaryBtn", self._preview_upi_qr, icon_name="barcode")
+        self.show_qr_btn.setMinimumHeight(38)
         rf.addWidget(self.show_qr_btn)
         self.ref_frame.hide()
-        r_lay.addWidget(self.ref_frame)
+        pc_lay.addWidget(self.ref_frame)
+        r_lay.addWidget(pay_card)
 
         # Loyalty / Free Gift Banner + Apply Checkbox
         self.reward_lbl = QLabel("")
@@ -1032,11 +1120,11 @@ class PosBillingModule(QWidget):
 
         r_lay.addStretch(1)
 
-        # Deep Navy Grand Total Card
+        # Pinned Bottom Footer inside Checkout Card: Grand Total + Toggles + Charge (F10)
         tot_card = QFrame()
         tot_card.setStyleSheet("QFrame { background: #172B4D; border-radius: 11px; }")
         tl = QHBoxLayout(tot_card)
-        tl.setContentsMargins(14, 12, 14, 12)
+        tl.setContentsMargins(14, 11, 14, 11)
         lt_col = QVBoxLayout()
         lt_col.setSpacing(2)
         self.sub_lbl = QLabel("Subtotal: ₹0.00")
@@ -1050,37 +1138,43 @@ class PosBillingModule(QWidget):
         self.grand_lbl = QLabel("₹0.00")
         self.grand_lbl.setStyleSheet("color: #FFFFFF; font-size: 28px; font-weight: 800; background: transparent;")
         tl.addWidget(self.grand_lbl)
-        r_lay.addWidget(tot_card)
+        r_outer.addWidget(tot_card)
 
+        # Unified Compact Toggles Bar: Round-Off (Cash) + Auto-Print + Reprint Last
         opt_r = QHBoxLayout()
-        self.auto_print_cb = QCheckBox("Auto-print thermal receipt")
+        opt_r.setSpacing(10)
+        self.round_off_cb = QCheckBox("Round-Off (Cash)")
+        self.round_off_cb.setChecked(bool(load_config().get("round_off_enabled", True)))
+        self.round_off_cb.setStyleSheet("font-size: 11.5px; font-weight: 600;")
+        self.round_off_cb.toggled.connect(self._on_pos_round_off_toggled)
+        self._ro_user_override = False
+        opt_r.addWidget(self.round_off_cb)
+        self.ro_badge_lbl = QLabel("")
+        self.ro_badge_lbl.setStyleSheet("font-size: 10.5px; font-weight: 700; color: #94A3B8;")
+        opt_r.addWidget(self.ro_badge_lbl)
+        self.auto_print_cb = QCheckBox("Auto-print")
         self.auto_print_cb.setChecked(bool(load_config().get("auto_print", True)))
+        self.auto_print_cb.setStyleSheet("font-size: 11.5px; font-weight: 600;")
         opt_r.addWidget(self.auto_print_cb)
         opt_r.addStretch()
         self.reprint_btn = make_btn("Reprint Last", "GhostBtn", self._reprint_last)
         self.reprint_btn.setEnabled(False)
         opt_r.addWidget(self.reprint_btn)
-        r_lay.addLayout(opt_r)
+        r_outer.addLayout(opt_r)
 
         self.charge_btn = make_btn("Charge ₹0.00  (F10)", "SuccessBtn", self._checkout)
-        self.charge_btn.setMinimumHeight(48)
-        r_lay.addWidget(self.charge_btn)
+        self.charge_btn.setMinimumHeight(46)
+        self.charge_btn.setStyleSheet(
+            "QPushButton { background-color: #16A34A; color: #FFFFFF; border: 1px solid #15803D; "
+            "border-radius: 10px; font-weight: 800; font-size: 14.5px; }"
+            "QPushButton:hover { background-color: #15803D; }"
+            "QPushButton:disabled { background-color: #273549; border-color: #334155; color: #94A3B8; }"
+        )
+        r_outer.addWidget(self.charge_btn)
 
-        splitter.addWidget(right_card)
-        splitter.setStretchFactor(0, 7)
-        splitter.setStretchFactor(1, 3)
-        splitter.setSizes([900, 390])
-        root.addWidget(splitter, 1)
-
-        foot_row = QHBoxLayout()
-        self.status_lbl = QLabel("Ready — scan barcode to start billing.")
-        self.status_lbl.setStyleSheet("font-size: 11.5px; color: #64748B;")
-        foot_row.addWidget(self.status_lbl)
-        foot_row.addStretch()
-        self.last_src_lbl = QLabel("Last scan: —")
-        self.last_src_lbl.setStyleSheet("font-size: 11px; font-weight: 600; color: #94A3B8;")
-        foot_row.addWidget(self.last_src_lbl)
-        root.addLayout(foot_row)
+        right_col.addWidget(right_card, 1)
+        main_panes.addLayout(right_col, 7)
+        root.addLayout(main_panes, 1)
 
         self._apply_pos_theme()
         self._set_pay_method("CASH")
@@ -1091,7 +1185,7 @@ class PosBillingModule(QWidget):
         QShortcut(QKeySequence("F6"), self, activated=self._open_held)
         QShortcut(QKeySequence("F8"), self, activated=self._kick_drawer)
         QShortcut(QKeySequence("F10"), self, activated=self._checkout)
-        QShortcut(QKeySequence("Escape"), self, activated=lambda: self.suggest_list.hide())
+        QShortcut(QKeySequence("Escape"), self, activated=lambda: (self.suggest_list.hide(), self.pl_suggest_list.hide()))
 
         self._scan_timer = QTimer(self)
         self._scan_timer.timeout.connect(self._poll_remote_scans)
@@ -1132,9 +1226,31 @@ class PosBillingModule(QWidget):
     def _apply_feature_flags(self, store_data: dict | None = None):
         feats = resolve_features(store_data or self.active_store)
         pl_on = bool(feats.get("pay_later_credit", True))
-        cq_on = bool(feats.get("pos_cheque", False))
+        cq_on = bool(feats.get("pos_cheque", True))
         loy_on = bool(feats.get("loyalty_offers", True))
+        req_phone = bool(feats.get("require_customer_phone", False))
+        req_name = bool(feats.get("require_customer_name", False))
         self._features = feats
+
+        # Carry Bag is shown ONLY for Grocery / Supermarket store profiles
+        prof = str((store_data or self.active_store or {}).get("business_profile") or load_config().get("business_profile") or "GENERAL_GROCERY").upper()
+        show_bag = prof in ("GENERAL_GROCERY", "SUPERMARKET")
+        if hasattr(self, "bag_fee"):
+            self.bag_fee.setVisible(show_bag)
+            if not show_bag and self.bag_fee.value() > 0:
+                self.bag_fee.setValue(0)
+        if hasattr(self, "_bag_summary_row"):
+            self._bag_summary_row.setVisible(show_bag)
+
+        if hasattr(self, "cust_phone"):
+            self.cust_phone.setPlaceholderText(
+                "Mobile (Required · 10 digits)" if req_phone else "Mobile (req. for Pay Later)"
+            )
+        if hasattr(self, "cust_name"):
+            self.cust_name.setPlaceholderText(
+                "Customer name (Required)" if req_name else "Customer name (Walk-in)"
+            )
+        self._update_phone_validation()
 
         if "PAY_LATER" in self._pay_btns:
             self._pay_btns["PAY_LATER"].setVisible(pl_on)
@@ -1277,8 +1393,11 @@ class PosBillingModule(QWidget):
             json_body=payload,
         )
 
-    def _add_summary_row(self, parent_layout: QVBoxLayout, label: str, accent: str = "") -> QLabel:
-        row = QHBoxLayout()
+    def _add_summary_row_widget(self, parent_layout: QVBoxLayout, label: str, accent: str = "") -> tuple[QLabel, QWidget]:
+        w = QWidget()
+        w.setStyleSheet("background: transparent;")
+        row = QHBoxLayout(w)
+        row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(6)
         k = QLabel(label)
         k.setMinimumHeight(18)
@@ -1291,7 +1410,11 @@ class PosBillingModule(QWidget):
         row.addWidget(k)
         row.addStretch()
         row.addWidget(v)
-        parent_layout.addLayout(row)
+        parent_layout.addWidget(w)
+        return v, w
+
+    def _add_summary_row(self, parent_layout: QVBoxLayout, label: str, accent: str = "") -> QLabel:
+        v, _w = self._add_summary_row_widget(parent_layout, label, accent=accent)
         return v
 
     def _is_dark(self) -> bool:
@@ -1306,12 +1429,12 @@ class PosBillingModule(QWidget):
                 "border: 1px solid #24344F; border-radius: 5px; padding: 2px 7px;"
             )
             self.suggest_list.setStyleSheet(
-                "QListWidget { background: #121D30; color: #F1F5F9; border: 1px solid #2A3F63; border-radius: 9px; padding: 4px; }"
+                "QListWidget { background: #1E293B; color: #F8FAFC; border: 1.5px solid #475569; border-radius: 9px; padding: 4px; }"
                 "QListWidget::item { padding: 7px 10px; border-radius: 6px; font-size: 12.5px; }"
-                "QListWidget::item:selected { background: #1F3559; color: #FFFFFF; font-weight: 700; }"
+                "QListWidget::item:selected { background: #166534; color: #FFFFFF; font-weight: 700; }"
             )
             self.summary_card.setStyleSheet(
-                "QFrame#SummaryBox { background: #0E1828; border: 1px solid #24344F; border-radius: 10px; }"
+                "QFrame#SummaryBox { background: #162033; border: 1px solid #334155; border-radius: 10px; }"
             )
             self.savings_chip.setStyleSheet(
                 "background: #0D2E20; color: #4ADE80; border: 1px solid #16A34A; "
@@ -1323,12 +1446,12 @@ class PosBillingModule(QWidget):
             )
             self.change_lbl.setStyleSheet("font-size: 12.5px; font-weight: 700; color: #4ADE80;")
             self.empty_ico.setPixmap(svg_pixmap("barcode", "#64748B", 48))
-            self.empty_title.setStyleSheet("font-size: 18px; font-weight: 700; color: #CBD5E1; background: transparent;")
+            self.empty_title.setStyleSheet("font-size: 18px; font-weight: 700; color: #E2E8F0; background: transparent;")
             self.empty_sub.setStyleSheet("font-size: 12.5px; color: #94A3B8; background: transparent;")
             self.bill_tbl.setStyleSheet(
-                "QTableWidget { background: #121D30; border: 1px solid #24344F; border-radius: 10px; }"
-                "QHeaderView::section { background: #0E1828; color: #94A3B8; font-size: 11px; font-weight: 700; "
-                "border: none; border-bottom: 1px solid #24344F; padding: 9px 8px; }"
+                "QTableWidget { background: #162033; border: 1px solid #334155; border-radius: 10px; }"
+                "QHeaderView::section { background: #0F172A; color: #94A3B8; font-size: 11px; font-weight: 700; "
+                "border: none; border-bottom: 1px solid #334155; padding: 9px 8px; }"
             )
         else:
             self.hint_chip.setStyleSheet(
@@ -1413,6 +1536,10 @@ class PosBillingModule(QWidget):
         if hasattr(self, "_features") and not self._features.get("serial_warranty") and not self._features.get("pharmacy_rx"):
             pass
         self._update_phone_validation()
+        if method == "PAY_LATER":
+            self.cust_phone.setFocus()
+        if hasattr(self, "pl_suggest_list"):
+            self.pl_suggest_list.hide()
         self._recalc()
         self._schedule_display_sync(120)
         self._persist_active_draft()
@@ -1431,34 +1558,200 @@ class PosBillingModule(QWidget):
             return True
         return False
 
+    def _find_registered_paylater_customer(self) -> dict | None:
+        """Match typed 10-digit mobile against existing registered Pay Later customer accounts ONLY."""
+        digits = self._phone_digits()
+        if len(digits) < 10:
+            return None
+        tail10 = digits[-10:]
+        for c in getattr(self, "_paylater_customers", []):
+            cp = re.sub(r"\D+", "", str(c.get("phone") or ""))
+            if cp and cp[-10:] == tail10:
+                return c
+        return None
+
+    def _on_customer_field_changed(self, source: str = ""):
+        self._selected_paylater_cust = self._find_registered_paylater_customer()
+        self._update_phone_validation()
+        self._update_paylater_suggestions(source)
+
+    def _update_paylater_suggestions(self, source: str = ""):
+        """Show registered Pay Later customer suggestions ONLY after >=1 digit/letter is typed
+        in either Mobile (matches phone) or Name (matches customer name), updating live on every keystroke.
+        """
+        if not hasattr(self, "pl_suggest_list"):
+            return
+        if self.pay_method_val not in ("PAY_LATER", "MIXED"):
+            self.pl_suggest_list.hide()
+            return
+        if not source:
+            focused = QApplication.focusWidget()
+            if focused is self.cust_phone:
+                source = "phone"
+            elif focused is self.cust_name:
+                source = "name"
+            else:
+                self.pl_suggest_list.hide()
+                return
+        q_phone = self._phone_digits()
+        q_name = self.cust_name.text().strip().lower()
+        # Never show dropdown when nothing is typed yet (require at least 1 digit or 1 letter!)
+        if source == "phone" and not q_phone:
+            self.pl_suggest_list.hide()
+            return
+        if source == "name" and not q_name:
+            self.pl_suggest_list.hide()
+            return
+        # Hide once an exact registered customer is already matched on phone
+        if self._selected_paylater_cust is not None and len(q_phone) >= 10:
+            self.pl_suggest_list.hide()
+            return
+        matches = []
+        for c in getattr(self, "_paylater_customers", []):
+            cp = re.sub(r"\D+", "", str(c.get("phone") or ""))
+            cn = str(c.get("name") or "").lower()
+            if source == "phone":
+                if q_phone in cp:
+                    matches.append(c)
+            else:
+                if q_name in cn:
+                    matches.append(c)
+            if len(matches) >= 8:
+                break
+        if not matches:
+            self.pl_suggest_list.hide()
+            return
+        self.pl_suggest_list.clear()
+        for c in matches:
+            due = float(c.get("total_due") or 0)
+            lim = c.get("credit_limit")
+            lim_txt = f" / Limit {fmt_inr(lim, 0)}" if lim is not None else ""
+            li = QListWidgetItem(f"{c.get('name') or 'Customer'}  ·  {c.get('phone') or ''}  (Due {fmt_inr(due, 0)}{lim_txt})")
+            li.setData(Qt.ItemDataRole.UserRole, c)
+            self.pl_suggest_list.addItem(li)
+        pos = self.cust_phone.mapTo(self, QPoint(0, self.cust_phone.height() + 3))
+        total_w = max(320, self.cust_phone.width() + self.cust_name.width() + 8)
+        row_h = min(220, len(matches) * 34 + 12)
+        self.pl_suggest_list.setGeometry(pos.x(), pos.y(), total_w, row_h)
+        self.pl_suggest_list.raise_()
+        self.pl_suggest_list.show()
+
+    def _on_paylater_cust_picked(self, item: QListWidgetItem):
+        cust = item.data(Qt.ItemDataRole.UserRole)
+        if not isinstance(cust, dict):
+            return
+        self._selected_paylater_cust = cust
+        self.cust_phone.blockSignals(True)
+        self.cust_name.blockSignals(True)
+        self.cust_phone.setText(str(cust.get("phone") or ""))
+        self.cust_name.setText(str(cust.get("name") or ""))
+        self.cust_phone.blockSignals(False)
+        self.cust_name.blockSignals(False)
+        self.pl_suggest_list.hide()
+        self._update_phone_validation()
+        self._reward_timer.start(150)
+
     def _update_phone_validation(self):
         dark = self._is_dark()
         needs_phone = self._pay_later_required()
-        valid = len(self._phone_digits()) >= 10
-        if needs_phone and not valid:
+        digits = self._phone_digits()
+        valid_digits = len(digits) >= 10
+        reg_cust = self._find_registered_paylater_customer()
+        self._selected_paylater_cust = reg_cust
+
+        # In Split mode: Pay Later spinbox is LOCKED by default until a registered Pay Later customer is entered!
+        if hasattr(self, "sp_paylater"):
+            pl_allowed = reg_cust is not None
+            self.sp_paylater.setEnabled(pl_allowed)
+            if not pl_allowed:
+                if self.sp_paylater.value() > 0:
+                    self.sp_paylater.blockSignals(True)
+                    self.sp_paylater.setValue(0)
+                    self.sp_paylater.blockSignals(False)
+                self.sp_paylater.setToolTip("Enter a registered Pay Later customer mobile number above to unlock Pay Later split")
+            else:
+                self.sp_paylater.setToolTip(f"Pay Later unlocked for {reg_cust.get('name')}")
+
+        # Registered Pay Later account status badge
+        if hasattr(self, "pl_account_lbl"):
+            if self.pay_method_val in ("PAY_LATER", "MIXED"):
+                if reg_cust is not None:
+                    due = float(reg_cust.get("total_due") or 0)
+                    lim = reg_cust.get("credit_limit")
+                    avail_txt = f" · Avail: {fmt_inr(max(0.0, float(lim) - due), 0)}" if lim is not None else ""
+                    self.pl_account_lbl.setText(
+                        f"✓ Pay Later Account: {reg_cust.get('name')}  (Due: {fmt_inr(due, 0)}{avail_txt})"
+                    )
+                    self.pl_account_lbl.setStyleSheet(
+                        "background: #0D2E20; color: #86EFAC; border: 1px solid #166534; "
+                        "border-radius: 6px; padding: 4px 8px; font-size: 11px; font-weight: 600;"
+                    )
+                    self.pl_account_lbl.show()
+                elif self.pay_method_val == "PAY_LATER" or valid_digits:
+                    msg = (
+                        "⚠ No Pay Later account found for this number. Create customer with full details in Customers & Pay Later first."
+                        if valid_digits else
+                        "Select an existing registered Pay Later customer (type mobile or name)."
+                    )
+                    self.pl_account_lbl.setText(msg)
+                    self.pl_account_lbl.setStyleSheet(
+                        "background: #3B2606; color: #FDE68A; border: 1px solid #92400E; "
+                        "border-radius: 6px; padding: 4px 8px; font-size: 11px; font-weight: 600;"
+                    )
+                    self.pl_account_lbl.show()
+                else:
+                    self.pl_account_lbl.setText("Split Pay Later is locked until a registered Pay Later customer mobile is entered above.")
+                    self.pl_account_lbl.setStyleSheet(
+                        "background: #17253D; color: #94A3B8; border: 1px solid #2A3F63; "
+                        "border-radius: 6px; padding: 4px 8px; font-size: 11px; font-weight: 500;"
+                    )
+                    self.pl_account_lbl.show()
+            else:
+                self.pl_account_lbl.hide()
+
+        feats_now = getattr(self, "_features", None) or resolve_features(self.active_store)
+        req_phone_all = bool(feats_now.get("require_customer_phone", False))
+        req_name_all = bool(feats_now.get("require_customer_name", False))
+        green_req_css = (
+            f"QLineEdit {{ background: {'#0C1A15' if dark else '#F0FDF4'}; "
+            f"border: 1.5px solid #4ADE80; border-radius: 8px; padding: 7px 10px; "
+            f"color: {'#F1F5F9' if dark else '#14532D'}; }}"
+        )
+
+        if needs_phone and (not valid_digits or reg_cust is None):
             self.cust_phone.setStyleSheet(
                 f"QLineEdit {{ background: {'#2B1418' if dark else '#FEF2F2'}; "
                 f"border: 1.5px solid #DC2626; border-radius: 8px; padding: 7px 10px; "
                 f"color: {'#FCA5A5' if dark else '#991B1B'}; }}"
             )
-            self.cust_phone.setToolTip("10-digit mobile number is required for Pay Later.")
+            self.cust_phone.setToolTip("Registered Pay Later customer account is required.")
+        elif req_phone_all:
+            self.cust_phone.setStyleSheet(green_req_css)
+            self.cust_phone.setToolTip("Customer mobile number is required by Store Admin.")
         else:
             self.cust_phone.setStyleSheet("")
             self.cust_phone.setToolTip("")
+
+        if hasattr(self, "cust_name"):
+            if req_name_all:
+                self.cust_name.setStyleSheet(green_req_css)
+                self.cust_name.setToolTip("Customer name is required by Store Admin.")
+            else:
+                self.cust_name.setStyleSheet("")
+                self.cust_name.setToolTip("")
         if hasattr(self, "sp_phone_warn"):
-            show_split_warn = (self.pay_method_val == "MIXED" and float(self.sp_paylater.value()) > 0 and not valid)
-            self.sp_phone_warn.setVisible(show_split_warn)
+            self.sp_phone_warn.hide()
 
     def _on_split_changed(self):
-        self.sp_qr_btn.setVisible(float(self.sp_upi.value()) > 0)
+        u_amt = float(self.sp_upi.value())
+        self.sp_qr_btn.setEnabled(u_amt > 0)
+        self.sp_qr_btn.setText(f"Show UPI QR ({fmt_inr(u_amt)})" if u_amt > 0 else "Show UPI QR")
         needs_ref = float(self.sp_cheque.value()) > 0
         if self.pay_method_val == "MIXED":
             self.ref_frame.setVisible(needs_ref)
             if needs_ref:
                 self.ref_in.setPlaceholderText("Cheque # / Bank name (e.g. 004512 · SBI)")
                 self.show_qr_btn.hide()
-        if hasattr(self, "_features") and not self._features.get("serial_warranty") and not self._features.get("pharmacy_rx"):
-            pass
         self._update_phone_validation()
         self._recalc()
         self._schedule_display_sync(120)
@@ -1600,24 +1893,35 @@ class PosBillingModule(QWidget):
             run_async(api.get, on_success=self._on_store_loaded, on_error=lambda _: None, path=f"/admin/stores/{sid}/")
             run_async(self._fetch_catalog, on_success=self._set_catalog, on_error=self._load_offline_cache, store_id=sid)
             run_async(self._sync_offline_cache, on_success=lambda _: self._refresh_sync_badge(), on_error=lambda _: None, store_id=sid)
+        run_async(
+            api.get,
+            on_success=self._on_paylater_customers_loaded,
+            on_error=lambda _: None,
+            path="/orders/pos_customers/",
+            params={"page_size": 300},
+        )
         if self._mobile_scan_enabled and not self._scan_timer.isActive():
-            self._scan_timer.start(900)
+            self._scan_timer.start(1600)
             self._poll_remote_scans()
         if not self._dev_timer.isActive():
-            self._dev_timer.start(6000)
+            self._dev_timer.start(20000)
         if not self._focus_timer.isActive():
-            self._focus_timer.start(1200)
+            self._focus_timer.start(1800)
         self._refresh_scanner_devices()
+
+    def _on_paylater_customers_loaded(self, data):
+        self._paylater_customers = unwrap_list(data)
+        self._update_phone_validation()
 
     def showEvent(self, event):
         super().showEvent(event)
         if getattr(self, "_mobile_scan_enabled", True) and hasattr(self, "_scan_timer") and not self._scan_timer.isActive():
-            self._scan_timer.start(900)
+            self._scan_timer.start(1600)
             self._poll_remote_scans()
         if hasattr(self, "_dev_timer") and not self._dev_timer.isActive():
-            self._dev_timer.start(6000)
+            self._dev_timer.start(20000)
         if hasattr(self, "_focus_timer") and not self._focus_timer.isActive():
-            self._focus_timer.start(1200)
+            self._focus_timer.start(1800)
 
     def hideEvent(self, event):
         for t in ("_scan_timer", "_dev_timer", "_focus_timer"):
@@ -1717,8 +2021,8 @@ class PosBillingModule(QWidget):
         self._update_scanner_pills()
 
     def _position_suggestions(self, row_count: int):
-        h = min(280, max(48, row_count * 38 + 12))
-        w = max(560, min(self.width() - 32, 680))
+        h = min(320, max(48, row_count * 38 + 12))
+        w = max(480, min(self.width() - 32, max(self.scan_input.width(), 560)))
         pt = self.scan_input.mapTo(self, QPoint(0, self.scan_input.height() + 4))
         self.suggest_list.setGeometry(pt.x(), pt.y(), w, h)
         self.suggest_list.raise_()
@@ -1746,53 +2050,101 @@ class PosBillingModule(QWidget):
         return super().eventFilter(obj, event)
 
     def _on_search_changed(self, text: str):
-        q = text.strip().lower()
+        q = text.strip()
+        if len(q) < 2:
+            if hasattr(self, "_search_timer"):
+                self._search_timer.stop()
+            self.suggest_list.hide()
+            return
+        # Zero-lag hardware barcode gun bypass: fast keystrokes (<55ms) skip dropdown until Enter
+        if getattr(self, "_pending_scan_src", "Manual") != "Manual" and q.isdigit():
+            self.suggest_list.hide()
+            return
+        if hasattr(self, "_search_timer"):
+            self._search_timer.start(60)
+        else:
+            self._run_advanced_search()
+
+    def _run_advanced_search(self):
+        """Ultra-fast ranked multi-token + typo-tolerant search (<5ms even on 5,000+ SKUs)."""
+        q_raw = self.scan_input.text().strip()
+        q = q_raw.lower()
         if len(q) < 2:
             self.suggest_list.hide()
             return
-        def _matches_q(it: dict) -> bool:
-            if (
-                q in it["name"].lower()
-                or q in it["barcode"].lower()
-                or q in str(it.get("sku") or "").lower()
-                or q in str(it.get("search_keywords") or "").lower()
-            ):
-                return True
-            return any(q in str(g).lower() for g in (it.get("extra_gtins") or []))
 
-        hits = [it for it in self.catalog if _matches_q(it)][:8]
-        # Typo-tolerant fuzzy fallback (e.g. "chwal" -> "Basmati Rice" with keyword "chawal")
-        if len(hits) < 4 and len(q) >= 3 and not q.isdigit():
+        # 1. O(1) Exact Barcode / SKU / Extra GTIN hit
+        exact_hit = (
+            self._by_barcode.get(q_raw)
+            or self._by_extra_gtin.get(q_raw)
+            or self._by_sku.get(q)
+        )
+        ranked: list[tuple[int, dict]] = []
+        seen_ids: set[str] = set()
+        if exact_hit:
+            ranked.append((0, exact_hit))
+            seen_ids.add(str(exact_hit["id"]))
+
+        # 2. Multi-token AND match (e.g. "bas 1kg" matches "Basmati Rice 1kg" in any word order!)
+        q_tokens = [tok for tok in q.split() if tok]
+        for it in self.catalog:
+            iid = str(it["id"])
+            if iid in seen_ids:
+                continue
+            blob = it.get("_blob") or f"{it['name']} {it['barcode']} {it.get('sku') or ''} {it.get('search_keywords') or ''}".lower()
+            if all(tok in blob for tok in q_tokens):
+                name_l = it.get("_name_l") or it["name"].lower()
+                if name_l.startswith(q):
+                    rank = 1
+                elif q in name_l:
+                    rank = 2
+                else:
+                    rank = 3
+                ranked.append((rank, it))
+                seen_ids.add(iid)
+                if len(ranked) >= 30:
+                    break
+
+        ranked.sort(key=lambda pair: (pair[0], pair[1].get("_name_l") or ""))
+        hits = [it for _r, it in ranked[:10]]
+
+        # 3. Fast typo-tolerant fuzzy fallback (capped & pre-filtered for low-end PCs)
+        if len(hits) < 4 and len(q) >= 3 and not q.isdigit() and len(self.catalog) <= 4000:
             from difflib import SequenceMatcher
-            seen_ids = {str(x["id"]) for x in hits}
+            q0 = q[0]
             scored = []
             for it in self.catalog:
-                if str(it["id"]) in seen_ids:
+                iid = str(it["id"])
+                if iid in seen_ids:
                     continue
-                hay = f"{it['name']} {it.get('search_keywords') or ''}".lower()
-                tokens = [tok.strip(",.;:/()") for tok in hay.split() if len(tok) >= 2]
+                blob = it.get("_blob") or f"{it['name']} {it.get('search_keywords') or ''}".lower()
+                if q0 not in blob:
+                    continue
+                tokens = [tok.strip(",.;:/()") for tok in blob.split() if len(tok) >= 2]
                 best = max((SequenceMatcher(None, q, tok).ratio() for tok in tokens), default=0.0)
                 if best >= 0.72:
                     scored.append((best, it))
             scored.sort(key=lambda pair: pair[0], reverse=True)
-            for _sc, it in scored[: (8 - len(hits))]:
+            for _sc, it in scored[: (10 - len(hits))]:
                 hits.append(it)
+
         loose_on = bool(load_config().get("loose_items_enabled", False))
         self.suggest_list.clear()
-        total_rows = 0
         for it in hits:
             is_loose = loose_on and bool(it.get("is_loose"))
             sku_txt = f" · SKU {it.get('sku')}" if it.get("sku") and it.get("sku") != it["barcode"] else ""
             tag = "  [LOOSE]" if is_loose else ""
+            stk = float(it.get("stock") or 0)
+            stk_txt = f" · Stock {stk:g}" if stk > 0 else " · OUT"
             li = QListWidgetItem(
-                f"{it['name']}{tag}   [GTIN {it['barcode']}{sku_txt}]   ·   MRP {fmt_inr(it['mrp'], 0)}   ·   Rate {fmt_inr(it['price'])}/{it['unit']}"
+                f"{it['name']}{tag}   [GTIN {it['barcode']}{sku_txt}]   ·   MRP {fmt_inr(it['mrp'], 0)}   ·   Rate {fmt_inr(it['price'])}/{it['unit']}{stk_txt}"
             )
             li.setData(Qt.ItemDataRole.UserRole, (it, None))
             self.suggest_list.addItem(li)
-            total_rows += 1
-        if total_rows:
+
+        if hits:
             self.suggest_list.setCurrentRow(0)
-            self._position_suggestions(total_rows)
+            self._position_suggestions(len(hits))
             self.suggest_list.show()
             self.suggest_list.raise_()
         else:
@@ -2284,13 +2636,23 @@ class PosBillingModule(QWidget):
         grand = self._total()
         total_save = mrp_save + item_d + bill_d + loy_d
 
-        # Update right-side compact Summary Box
+        # Update right-side compact Summary Box (including GST & Round-Off)
+        gst_incl = 0.0
+        for c in self.cart:
+            gr = float(c.get("gst_rate") or 0)
+            if gr > 0:
+                line_net = max(0.0, (float(c["price"]) - float(c.get("unit_discount") or 0)) * float(c["quantity"]))
+                gst_incl += line_net * gr / (100.0 + gr)
         self.sum_items_val.setText(f"{len(self.cart)}  ({total_qty:g} qty)")
         self.sum_mrp_val.setText(fmt_inr(mrp_tot))
         self.sum_mrp_save_val.setText(f"−{fmt_inr(mrp_save)}" if mrp_save > 0 else "₹0.00")
         self.sum_item_disc_val.setText(f"−{fmt_inr(item_d)}" if item_d > 0 else "₹0.00")
         self.sum_bill_disc_val.setText(f"−{fmt_inr(bill_d + loy_d)}" if (bill_d + loy_d) > 0 else "₹0.00")
+        if hasattr(self, "sum_gst_val"):
+            self.sum_gst_val.setText(fmt_inr(gst_incl))
         self.sum_bag_val.setText(fmt_inr(bag))
+        if hasattr(self, "sum_ro_val"):
+            self.sum_ro_val.setText(f"{ro_amt:+.2f}" if abs(ro_amt) >= 0.01 else "₹0.00")
         self._apply_admin_profit_role()
         if self._is_admin_viewer() and getattr(self, "_show_profit", False) and hasattr(self, "sum_profit_val"):
             tot_cost = sum(float(c.get("cost") or 0) * float(c.get("quantity") or 0) for c in self.cart if float(c.get("cost") or 0) > 0)
@@ -2351,15 +2713,18 @@ class PosBillingModule(QWidget):
                 2,
             )
             diff = round(grand - sp_sum, 2)
-            if abs(diff) < 0.01 and grand > 0:
+            if grand <= 0 and sp_sum <= 0:
+                self.split_status_lbl.setText("Remaining: ₹0.00")
+                self.split_status_lbl.setStyleSheet("font-size: 11px; font-weight: 700; color: #64748B; background: transparent; border: none;")
+            elif abs(diff) < 0.01 and grand > 0:
                 self.split_status_lbl.setText("Matched ✓")
-                self.split_status_lbl.setStyleSheet(f"font-size: 11px; font-weight: 800; color: {'#4ADE80' if dark else '#15803D'};")
+                self.split_status_lbl.setStyleSheet(f"font-size: 11px; font-weight: 800; color: {'#4ADE80' if dark else '#15803D'}; background: transparent; border: none;")
             elif diff > 0:
                 self.split_status_lbl.setText(f"Remaining: {fmt_inr(diff)}")
-                self.split_status_lbl.setStyleSheet(f"font-size: 11px; font-weight: 700; color: {'#FBBF24' if dark else '#D97706'};")
+                self.split_status_lbl.setStyleSheet(f"font-size: 11px; font-weight: 700; color: {'#FBBF24' if dark else '#D97706'}; background: transparent; border: none;")
             else:
                 self.split_status_lbl.setText(f"Over by: {fmt_inr(abs(diff))}")
-                self.split_status_lbl.setStyleSheet(f"font-size: 11px; font-weight: 800; color: {'#F87171' if dark else '#DC2626'};")
+                self.split_status_lbl.setStyleSheet(f"font-size: 11px; font-weight: 800; color: {'#F87171' if dark else '#DC2626'}; background: transparent; border: none;")
         self._schedule_display_sync(250)
 
     def _check_loyalty_and_gifts(self):
@@ -2664,11 +3029,44 @@ class PosBillingModule(QWidget):
         name = self.cust_name.text().strip() or "Walk-in Customer"
         grand = self._total()
 
-        # Phone number required for Pay Later (single or inside Split)
-        if self._pay_later_required() and len(phone_digits) < 10:
+        # Customer Mobile & Name mandatory checks (Pay Later always mandatory; Cash/UPI/Card controlled by Admin Settings)
+        feats = getattr(self, "_features", None) or resolve_features(self.active_store)
+        req_phone_all = bool(feats.get("require_customer_phone", False))
+        req_name_all = bool(feats.get("require_customer_name", False))
+        raw_name_in = self.cust_name.text().strip()
+
+        if self._pay_later_required():
+            if len(phone_digits) < 10:
+                self._update_phone_validation()
+                self.cust_phone.setFocus()
+                show_error(self, "Mobile Number Required", "Enter a valid 10-digit registered customer mobile number for Pay Later billing.")
+                return
+            if self._find_registered_paylater_customer() is None:
+                self._update_phone_validation()
+                self.cust_phone.setFocus()
+                show_error(
+                    self,
+                    "Pay Later Account Not Found",
+                    "No registered Pay Later account exists for this mobile number.\n"
+                    "New Pay Later accounts cannot be auto-created from POS — please register the customer with full details & credit limit in 'Customers & Pay Later' first.",
+                )
+                return
+        if req_phone_all and len(phone_digits) < 10:
             self._update_phone_validation()
             self.cust_phone.setFocus()
-            show_error(self, "Mobile Number Required", "Enter a valid 10-digit customer mobile number for Pay Later billing.")
+            show_error(
+                self,
+                "Customer Mobile Required",
+                "Store Admin has enabled mandatory customer mobile number for all bills.\nEnter a 10-digit mobile number to continue.",
+            )
+            return
+        if req_name_all and not raw_name_in:
+            self.cust_name.setFocus()
+            show_error(
+                self,
+                "Customer Name Required",
+                "Store Admin has enabled mandatory customer name for all bills.\nEnter the customer's name to continue.",
+            )
             return
 
         # Confirm if Cash received was typed below Grand Total
@@ -2765,6 +3163,10 @@ class PosBillingModule(QWidget):
             cash_used = c_amt > 0
             payload["payments"] = pays
 
+        cfg_now = load_config()
+        payload.setdefault("counter_name", cfg_now.get("terminal_name") or "Counter 1")
+        payload.setdefault("terminal_id", cfg_now.get("terminal_id") or "POS-001")
+
         self.charge_btn.setEnabled(False)
         self.charge_btn.setText("Processing…")
 
@@ -2775,22 +3177,44 @@ class PosBillingModule(QWidget):
             except ApiError as exc:
                 if not exc.offline:
                     raise
+                lease_ok, lease_err = check_offline_lease_valid()
+                if not lease_ok:
+                    raise ApiError(lease_err, status_code=402)
+                c_name = cfg_now.get("terminal_name") or "Counter 1"
+                t_id = cfg_now.get("terminal_id") or "POS-001"
                 bill = {
                     "client_bill_id": str(uuid.uuid4()),
-                    "invoice_number": f"OFF-{datetime.now().strftime('%H%M%S')}",
+                    "terminal_code": t_id,
+                    "counter_name": c_name,
+                    "invoice_number": f"OFF-{t_id}-{datetime.now().strftime('%H%M%S')}",
                     "created_at": datetime.now().isoformat(),
                     "total_amount": grand,
                     "subtotal": self._subtotal(),
                     "discount_amount": float(self.bill_disc.value()),
                     "handling_fee": float(self.bag_fee.value()),
                     "payment_method": method,
+                    "payments": [
+                        {
+                            "payment_method": p.get("method", method),
+                            "amount": p.get("amount", grand),
+                            "reference_id": p.get("transaction_id") or "",
+                        }
+                        for p in (payload.get("payments") or [])
+                    ],
                     "customer_name": name,
                     "customer_phone": phone,
                     "items": [
                         {
+                            "pos_item_id": it.get("pos_item_id"),
+                            "product_id": it.get("product_id"),
+                            "barcode": it.get("barcode") or "",
                             "name": it["name"],
+                            "product_name": it["name"],
+                            "unit": it.get("unit") or "pcs",
                             "quantity": it["quantity"],
+                            "price": max(0.0, float(it["price"]) - float(it.get("unit_discount") or 0)),
                             "unit_price": it["price"],
+                            "cost_price": float(it.get("cost") or 0),
                             "total_price": max(0.0, (it["price"] - float(it.get("unit_discount") or 0)) * it["quantity"]),
                         }
                         for it in self.cart
@@ -2806,18 +3230,33 @@ class PosBillingModule(QWidget):
             self.last_order = order
             self.reprint_btn.setEnabled(True)
             inv = order.get("invoice_number") or order.get("order_number") or "Bill"
+            auto_ok = False
+            auto_msg = ""
+            cfg_now = load_config()
+            bill_store = dict(self.active_store or {})
+            if cfg_now.get("bill_template"):
+                bill_store["bill_template"] = cfg_now["bill_template"]
+            if isinstance(cfg_now.get("bill_config"), dict) and cfg_now.get("bill_config"):
+                bill_store["bill_config"] = cfg_now["bill_config"]
+            if cfg_now.get("receipt_footer"):
+                bill_store["receipt_footer"] = cfg_now["receipt_footer"]
+            if cfg_now.get("return_policy_text") is not None:
+                bill_store["return_policy_text"] = cfg_now["return_policy_text"]
+            if cfg_now.get("receipt_logo_path"):
+                bill_store["logo"] = cfg_now["receipt_logo_path"]
+
             if self.auto_print_cb.isChecked():
-                ok_p, p_msg = print_receipt_direct(order, store=self.active_store)
-                self._set_status(f"Bill {inv} saved ({mode})" + ("" if ok_p else f" · Print note: {p_msg}"), is_error=not ok_p)
+                auto_ok, auto_msg = print_receipt_direct(order, store=bill_store)
+                self._set_status(f"Bill {inv} saved ({mode})" + ("" if auto_ok else f" · Print note: {auto_msg}"), is_error=not auto_ok)
             else:
                 self._set_status(f"Bill {inv} completed ({mode}).")
             if cash_used:
                 open_cash_drawer()
             self._reset_bill_state(clear_draft=True)
             self._refresh_sync_badge()
+            # Always open Bill Preview after Charge (P = Print, Space = New Sale!)
+            ReceiptDialog(self, order, store=bill_store, auto_printed=auto_ok, print_msg=auto_msg).exec()
             self.scan_input.setFocus()
-            if not self.auto_print_cb.isChecked():
-                ReceiptDialog(self, order, store=self.active_store).exec()
 
         def on_err(msg):
             self.charge_btn.setEnabled(True)

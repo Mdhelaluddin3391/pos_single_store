@@ -31,8 +31,10 @@ from PySide6.QtWidgets import (
 
 from .. import APP_NAME, __version__
 from ..api_client import api
-from ..config import clear_session, load_config, save_config
+from ..config import clear_session, load_config, save_config, update_offline_lease
 from ..hardware import get_offline_stats, get_printer_connection_status, list_printers
+from ..widgets.mobile_pairing_dialog import MobilePairingDialog
+from ..widgets.terminal_manager import TerminalManagerDialog
 from ..icons import svg_icon, svg_pixmap
 from ..modules.barcodes import BarcodesModule
 from ..modules.customers import CustomersModule
@@ -182,11 +184,6 @@ class _DesktopCanvas(QWidget):
         grid_wrap.addStretch(1)
         self.glass_panel = QFrame()
         self.glass_panel.setObjectName("GlassPanel")
-        gp_shadow = QGraphicsDropShadowEffect(self.glass_panel)
-        gp_shadow.setBlurRadius(36)
-        gp_shadow.setOffset(0, 12)
-        gp_shadow.setColor(QColor(0, 0, 0, 110))
-        self.glass_panel.setGraphicsEffect(gp_shadow)
 
         gp_lay = QVBoxLayout(self.glass_panel)
         gp_lay.setContentsMargins(32, 26, 32, 26)
@@ -247,11 +244,11 @@ class _DesktopCanvas(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         w, h = float(self.width()), float(self.height())
 
-        # Calm, refined dark slate-navy canvas (zero noisy dots / neon rainbow!)
+        # Midnight Slate Navy canvas (calm charcoal-blue depth with restrained emerald wash)
         base = QLinearGradient(0, 0, w, h)
-        base.setColorAt(0.0, QColor("#090F1D"))
-        base.setColorAt(0.55, QColor("#0E1729"))
-        base.setColorAt(1.0, QColor("#122038"))
+        base.setColorAt(0.0, QColor("#0B1220"))
+        base.setColorAt(0.55, QColor("#0F172A"))
+        base.setColorAt(1.0, QColor("#17253D"))
         painter.fillRect(self.rect(), base)
 
         # Two very restrained ambient washes for subtle depth behind glass
@@ -269,14 +266,14 @@ class _DesktopCanvas(QWidget):
 
 class _AppTitleBar(QFrame):
     """Sleek modern draggable titlebar replacing Qt's legacy Windows-95 MDI chrome."""
-    def __init__(self, sub: QMdiSubWindow, label: str, icon_name: str, accent: str, dark: bool, on_back):
+    def __init__(self, sub: QMdiSubWindow, label: str, icon_name: str, accent: str, dark: bool, on_back, on_minimize=None, on_close=None):
         super().__init__()
         self._sub = sub
         self._dark = dark
         self._drag_offset = None
         self.setFixedHeight(32)
         self.setStyleSheet(
-            "QFrame { background: #11151C; border-bottom: 1px solid #232936; }"
+            "QFrame { background: #0B1220; border-bottom: 1px solid #334155; }"
             if dark
             else "QFrame { background: #FFFFFF; border-bottom: 1px solid #E2E8F0; }"
         )
@@ -289,9 +286,9 @@ class _AppTitleBar(QFrame):
         back_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         back_btn.setFixedHeight(22)
         back_btn.setStyleSheet(
-            "QPushButton { background: #1C222D; color: #E2E8F0; border: 1px solid #2E3646; "
+            "QPushButton { background: #1E293B; color: #F8FAFC; border: 1px solid #334155; "
             "border-radius: 6px; font-size: 11px; font-weight: 600; padding: 0 9px; }"
-            "QPushButton:hover { background: #252D3B; }"
+            "QPushButton:hover { background: #273549; border-color: #475569; }"
         )
         back_btn.clicked.connect(on_back)
         lay.addWidget(back_btn)
@@ -323,7 +320,7 @@ class _AppTitleBar(QFrame):
         min_btn.setToolTip("Minimize")
         min_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         min_btn.setStyleSheet(ctrl_css)
-        min_btn.clicked.connect(sub.showMinimized)
+        min_btn.clicked.connect(on_minimize or sub.hide)
         lay.addWidget(min_btn)
 
         self.max_btn = QPushButton()
@@ -344,7 +341,7 @@ class _AppTitleBar(QFrame):
             "QPushButton { background: transparent; border: none; border-radius: 6px; }"
             "QPushButton:hover { background: #DC2626; }"
         )
-        cls_btn.clicked.connect(sub.close)
+        cls_btn.clicked.connect(on_close or sub.close)
         lay.addWidget(cls_btn)
         self._win_title = win_title
         self._min_btn = min_btn
@@ -354,7 +351,7 @@ class _AppTitleBar(QFrame):
     def _set_chrome(self, dark: bool):
         self._dark = dark
         self.setStyleSheet(
-            "QFrame { background: #121D30; border-bottom: 1px solid #24344F; }"
+            "QFrame { background: #0B1220; border-bottom: 1px solid #334155; }"
             if dark
             else "QFrame { background: #FFFFFF; border-bottom: 1px solid #E2E8F0; }"
         )
@@ -520,8 +517,10 @@ class MainWindow(QMainWindow):
         self._open_windows: dict[str, QMdiSubWindow] = {}
         self._task_btns: dict[str, QPushButton] = {}
         self._sub_win_seq = 0
+        self._sub_lock_shown = False
 
         api.set_unauthorized_handler(lambda: self.logout_requested.emit())
+        api.set_subscription_locked_handler(lambda msg, _data: QTimer.singleShot(0, lambda m=msg: self._handle_subscription_locked(m)))
 
         central = QWidget()
         self.setCentralWidget(central)
@@ -537,7 +536,7 @@ class MainWindow(QMainWindow):
         sb_lay.addWidget(self.sub_banner_lbl, 1)
         pay_btn = QPushButton("Open Plan && Billing")
         pay_btn.setStyleSheet("QPushButton { background: #2563EB; color: #FFFFFF; border: none; border-radius: 6px; padding: 5px 12px; font-weight: 700; }")
-        pay_btn.clicked.connect(lambda: self.open_app("billing"))
+        pay_btn.clicked.connect(lambda: self.open_app("settings", settings_tab=5))
         sb_lay.addWidget(pay_btn)
         self.sub_banner.hide()
         root.addWidget(self.sub_banner)
@@ -611,6 +610,31 @@ class MainWindow(QMainWindow):
         self.health_btn.clicked.connect(self._open_health_dialog)
         tb.addWidget(self.health_btn)
 
+        self.counter_btn = QPushButton(f" {load_config().get('terminal_name') or 'Counter 1'}")
+        self.counter_btn.setToolTip("Billing Counter (Multi-POS) — click to switch or manage counters (up to 5 PCs)")
+        self.counter_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.counter_btn.setFixedHeight(30)
+        self.counter_btn.setStyleSheet(
+            "QPushButton { background: #17253D; color: #93C5FD; border: 1px solid #2A3F63; "
+            "border-radius: 7px; padding: 0 10px; font-size: 11px; font-weight: 700; }"
+            "QPushButton:hover { background: #1F3354; }"
+        )
+        self.counter_btn.clicked.connect(self._open_terminal_manager)
+        tb.addWidget(self.counter_btn)
+
+        self.scanner_btn = QPushButton(" Scanner")
+        self.scanner_btn.setIcon(svg_icon("barcode", "#4ADE80", 14))
+        self.scanner_btn.setToolTip("Barcode Gun, Focus Lock & Store App Wireless Scanner — click to manage")
+        self.scanner_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.scanner_btn.setFixedHeight(30)
+        self.scanner_btn.setStyleSheet(
+            "QPushButton { background: #0D2E20; color: #86EFAC; border: 1px solid #166534; "
+            "border-radius: 7px; padding: 0 9px; font-size: 11px; font-weight: 700; }"
+            "QPushButton:hover { background: #144330; }"
+        )
+        self.scanner_btn.clicked.connect(self._show_scanner_tray_menu)
+        tb.addWidget(self.scanner_btn)
+
         self.printer_btn = QPushButton(" Printer")
         self.printer_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.printer_btn.setFixedHeight(30)
@@ -638,16 +662,96 @@ class MainWindow(QMainWindow):
 
         self._clock_timer = QTimer(self)
         self._clock_timer.timeout.connect(self._tick_clock)
-        self._clock_timer.start(15000)
+        self._clock_timer.start(30000)
 
         self._hw_timer = QTimer(self)
         self._hw_timer.timeout.connect(self._update_printer_tray)
-        self._hw_timer.start(25000)
+        self._hw_timer.start(60000)
 
         self._health_timer = QTimer(self)
         self._health_timer.timeout.connect(self._check_system_health)
-        self._health_timer.start(20000)
-        QTimer.singleShot(800, self._check_system_health)
+        self._health_timer.start(60000)
+        QTimer.singleShot(1200, self._check_system_health)
+
+        self._heartbeat_timer = QTimer(self)
+        self._heartbeat_timer.timeout.connect(self._send_terminal_heartbeat)
+        self._heartbeat_timer.start(45000)
+        QTimer.singleShot(1800, self._send_terminal_heartbeat)
+
+    def _handle_subscription_locked(self, message: str):
+        self.sub_banner_lbl.setText(f"⚠ {message or 'Subscription expired or suspended. Renew to continue billing.'}")
+        self.sub_banner.setStyleSheet("QFrame { background: #7F1D1D; color: #FEE2E2; }")
+        self.sub_banner.show()
+        if not self._sub_lock_shown:
+            self._sub_lock_shown = True
+            self.open_app("settings", settings_tab=5)
+
+    def _show_scanner_tray_menu(self):
+        """Quick taskbar tray menu for Barcode Gun, Focus Lock, and Mobile Scanner Pairing."""
+        menu = QMenu(self)
+        pos_w = None
+        sub = self._open_windows.get("pos")
+        if sub is not None:
+            w = sub.widget()
+            pos_w = w if isinstance(w, PosBillingModule) else (w.findChild(PosBillingModule) if w else None)
+
+        if pos_w is not None:
+            focus_on = bool(pos_w.focus_mode_btn.isChecked())
+            act_f = menu.addAction(f"{'✓ ' if focus_on else '○ '}Auto-Focus Scan Box ({'ON' if focus_on else 'OFF'})")
+            act_f.triggered.connect(lambda: pos_w._set_focus_mode(not focus_on))
+            gun_txt = pos_w.gun_pill.text() or "Gun: Ready"
+            app_txt = pos_w.store_app_pill.text() or "App: Ready"
+            menu.addAction(f"{gun_txt}  ·  {app_txt}", pos_w._open_scanner_dialog)
+            menu.addSeparator()
+
+        menu.addAction("Pair Mobile Scanner (QR / OTP)", lambda: MobilePairingDialog(self).exec())
+        menu.addAction("Hardware & Printer Settings", lambda: self.open_app("settings", settings_tab=0))
+        pos = self.scanner_btn.mapToGlobal(self.scanner_btn.rect().topLeft())
+        pos.setY(pos.y() - menu.sizeHint().height() - 6)
+        menu.exec(pos)
+
+    def _open_terminal_manager(self):
+        dlg = TerminalManagerDialog(self)
+        dlg.terminal_changed.connect(
+            lambda t: self.counter_btn.setText(f" {t.get('name') or 'Counter 1'}")
+        )
+        dlg.exec()
+        self.counter_btn.setText(f" {load_config().get('terminal_name') or 'Counter 1'}")
+
+    def _send_terminal_heartbeat(self):
+        cfg = load_config()
+        if not cfg.get("access_token"):
+            return
+
+        def ping():
+            return api.post(
+                "/orders/terminals/heartbeat/",
+                json_body={
+                    "terminal_id": cfg.get("terminal_id") or "POS-001",
+                    "counter_name": cfg.get("terminal_name") or "Counter 1",
+                    "device_fingerprint": cfg.get("device_id") or "",
+                },
+                timeout=8.0,
+            )
+
+        def on_ok(res):
+            if not isinstance(res, dict):
+                return
+            term = res.get("terminal") or {}
+            if term.get("name"):
+                self.counter_btn.setText(f" {term['name']}")
+                if term.get("terminal_id"):
+                    save_config({"terminal_id": term["terminal_id"], "terminal_name": term["name"]})
+            if res.get("offline_lease"):
+                update_offline_lease(res["offline_lease"])
+            # Auto-sync queued offline bills in background as soon as server is back online
+            if int(get_offline_stats().get("pending_bills") or 0) > 0:
+                from ..hardware import sync_pending_offline_bills
+                tok = load_config().get("access_token") or ""
+                if tok:
+                    run_async(sync_pending_offline_bills, on_success=lambda _r: self._update_printer_tray(), on_error=lambda _e: None, api_base_url=api.base_url(), jwt_token=tok)
+
+        run_async(ping, on_success=on_ok, on_error=lambda _e: None)
 
     def eventFilter(self, obj, event):
         if obj is self.mdi_area.viewport() and event.type() == event.Type.Resize:
@@ -725,11 +829,11 @@ class MainWindow(QMainWindow):
     def _apply_shell_theme(self):
         self._theme_name = "dark"
         self.desktop_canvas.set_theme("dark")
-        self.taskbar.setStyleSheet("QFrame { background: #0B0D12; border-top: 1px solid #232936; }")
-        self.desk_btn.setStyleSheet("QPushButton { background: #1C222D; border: 1px solid #2E3646; border-radius: 7px; } QPushButton:hover { background: #252D3B; }")
-        self.desk_btn.setIcon(svg_icon("home", "#EEF2F6", 16))
-        self.clock_lbl.setStyleSheet("color: #A6B0BF; font-size: 11.5px; font-weight: 500; padding: 0 8px;")
-        self.user_btn.setStyleSheet("QPushButton { background: #1C222D; color: #EEF2F6; border: 1px solid #2E3646; border-radius: 7px; padding: 0 10px; font-size: 11.5px; font-weight: 500; }")
+        self.taskbar.setStyleSheet("QFrame { background: #0B1220; border-top: 1px solid #334155; }")
+        self.desk_btn.setStyleSheet("QPushButton { background: #1E293B; border: 1px solid #334155; border-radius: 7px; } QPushButton:hover { background: #273549; border-color: #475569; }")
+        self.desk_btn.setIcon(svg_icon("home", "#F8FAFC", 16))
+        self.clock_lbl.setStyleSheet("color: #CBD5E1; font-size: 11.5px; font-weight: 500; padding: 0 8px;")
+        self.user_btn.setStyleSheet("QPushButton { background: #1E293B; color: #F8FAFC; border: 1px solid #334155; border-radius: 7px; padding: 0 10px; font-size: 11.5px; font-weight: 500; } QPushButton:hover { background: #273549; }")
 
     def _refresh_meta(self):
         cfg = load_config()
@@ -921,10 +1025,7 @@ class MainWindow(QMainWindow):
         # If already open, restore & focus!
         existing = self._open_windows.get(app_id)
         if existing is not None:
-            if existing.isMinimized():
-                existing.showNormal()
-            self.mdi_area.setActiveSubWindow(existing)
-            existing.raise_()
+            self._restore_window(existing)
             w = existing.widget()
             sm = w.findChild(SettingsModule) if w else None
             if sm and settings_tab is not None:
@@ -948,7 +1049,7 @@ class MainWindow(QMainWindow):
         shell_w = QWidget()
         shell_w.setObjectName("AppWinShell")
         shell_w.setStyleSheet(
-            "QWidget#AppWinShell { background-color: #0E1116; border: 1px solid #232936; }"
+            "QWidget#AppWinShell { background-color: #0F172A; border: 1px solid #334155; }"
             if self._theme_name == "dark"
             else "QWidget#AppWinShell { background-color: #F5F7FA; border: 1px solid #CBD5E1; }"
         )
@@ -962,11 +1063,14 @@ class MainWindow(QMainWindow):
             icon_name,
             c1,
             self._theme_name == "dark",
-            on_back=lambda: (sub.showMinimized(), self._show_desktop()),
+            on_back=lambda: self._show_desktop(),
+            on_minimize=lambda s=sub: self._minimize_window(s),
+            on_close=lambda a=app_id, s=sub: self._close_taskbar_window(a, s),
         )
         sw_lay.addWidget(win_bar)
         sw_lay.addWidget(inner_widget, 1)
         sub.setWidget(shell_w)
+        sub._title_bar = win_bar
 
         # Smart responsive sizing clamped cleanly inside desktop viewport
         area = self.mdi_area.viewport().rect()
@@ -986,8 +1090,11 @@ class MainWindow(QMainWindow):
         sub.destroyed.connect(lambda: self._cleanup_window(app_id))
         if start_max:
             sub.showMaximized()
+            sub.setProperty("_was_maximized", True)
+            win_bar.max_btn.setIcon(svg_icon("restore", "#CBD5E1" if self._theme_name == "dark" else "#475569", 13))
         else:
             sub.show()
+            sub.setProperty("_was_maximized", False)
         self.mdi_area.setActiveSubWindow(sub)
 
         if hasattr(inner_widget, "on_show"):
@@ -1003,39 +1110,37 @@ class MainWindow(QMainWindow):
             self.open_app(mod_id)
 
     def _add_taskbar_pill(self, app_id: str, label: str, icon_name: str, sub: QMdiSubWindow):
+        """Clean Icon-Only Dock Tile (tooltip shows full name; right-click closes)."""
         pill = QFrame()
-        pill.setFixedHeight(32)
-        pl = QHBoxLayout(pill)
-        pl.setContentsMargins(6, 0, 4, 0)
-        pl.setSpacing(2)
-
-        btn = QPushButton(f" {label.replace('&', '&&')}")
-        btn.setIcon(svg_icon(icon_name, "#FFFFFF", 14))
-        btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn.setFixedHeight(28)
-        btn.setStyleSheet(
-            "QPushButton { background: transparent; color: #F1F5F9; border: none; "
-            "padding: 0 4px 0 4px; font-size: 11.5px; font-weight: 600; }"
-            "QPushButton:hover { color: #FFFFFF; }"
+        pill.setFixedSize(40, 34)
+        pill.setToolTip(f"{label}  (Right-click to close)")
+        pill.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        pill.customContextMenuRequested.connect(
+            lambda pt, a=app_id, l=label, s=sub, p=pill: self._show_task_pill_menu(a, l, s, p, pt)
         )
+        pl = QHBoxLayout(pill)
+        pl.setContentsMargins(0, 0, 0, 0)
+        pl.setSpacing(0)
+
+        btn = QPushButton()
+        btn.setIcon(svg_icon(icon_name, "#FFFFFF", 18))
+        btn.setIconSize(QSize(18, 18))
+        btn.setToolTip(f"{label}  (Right-click to close)")
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.setFixedSize(38, 32)
+        btn.setStyleSheet("QPushButton { background: transparent; border: none; padding: 0; }")
         btn.clicked.connect(lambda: self._toggle_taskbar_window(sub))
 
-        close_b = QPushButton("×")
-        close_b.setToolTip(f"Close {label}")
-        close_b.setCursor(Qt.CursorShape.PointingHandCursor)
-        close_b.setFixedSize(20, 20)
-        close_b.setStyleSheet(
-            "QPushButton { background: transparent; color: #CBD5E1; "
-            "border: none; border-radius: 5px; font-size: 13px; font-weight: 700; padding: 0; }"
-            "QPushButton:hover { background: rgba(239,68,68,0.55); color: #FFFFFF; }"
-        )
-        close_b.clicked.connect(lambda: self._close_taskbar_window(app_id, sub))
-
-        pl.addWidget(btn)
-        pl.addWidget(close_b)
+        pl.addWidget(btn, 0, Qt.AlignmentFlag.AlignCenter)
         self._task_btns[app_id] = pill
         self.task_strip.addWidget(pill)
         self._style_task_pills(app_id)
+
+    def _show_task_pill_menu(self, app_id: str, label: str, sub: QMdiSubWindow, pill: QFrame, pt):
+        menu = QMenu(self)
+        menu.addAction(f"Focus {label}", lambda: self._toggle_taskbar_window(sub))
+        menu.addAction(f"Close {label}", lambda: self._close_taskbar_window(app_id, sub))
+        menu.exec(pill.mapToGlobal(pt))
 
     def _auto_hold_pos_bill(self, reason: str = "Auto-saved on close"):
         sub = self._open_windows.get("pos")
@@ -1058,14 +1163,46 @@ class MainWindow(QMainWindow):
             pass
         self._cleanup_window(app_id)
 
-    def _toggle_taskbar_window(self, sub: QMdiSubWindow):
-        if self.mdi_area.activeSubWindow() is sub and not sub.isMinimized():
-            sub.showMinimized()
+    def _minimize_window(self, sub: QMdiSubWindow):
+        """Cleanly hide MDI window to taskbar (avoids broken frameless minimized stubs in QMdiArea)."""
+        try:
+            sub.setProperty("_was_maximized", bool(sub.isMaximized()))
+            sub.hide()
+        except RuntimeError:
+            pass
+        # Activate next visible window if any, else clear highlight
+        next_active = None
+        for aid, sw in self._open_windows.items():
+            try:
+                if sw is not sub and sw.isVisible():
+                    next_active = (aid, sw)
+                    break
+            except RuntimeError:
+                continue
+        if next_active:
+            self.mdi_area.setActiveSubWindow(next_active[1])
+            self._style_task_pills(next_active[0])
         else:
-            if sub.isMinimized():
+            self.mdi_area.setActiveSubWindow(None)
+            self._style_task_pills(None)
+
+    def _restore_window(self, sub: QMdiSubWindow):
+        try:
+            was_max = bool(sub.property("_was_maximized"))
+            if was_max:
+                sub.showMaximized()
+            else:
                 sub.showNormal()
-            self.mdi_area.setActiveSubWindow(sub)
             sub.raise_()
+            self.mdi_area.setActiveSubWindow(sub)
+        except RuntimeError:
+            pass
+
+    def _toggle_taskbar_window(self, sub: QMdiSubWindow):
+        if sub.isVisible() and self.mdi_area.activeSubWindow() is sub:
+            self._minimize_window(sub)
+        else:
+            self._restore_window(sub)
 
     def _on_subwindow_activated(self, sub):
         active_id = None
@@ -1077,42 +1214,16 @@ class MainWindow(QMainWindow):
 
     def _style_task_pills(self, active_id: str | None):
         for aid, pill in self._task_btns.items():
-            btns = pill.findChildren(QPushButton)
-            main_b = btns[0] if btns else None
-            close_b = btns[1] if len(btns) > 1 else None
             if aid == active_id:
                 pill.setStyleSheet(
                     "QFrame { background: #0D3324; border: 1px solid #4ADE80; "
-                    "border-bottom: 2px solid #4ADE80; border-radius: 8px; }"
+                    "border-bottom: 3px solid #4ADE80; border-radius: 9px; }"
                 )
-                if main_b:
-                    main_b.setStyleSheet(
-                        "QPushButton { background: transparent; color: #FFFFFF; border: none; "
-                        "padding: 0 4px 0 4px; font-size: 11.5px; font-weight: 700; }"
-                    )
-                if close_b:
-                    close_b.setStyleSheet(
-                        "QPushButton { background: transparent; color: #A7F3D0; border: none; "
-                        "border-radius: 5px; font-size: 13px; font-weight: 700; padding: 0; }"
-                        "QPushButton:hover { background: rgba(239,68,68,0.65); color: #FFFFFF; }"
-                    )
             else:
                 pill.setStyleSheet(
-                    "QFrame { background: #1C222D; border: 1px solid #2E3646; border-radius: 8px; }"
-                    "QFrame:hover { background: #252D3B; border-color: #3D4759; }"
+                    "QFrame { background: #1E293B; border: 1px solid #334155; border-radius: 9px; }"
+                    "QFrame:hover { background: #273549; border-color: #475569; }"
                 )
-                if main_b:
-                    main_b.setStyleSheet(
-                        "QPushButton { background: transparent; color: #E2E8F0; border: none; "
-                        "padding: 0 4px 0 4px; font-size: 11.5px; font-weight: 600; }"
-                        "QPushButton:hover { color: #FFFFFF; }"
-                    )
-                if close_b:
-                    close_b.setStyleSheet(
-                        "QPushButton { background: transparent; color: #94A3B8; border: none; "
-                        "border-radius: 5px; font-size: 13px; font-weight: 700; padding: 0; }"
-                        "QPushButton:hover { background: rgba(239,68,68,0.65); color: #FFFFFF; }"
-                    )
 
     def _cleanup_window(self, app_id: str):
         self._open_windows.pop(app_id, None)
@@ -1125,7 +1236,12 @@ class MainWindow(QMainWindow):
 
     def _show_desktop(self):
         for sw in self._open_windows.values():
-            sw.showMinimized()
+            try:
+                if sw.isVisible():
+                    sw.setProperty("_was_maximized", bool(sw.isMaximized()))
+                    sw.hide()
+            except RuntimeError:
+                pass
         self.mdi_area.setActiveSubWindow(None)
         self._style_task_pills(None)
 
@@ -1134,6 +1250,9 @@ class MainWindow(QMainWindow):
         for aid, label, icon_name, _c1, _c2, _sc, _cls, _mx in get_allowed_apps_for_user(load_config().get("user")):
             act = menu.addAction(svg_icon(icon_name, "#94A3B8", 15), label.replace("&", "&&"))
             act.triggered.connect(lambda checked=False, m=aid: self.open_app(m))
+        menu.addSeparator()
+        menu.addAction("Billing Counters (Multi-POS)", self._open_terminal_manager)
+        menu.addAction("Pair Mobile Scanner (QR)", lambda: MobilePairingDialog(self).exec())
         menu.addSeparator()
         menu.addAction("Tile Open Windows", self.mdi_area.tileSubWindows)
         menu.addAction("Show Desktop", self._show_desktop)

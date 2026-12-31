@@ -266,6 +266,11 @@ class PosTerminalViewSet(viewsets.ModelViewSet):
         if PosTerminal.objects.filter(store=store).count() >= 100:
             return Response({'error': 'Maximum 100 terminals supported per store.'}, status=status.HTTP_400_BAD_REQUEST)
 
+        from saas.entitlements import check_can_create_or_activate_counter
+        ok_cnt, cnt_err = check_can_create_or_activate_counter(store.tenant_id, store.id)
+        if not ok_cnt:
+            return Response({'error': cnt_err, 'code': 'COUNTER_LIMIT_REACHED'}, status=status.HTTP_403_FORBIDDEN)
+
         auto_tid, auto_code = _next_terminal_codes(store)
         name = str(request.data.get('name') or '').strip()[:50]
         if not name:
@@ -334,6 +339,11 @@ class PosTerminalViewSet(viewsets.ModelViewSet):
                 term.assigned_cashier = get_user_model().objects.filter(id=int(raw_cid)).first()
         if 'is_active' in data:
             next_active = bool(data.get('is_active'))
+            if next_active and not term.is_active:
+                from saas.entitlements import check_can_create_or_activate_counter
+                ok_cnt, cnt_err = check_can_create_or_activate_counter(store.tenant_id, store.id, exclude_terminal_id=term.pk)
+                if not ok_cnt:
+                    return Response({'error': cnt_err, 'code': 'COUNTER_LIMIT_REACHED'}, status=status.HTTP_403_FORBIDDEN)
             if not next_active and term.is_active:
                 active_others = PosTerminal.objects.filter(store=store, is_active=True).exclude(pk=term.pk).count()
                 if active_others < 1:
@@ -412,6 +422,12 @@ class PosTerminalViewSet(viewsets.ModelViewSet):
                 who = term.assigned_cashier.name or term.assigned_cashier.phone or 'assigned cashier'
                 lock_msg = f'Counter "{term.name}" is locked to {who}.'
 
+        from saas.entitlements import issue_offline_lease
+        offline_lease = issue_offline_lease(
+            store.tenant_id,
+            device_id=fp,
+            terminal_id=term.terminal_id if term else '',
+        )
         return Response({
             'status': 'ok',
             'terminal': PosTerminalSerializer(term).data if term else None,
@@ -424,6 +440,102 @@ class PosTerminalViewSet(viewsets.ModelViewSet):
             'lock_message': lock_msg,
             'session_conflict': session_conflict,
             'conflict_message': conflict_msg,
+            'offline_lease': offline_lease,
+        })
+
+    @action(detail=True, methods=['post'], url_path='unbind')
+    def unbind_device(self, request, pk=None):
+        """Unbind the registered PC from a counter seat so a replacement PC can claim it."""
+        if not _is_manager(request.user):
+            return Response({'error': 'Only Admin, Manager, or Supervisor can unbind a counter PC.'}, status=status.HTTP_403_FORBIDDEN)
+        term = self.get_object()
+        term.device_fingerprint = ''
+        term.last_seen_at = None
+        term.save(update_fields=['device_fingerprint', 'last_seen_at', 'updated_at'])
+        return Response({'status': 'unbound', 'terminal': PosTerminalSerializer(term).data})
+
+    @action(detail=False, methods=['post'], url_path='bind-device')
+    def bind_device(self, request):
+        """Bind a billing PC (device_fingerprint) to an existing or newly created counter (enforcing plan max_counters)."""
+        sid, err = resolve_authorized_store_id(request, raw_store_id=request.data.get('store_id'))
+        if err:
+            return err
+        from warehouse.models import Store
+        from saas.entitlements import check_can_create_or_activate_counter, issue_offline_lease
+
+        store = Store.objects.filter(id=sid).first()
+        if not store:
+            return Response({'error': 'Store not found.'}, status=status.HTTP_404_NOT_FOUND)
+        ensure_default_terminal(store)
+
+        fp = str(request.data.get('device_fingerprint') or request.META.get('HTTP_X_EXIDASH_DEVICE') or '').strip()[:120]
+        if not fp:
+            return Response({'error': 'device_fingerprint is required to register a billing PC.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        req_tid = str(request.data.get('terminal_id') or '').strip().upper()[:24]
+        req_name = str(request.data.get('name') or '').strip()[:50]
+        force_rebind = bool(request.data.get('force', False)) and _is_manager(request.user)
+
+        term = None
+        if req_tid:
+            term = PosTerminal.objects.filter(store=store, terminal_id__iexact=req_tid).first()
+        elif req_name:
+            term = PosTerminal.objects.filter(store=store, name__iexact=req_name).first()
+        else:
+            # Already bound to this device?
+            term = PosTerminal.objects.filter(store=store, device_fingerprint=fp, is_active=True).first()
+            if not term:
+                # Claim an unbound active counter if available
+                term = PosTerminal.objects.filter(store=store, is_active=True, device_fingerprint='').order_by('terminal_id', 'id').first()
+
+        if term is None:
+            # Create a new counter slot if allowed by plan (e.g., up to 5 counters)
+            if not _is_manager(request.user):
+                return Response(
+                    {'error': 'No free counter slot available. Ask Store Admin/Manager to add a counter or unbind an old PC.'},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            ok_cnt, cnt_err = check_can_create_or_activate_counter(store.tenant_id, store.id)
+            if not ok_cnt:
+                return Response({'error': cnt_err, 'code': 'COUNTER_LIMIT_REACHED'}, status=status.HTTP_403_FORBIDDEN)
+            auto_tid, auto_code = _next_terminal_codes(store)
+            num = int(re.sub(r'\D+', '', auto_tid) or '1')
+            new_name = req_name or f"Counter {num}"
+            with transaction.atomic():
+                term = PosTerminal.objects.create(
+                    store=store,
+                    terminal_id=auto_tid,
+                    code=auto_code,
+                    name=new_name,
+                    register_label=f"Register {num:02d}",
+                    device_fingerprint=fp,
+                    last_seen_at=timezone.now(),
+                    is_active=True,
+                )
+                sync_store_counters_config(store)
+        else:
+            if not term.is_active:
+                return Response({'error': f'Counter "{term.name}" is disabled by Admin.'}, status=status.HTTP_403_FORBIDDEN)
+            if term.device_fingerprint and term.device_fingerprint != fp and not force_rebind:
+                return Response(
+                    {
+                        'error': f'Counter "{term.name}" ({term.terminal_id}) is already registered to another PC. Unbind it in Counters & Devices or pick another counter.',
+                        'code': 'COUNTER_ALREADY_BOUND',
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+            term.device_fingerprint = fp
+            term.last_seen_at = timezone.now()
+            term.save(update_fields=['device_fingerprint', 'last_seen_at', 'updated_at'])
+
+        # Release any older terminal previously bound to the exact same PC fingerprint in this store
+        PosTerminal.objects.filter(store=store, device_fingerprint=fp).exclude(pk=term.pk).update(device_fingerprint='')
+
+        offline_lease = issue_offline_lease(store.tenant_id, device_id=fp, terminal_id=term.terminal_id)
+        return Response({
+            'status': 'bound',
+            'terminal': PosTerminalSerializer(term).data,
+            'offline_lease': offline_lease,
         })
 
     @action(detail=False, methods=['get'], url_path='report')

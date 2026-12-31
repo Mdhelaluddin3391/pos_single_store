@@ -170,23 +170,54 @@ class Store(models.Model):
         return derived or cleaned or 'STR'
 
     def generate_next_invoice_number(self, channel='POS'):
-        """Generate sequential per-store & per-channel invoice number, e.g. BRS-POS-202612-0001."""
+        """Atomically generate sequential store-wide invoice number, e.g. BRS-POS-202612-0001.
+        Safe across 5+ concurrent billing counters using row-level select_for_update() locking
+        and integer sequencing (no 9999 string-sort overflow).
+        """
+        from django.db import IntegrityError, transaction
         from django.utils import timezone
         from orders.models import Order
+
         ch_code = 'ONL' if str(channel).upper() in ('ONLINE', 'ONL', 'DARK_STORE') else 'POS'
         period = timezone.localtime(timezone.now()).strftime('%Y%m')
         prefix = f"{self.get_effective_invoice_prefix()}-{ch_code}-{period}-"
-        latest = (
-            Order.objects.filter(tenant_id=self.tenant_id, invoice_number__startswith=prefix)
-            .order_by('-invoice_number')
-            .values_list('invoice_number', flat=True)
-            .first()
-        )
-        seq = 1
-        if latest:
-            tail = latest.rsplit('-', 1)[-1]
-            if tail.isdigit():
-                seq = int(tail) + 1
+
+        with transaction.atomic():
+            seq_row = (
+                StoreInvoiceSequence.objects.select_for_update()
+                .filter(store_id=self.id, channel=ch_code, period=period)
+                .first()
+            )
+            if seq_row is None:
+                # Seed from any pre-existing invoices for this period (numeric max, safe past 9999)
+                max_existing = 0
+                for inv in (
+                    Order.objects.filter(tenant_id=self.tenant_id, invoice_number__startswith=prefix)
+                    .values_list('invoice_number', flat=True)
+                ):
+                    tail = str(inv or '').rsplit('-', 1)[-1]
+                    if tail.isdigit():
+                        val = int(tail)
+                        if val > max_existing:
+                            max_existing = val
+                try:
+                    with transaction.atomic():
+                        seq_row = StoreInvoiceSequence.objects.create(
+                            store_id=self.id,
+                            channel=ch_code,
+                            period=period,
+                            last_seq=max_existing,
+                        )
+                except IntegrityError:
+                    seq_row = (
+                        StoreInvoiceSequence.objects.select_for_update()
+                        .get(store_id=self.id, channel=ch_code, period=period)
+                    )
+
+            seq_row.last_seq += 1
+            seq_row.save(update_fields=['last_seq', 'updated_at'])
+            seq = seq_row.last_seq
+
         return f"{prefix}{seq:04d}"
     bill_config = models.JSONField(
         default=dict,
@@ -512,4 +543,21 @@ class DeliveryZone(models.Model):
 
     def __str__(self):
         return f"{self.store.name} - {self.name} ({self.zone_type})"
+
+
+class StoreInvoiceSequence(models.Model):
+    """Atomic per-store, per-channel, per-month invoice counter (concurrency-safe across multi-counter POS)."""
+    store = models.ForeignKey(Store, on_delete=models.CASCADE, related_name='invoice_sequences')
+    channel = models.CharField(max_length=8, default='POS')
+    period = models.CharField(max_length=8)  # YYYYMM
+    last_seq = models.PositiveIntegerField(default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['store', 'channel', 'period'], name='uniq_store_inv_seq_period'),
+        ]
+
+    def __str__(self):
+        return f"{self.store_id}:{self.channel}:{self.period}={self.last_seq}"
 

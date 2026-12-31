@@ -3,10 +3,12 @@ from decimal import Decimal
 from django.utils import timezone
 
 
-def record_shift_cash_movement(store, amount, tx_type, reason, user=None):
+def record_shift_cash_movement(store, amount, tx_type, reason, user=None, counter_name=None):
     """
     Record a CASH_IN or CASH_OUT ShiftTransaction on the active OPEN POSShift for the store.
-    Prefers the user's own open shift if one exists, otherwise uses the store's latest open shift.
+    Multi-counter safe: prefers explicit counter_name, then the user's own open shift,
+    and only falls back to store-wide open shift when strictly 1 counter shift is open
+    (never pollutes another counter's cash drawer in a 2–5 counter setup).
     """
     from orders.models import POSShift, ShiftTransaction
 
@@ -15,10 +17,16 @@ def record_shift_cash_movement(store, amount, tx_type, reason, user=None):
         return None
 
     shift = None
-    if user and getattr(user, 'is_authenticated', False):
+    if counter_name:
+        shift = POSShift.objects.filter(
+            store=store, status='OPEN', counter_name__iexact=str(counter_name).strip()
+        ).order_by('-opening_time').first()
+    if not shift and user and getattr(user, 'is_authenticated', False):
         shift = POSShift.objects.filter(store=store, cashier=user, status='OPEN').order_by('-opening_time').first()
     if not shift:
-        shift = POSShift.objects.filter(store=store, status='OPEN').order_by('-opening_time').first()
+        open_shifts = list(POSShift.objects.filter(store=store, status='OPEN').order_by('-opening_time')[:2])
+        if len(open_shifts) == 1:
+            shift = open_shifts[0]
     if not shift:
         return None
 

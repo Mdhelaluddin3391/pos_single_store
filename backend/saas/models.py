@@ -124,6 +124,7 @@ class SubscriptionPlan(models.Model):
     max_super_stores = models.IntegerField(default=1)
     max_dark_stores = models.IntegerField(default=0)
     max_mega_stores = models.IntegerField(default=0)
+    max_counters = models.IntegerField(default=5)
     max_staff = models.IntegerField(default=-1)
 
     # Feature & Panel entitlements

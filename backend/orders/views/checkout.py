@@ -1609,9 +1609,20 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.Li
                         }, status=status.HTTP_400_BAD_REQUEST)
 
                 if not customer:
+                    if pay_later_amount > 0:
+                        transaction.set_rollback(True)
+                        return Response(
+                            {
+                                'error': (
+                                    'No registered Pay Later account found for this mobile number. '
+                                    'Please create the customer account with full details and credit limit in Customers & Pay Later first.'
+                                ),
+                                'code': 'PAY_LATER_ACCOUNT_REQUIRED',
+                            },
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
                     final_p = clean_phone or customer_phone
                     if not final_p:
-                        # Synthetic unique phone so DB constraint unique=True on PosCustomer is satisfied without schema changes
                         final_p = f"PL{int(time.time() * 1000) % 10000000000:010d}"
                     final_n = customer_name
                     if not final_n:

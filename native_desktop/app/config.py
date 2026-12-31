@@ -70,6 +70,9 @@ def _default_config() -> dict:
         "upi_id": "",
         "sound_enabled": True,
         "terminal_name": "Counter 1",
+        "terminal_id": "POS-001",
+        "terminal_bound": False,
+        "offline_lease": None,
         "theme": "dark",
         "round_off_enabled": True,
         "round_off_mode": "NEAREST",
@@ -135,7 +138,63 @@ def save_config(updates: dict) -> dict:
 
 
 def clear_session() -> None:
-    save_config({"access_token": "", "refresh_token": "", "user": None, "active_store_id": None})
+    save_config({"access_token": "", "refresh_token": "", "user": None, "active_store_id": None, "offline_lease": None})
+
+
+def update_offline_lease(lease: dict | None) -> None:
+    """Persist server-issued offline lease & advance anti-clock-rollback watermark."""
+    if not isinstance(lease, dict):
+        return
+    from datetime import datetime, timezone
+    now_iso = datetime.now(timezone.utc).isoformat()
+    cfg = load_config()
+    prev_wm = str(cfg.get("_clock_watermark_utc") or "")
+    new_wm = max(prev_wm, now_iso) if prev_wm else now_iso
+    save_config({"offline_lease": lease, "_clock_watermark_utc": new_wm})
+
+
+def check_offline_lease_valid() -> tuple[bool, str]:
+    """Verify whether this PC is allowed to bill offline (anti-piracy & anti-clock-tamper)."""
+    from datetime import datetime, timezone
+    cfg = load_config()
+    lease = cfg.get("offline_lease")
+    if not isinstance(lease, dict) or not lease.get("expires_at"):
+        # Fallback: check user.subscription if lease not yet fetched
+        sub = ((cfg.get("user") or {}).get("subscription")) or {}
+        if sub.get("is_locked") or sub.get("is_expired") or sub.get("is_suspended"):
+            return False, "Your subscription has expired or is suspended. Connect to the internet and renew in Settings → Plan & billing."
+        return False, "Offline lease not initialized. Connect to the internet briefly so this counter can verify your active subscription."
+
+    if lease.get("is_locked"):
+        return False, "Your subscription is expired or suspended. Renew in Settings → Plan & billing to resume billing."
+
+    try:
+        now = datetime.now(timezone.utc)
+        exp = datetime.fromisoformat(str(lease["expires_at"]).replace("Z", "+00:00"))
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=timezone.utc)
+    except Exception:
+        return False, "Offline license token is invalid. Connect to the internet to re-verify."
+
+    # Anti-clock-rollback check: if system clock was turned back > 15 minutes behind last seen UTC, block offline billing
+    wm_raw = str(cfg.get("_clock_watermark_utc") or "")
+    if wm_raw:
+        try:
+            wm = datetime.fromisoformat(wm_raw.replace("Z", "+00:00"))
+            if wm.tzinfo is None:
+                wm = wm.replace(tzinfo=timezone.utc)
+            if (wm - now).total_seconds() > 900:
+                return False, "System clock appears to have been moved backward. Please correct your PC date/time and reconnect to the internet."
+        except Exception:
+            pass
+
+    if now > exp:
+        return False, "72-hour offline grace window expired. Connect to the internet to refresh your active subscription."
+
+    # Advance watermark monotonically
+    if not wm_raw or now.isoformat() > wm_raw:
+        save_config({"_clock_watermark_utc": now.isoformat()})
+    return True, ""
 
 
 def fmt_inr(value, decimals: int = 2) -> str:

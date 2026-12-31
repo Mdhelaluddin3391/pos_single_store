@@ -263,7 +263,7 @@ export function VendorSelectorModal({
                   style={{
                     backgroundColor: selectedVendorId === null ? 'rgba(0, 230, 118, 0.1)' : '#202023',
                     borderWidth: 1,
-                    borderColor: selectedVendorId === null ? '#00E676' : '#27272A',
+                    borderColor: selectedVendorId === null ? '#4ADE80' : '#27272A',
                     borderRadius: 14,
                     padding: 14,
                     flexDirection: 'row',
@@ -281,7 +281,7 @@ export function VendorSelectorModal({
                       alignItems: 'center',
                       marginRight: 12,
                     }}>
-                      <Store size={22} color={selectedVendorId === null ? '#00E676' : '#A1A1AA'} />
+                      <Store size={22} color={selectedVendorId === null ? '#4ADE80' : '#A1A1AA'} />
                     </View>
                     <View style={{ flex: 1 }}>
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
@@ -289,7 +289,7 @@ export function VendorSelectorModal({
                           Self Purchase (Store Owned)
                         </Text>
                         <View style={{ backgroundColor: 'rgba(0, 230, 118, 0.15)', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4 }}>
-                          <Text style={{ color: '#00E676', fontSize: 9, fontWeight: 'bold' }}>100% MARGIN</Text>
+                          <Text style={{ color: '#4ADE80', fontSize: 9, fontWeight: 'bold' }}>100% MARGIN</Text>
                         </View>
                       </View>
                       <Text style={{ color: '#71717A', fontSize: 11, marginTop: 2 }}>
@@ -298,7 +298,7 @@ export function VendorSelectorModal({
                     </View>
                   </View>
                   {selectedVendorId === null && (
-                    <View style={{ width: 24, height: 24, borderRadius: 12, backgroundColor: '#00E676', justifyContent: 'center', alignItems: 'center', marginLeft: 8 }}>
+                    <View style={{ width: 24, height: 24, borderRadius: 12, backgroundColor: '#4ADE80', justifyContent: 'center', alignItems: 'center', marginLeft: 8 }}>
                       <Check size={16} color="#000" />
                     </View>
                   )}

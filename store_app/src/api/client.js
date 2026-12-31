@@ -352,7 +352,16 @@ storeApi.interceptors.response.use(
     const url = originalRequest.url || '';
     const isAuthEndpoint = url.includes('/auth/login/') || url.includes('/auth/verify/') || url.includes('/auth/token/refresh/');
 
-    if (error.response && error.response.status === 401 && !isAuthEndpoint) {
+    if (error.response && error.response.status === 402) {
+      const lockMsg =
+        error.response.data?.error ||
+        'Store subscription has expired or is paused. Please renew on Desktop POS → Settings → Plan & Billing.';
+      error.message = lockMsg;
+      try {
+        const { useToastStore } = require('../store/useToastStore');
+        useToastStore.getState().showToast(lockMsg, 'error');
+      } catch {}
+    } else if (error.response && error.response.status === 401 && !isAuthEndpoint) {
       if (!originalRequest._retry) {
         originalRequest._retry = true;
         const newAccess = await refreshStoreToken();

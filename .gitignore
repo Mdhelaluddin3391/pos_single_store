@@ -33,10 +33,15 @@ dist/
 active_draft.json
 held_bills.json
 
-# Django runtime artifacts
+# Django runtime artifacts & database backups (NEVER commit dumps!)
 backend/media/
 backend/staticfiles/
 backend/logs/
+backend/backups/
+backend/db_backups/
+*.sql
+*.sql.gz
+*.dump
 *.log
 
 # Node / Expo / Mobile

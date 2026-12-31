@@ -24,20 +24,27 @@ _LOGO_CACHE = {}
 
 def generate_logo_escpos(logo_source, paper_width="58mm"):
     """
-    Fetches or decodes a store brand logo (http(s) URL or data URI) and renders it
-    as a centered 1-bit monochrome ESC/POS raster bitmap (GS v 0).
-    Returns b"" gracefully on any error so billing never blocks.
+    Fetches or decodes a store brand logo (local file, http(s) URL, or data URI),
+    auto-crops blank margins, enhances contrast, and renders a crisp centered 1-bit
+    monochrome ESC/POS raster bitmap (GS v 0). Returns b"" gracefully on any error.
     """
     if not logo_source:
         return b""
-    cache_key = f"{paper_width}:{logo_source[:120]}:{len(str(logo_source))}"
+    src = str(logo_source).strip()
+    mtime_tag = ""
+    if os.path.isfile(src):
+        try:
+            mtime_tag = str(int(os.path.getmtime(src)))
+        except OSError:
+            pass
+    cache_key = f"{paper_width}:{src[:120]}:{len(src)}:{mtime_tag}"
     cached = _LOGO_CACHE.get(cache_key)
     if cached is not None:
         return cached
 
     try:
+        from PIL import ImageOps
         raw_bytes = None
-        src = str(logo_source).strip()
         if src.startswith("data:image/"):
             header, b64_part = src.split(",", 1)
             raw_bytes = base64.b64decode(b64_part)
@@ -59,15 +66,22 @@ def generate_logo_escpos(logo_source, paper_width="58mm"):
         else:
             img = img.convert("L")
 
+        # Auto-trim empty white/transparent padding around logo so paper isn't wasted
+        img = ImageOps.autocontrast(img, cutoff=1)
+        inv = ImageOps.invert(img)
+        bbox = inv.point(lambda p: 255 if p > 22 else 0).getbbox()
+        if bbox:
+            img = img.crop(bbox)
+
         is_58 = paper_width != "80mm"
         total_dots = 384 if is_58 else 576
         bytes_per_row = total_dots // 8
-        max_w = 200 if is_58 else 280
-        max_h = 96 if is_58 else 120
+        max_w = 240 if is_58 else 340
+        max_h = 96 if is_58 else 128
 
         img.thumbnail((max_w, max_h), Image.Resampling.LANCZOS)
-        # Convert to crisp high-contrast 1-bit B&W (threshold avoids muddy dithering on logos)
-        bw = img.point(lambda p: 0 if p < 165 else 255, mode="1")
+        # Convert to crisp high-contrast 1-bit B&W (clean solid edges on thermal head)
+        bw = img.point(lambda p: 0 if p < 175 else 255, mode="1")
 
         w, h = bw.size
         canvas = Image.new("1", (total_dots, h), 1)

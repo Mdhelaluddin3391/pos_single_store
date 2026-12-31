@@ -129,7 +129,7 @@ export default function SearchableTaxonomyPickerModal({
       <SafeAreaView style={styles.container}>
         <View style={styles.header}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
-            {isBrand ? <Tag size={18} color="#00E676" /> : <Layers size={18} color="#00E676" />}
+            {isBrand ? <Tag size={18} color="#4ADE80" /> : <Layers size={18} color="#4ADE80" />}
             <View>
               <Text style={styles.title}>
                 {isVendor
@@ -189,7 +189,7 @@ export default function SearchableTaxonomyPickerModal({
               }}
               style={[styles.createToggleBtn, showCreateBox && styles.createToggleBtnActive]}
             >
-              <Plus size={15} color={showCreateBox ? '#000' : '#00E676'} />
+              <Plus size={15} color={showCreateBox ? '#000' : '#4ADE80'} />
               <Text style={[styles.createToggleText, showCreateBox && { color: '#000' }]}>
                 {isBrand ? 'New Brand' : 'New Cat'}
               </Text>
@@ -350,8 +350,8 @@ export default function SearchableTaxonomyPickerModal({
               }}
               style={[styles.rowItem, !selectedId && styles.rowItemActive]}
             >
-              <Text style={[styles.rowTitle, !selectedId && { color: '#00E676' }]}>{noneLabel}</Text>
-              {!selectedId && <Check size={16} color="#00E676" />}
+              <Text style={[styles.rowTitle, !selectedId && { color: '#4ADE80' }]}>{noneLabel}</Text>
+              {!selectedId && <Check size={16} color="#4ADE80" />}
             </TouchableOpacity>
           )}
 
@@ -379,7 +379,7 @@ export default function SearchableTaxonomyPickerModal({
                     style={[styles.rowItem, { marginBottom: 0 }, isSelected && styles.rowItemActive]}
                   >
                     <View style={{ flex: 1, marginRight: 8 }}>
-                      <Text style={[styles.rowTitle, isSelected && { color: '#00E676' }]}>
+                      <Text style={[styles.rowTitle, isSelected && { color: '#4ADE80' }]}>
                         {displayLabel}
                       </Text>
                       {!isBrand && !isVendor && (
@@ -421,11 +421,11 @@ export default function SearchableTaxonomyPickerModal({
                           }}
                           style={styles.addChildBtn}
                         >
-                          <Plus size={12} color="#00E676" />
+                          <Plus size={12} color="#4ADE80" />
                           <Text style={styles.addChildBtnText}>Child</Text>
                         </TouchableOpacity>
                       )}
-                      {isSelected && <Check size={16} color="#00E676" />}
+                      {isSelected && <Check size={16} color="#4ADE80" />}
                     </View>
                   </TouchableOpacity>
 
@@ -457,7 +457,7 @@ export default function SearchableTaxonomyPickerModal({
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#121212' },
+  container: { flex: 1, backgroundColor: '#0F172A' },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -489,7 +489,7 @@ const styles = StyleSheet.create({
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#1E1E1E',
+    backgroundColor: '#1E293B',
     borderRadius: 10,
     borderWidth: 1,
     borderColor: '#333',
@@ -501,17 +501,17 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: '#00E67618',
+    backgroundColor: '#4ADE8018',
     borderWidth: 1,
-    borderColor: '#00E676',
+    borderColor: '#4ADE80',
     borderRadius: 10,
     paddingHorizontal: 10,
     height: 40,
   },
   createToggleBtnActive: {
-    backgroundColor: '#00E676',
+    backgroundColor: '#4ADE80',
   },
-  createToggleText: { color: '#00E676', fontSize: 12, fontWeight: '700' },
+  createToggleText: { color: '#4ADE80', fontSize: 12, fontWeight: '700' },
   readOnlyBar: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -533,17 +533,17 @@ const styles = StyleSheet.create({
   },
   createTitle: { color: '#FFF', fontSize: 13, fontWeight: '700' },
   levelBadge: {
-    backgroundColor: '#00E67622',
+    backgroundColor: '#4ADE8022',
     borderWidth: 1,
-    borderColor: '#00E67666',
+    borderColor: '#4ADE8066',
     borderRadius: 6,
     paddingHorizontal: 6,
     paddingVertical: 2,
   },
-  levelBadgeText: { color: '#00E676', fontSize: 10, fontWeight: '700' },
+  levelBadgeText: { color: '#4ADE80', fontSize: 10, fontWeight: '700' },
   createLabel: { color: '#94A3B8', fontSize: 11, marginBottom: 4 },
   createInput: {
-    backgroundColor: '#121212',
+    backgroundColor: '#0F172A',
     borderWidth: 1,
     borderColor: '#333',
     borderRadius: 8,
@@ -561,11 +561,11 @@ const styles = StyleSheet.create({
     borderColor: '#383838',
   },
   lvlPillActive: {
-    backgroundColor: '#00E67622',
-    borderColor: '#00E676',
+    backgroundColor: '#4ADE8022',
+    borderColor: '#4ADE80',
   },
   lvlPillText: { color: '#CBD5E1', fontSize: 11, fontWeight: '600' },
-  lvlPillTextActive: { color: '#00E676' },
+  lvlPillTextActive: { color: '#4ADE80' },
   childrenPreviewBox: {
     marginTop: 8,
     padding: 8,
@@ -616,7 +616,7 @@ const styles = StyleSheet.create({
     flex: 2,
     height: 36,
     borderRadius: 8,
-    backgroundColor: '#00E676',
+    backgroundColor: '#4ADE80',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -632,8 +632,8 @@ const styles = StyleSheet.create({
     marginBottom: 6,
   },
   rowItemActive: {
-    borderColor: '#00E676',
-    backgroundColor: '#00E67612',
+    borderColor: '#4ADE80',
+    backgroundColor: '#4ADE8012',
   },
   rowTitle: { color: '#F1F5F9', fontSize: 13, fontWeight: '600' },
   rowSub: { color: '#94A3B8', fontSize: 11, marginTop: 2 },
@@ -653,11 +653,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 7,
     paddingVertical: 4,
     borderRadius: 6,
-    backgroundColor: '#00E67618',
+    backgroundColor: '#4ADE8018',
     borderWidth: 1,
-    borderColor: '#00E67666',
+    borderColor: '#4ADE8066',
   },
-  addChildBtnText: { color: '#00E676', fontSize: 10, fontWeight: '700' },
+  addChildBtnText: { color: '#4ADE80', fontSize: 10, fontWeight: '700' },
   expandedChildrenWrap: {
     marginLeft: 14,
     paddingLeft: 10,

@@ -28,7 +28,7 @@ export const SUB_TABS = [
 ];
 
 export const DIETARY_CHOICES = [
-  { id: 'Veg', label: 'Pure Veg', color: '#00E676', sub: 'FSSAI Green Symbol', isVeg: true, icon: Leaf },
+  { id: 'Veg', label: 'Pure Veg', color: '#4ADE80', sub: 'FSSAI Green Symbol', isVeg: true, icon: Leaf },
   { id: 'Non-Veg', label: 'Non-Veg', color: '#EF4444', sub: 'FSSAI Red Symbol', isVeg: false, icon: Utensils },
   { id: 'Vegan', label: 'Vegan', color: '#10B981', sub: 'Plant-Based Veg', isVeg: true, icon: Salad },
   { id: 'Gluten-Free', label: 'Gluten-Free', color: '#F59E0B', sub: 'Gluten-Free Veg', isVeg: true, icon: Wheat },

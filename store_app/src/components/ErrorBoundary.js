@@ -30,7 +30,7 @@ export default class ErrorBoundary extends React.Component {
         <SafeAreaView style={styles.container}>
           <View style={styles.card}>
             <View style={styles.iconCircle}>
-              <AlertTriangle size={36} color="#00E676" />
+              <AlertTriangle size={36} color="#4ADE80" />
             </View>
             <Text style={styles.title}>Something went wrong</Text>
             <Text style={styles.subtitle}>
@@ -92,7 +92,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#00E676',
+    backgroundColor: '#4ADE80',
     paddingVertical: 14,
     paddingHorizontal: 28,
     borderRadius: 12,

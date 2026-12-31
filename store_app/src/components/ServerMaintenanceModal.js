@@ -239,7 +239,7 @@ export default function ServerMaintenanceModal() {
               {/* Heartbeat Status Card */}
               <View style={styles.heartbeatCard}>
                 <View style={styles.heartbeatRow}>
-                  <ActivityIndicator size="small" color="#00E676" style={{ marginRight: 8 }} />
+                  <ActivityIndicator size="small" color="#4ADE80" style={{ marginRight: 8 }} />
                   <Text style={styles.heartbeatText}>
                     Heartbeat check active ({retryCount} {retryCount === 1 ? 'attempt' : 'attempts'})
                   </Text>
@@ -310,13 +310,13 @@ export default function ServerMaintenanceModal() {
                       configFeedback.success ? styles.feedbackSuccess : styles.feedbackError
                     ]}>
                       {configFeedback.success ? (
-                        <CheckCircle2 size={14} color="#00E676" style={{ marginRight: 6 }} />
+                        <CheckCircle2 size={14} color="#4ADE80" style={{ marginRight: 6 }} />
                       ) : (
                         <AlertTriangle size={14} color="#EF4444" style={{ marginRight: 6 }} />
                       )}
                       <Text style={[
                         styles.feedbackText,
-                        configFeedback.success ? { color: '#00E676' } : { color: '#FCA5A5' }
+                        configFeedback.success ? { color: '#4ADE80' } : { color: '#FCA5A5' }
                       ]}>
                         {configFeedback.message}
                       </Text>
@@ -512,12 +512,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#00E676', // Store App neon accent
+    backgroundColor: '#4ADE80', // Store App neon accent
     paddingVertical: 14,
     paddingHorizontal: 28,
     borderRadius: 14,
     width: '100%',
-    shadowColor: '#00E676',
+    shadowColor: '#4ADE80',
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.35,
     shadowRadius: 8,
@@ -608,7 +608,7 @@ const styles = StyleSheet.create({
   },
   saveBtn: {
     flex: 2,
-    backgroundColor: '#00E676',
+    backgroundColor: '#4ADE80',
     paddingVertical: 10,
     borderRadius: 8,
     alignItems: 'center',

@@ -83,7 +83,7 @@ const styles = StyleSheet.create({
   btn: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#00E676',
+    backgroundColor: '#4ADE80',
     paddingHorizontal: 18,
     paddingVertical: 11,
     borderRadius: 12,
