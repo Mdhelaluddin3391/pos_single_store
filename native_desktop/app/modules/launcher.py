@@ -177,18 +177,26 @@ class AppLauncherModule(QWidget):
 
     def on_show(self):
         self._update_meta()
-        printers, default_p = list_printers()
-        off = get_offline_stats()
-        pend = int(off.get("pending_bills") or 0)
-        cached = int(off.get("cached_items") or 0)
-        if printers:
-            self.kpi_hw.setText(f"{len(printers)} Ready")
-            self.kpi_hw.setStyleSheet("color: #4ADE80; font-size: 20px; font-weight: 700;")
-            self.kpi_hw_sub.setText(f"{default_p or printers[0]} · {pend} pending sync")
-        else:
-            self.kpi_hw.setText("Offline Ready")
-            self.kpi_hw.setStyleSheet("color: #D97706; font-size: 20px; font-weight: 700;")
-            self.kpi_hw_sub.setText(f"{cached} cached items · {pend} pending sync")
+
+        def _probe_hw():
+            printers, default_p = list_printers()
+            off = get_offline_stats()
+            return printers, default_p, off
+
+        def _apply_hw(res):
+            printers, default_p, off = res
+            pend = int(off.get("pending_bills") or 0)
+            cached = int(off.get("cached_items") or 0)
+            if printers:
+                self.kpi_hw.setText(f"{len(printers)} Ready")
+                self.kpi_hw.setStyleSheet("color: #4ADE80; font-size: 20px; font-weight: 700;")
+                self.kpi_hw_sub.setText(f"{default_p or printers[0]} · {pend} pending sync")
+            else:
+                self.kpi_hw.setText("Offline Ready")
+                self.kpi_hw.setStyleSheet("color: #D97706; font-size: 20px; font-weight: 700;")
+                self.kpi_hw_sub.setText(f"{cached} cached items · {pend} pending sync")
+
+        run_async(_probe_hw, on_success=_apply_hw, on_error=lambda _: None)
 
         sid = load_config().get("active_store_id")
         params = {"filter": "today"}

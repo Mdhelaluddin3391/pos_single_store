@@ -1219,15 +1219,18 @@ class BarcodesModule(QWidget):
 
     # ── Lifecycle & Loading ──────────────────────────────────────────────────
     def on_show(self):
-        printers, default_p = list_printers()
-        cur = self.printer_cb.currentText() or load_config().get("label_printer_name") or default_p or ""
-        for cb in (self.printer_cb, self.bin_printer_cb):
-            prev = cb.currentText() or cur
-            cb.clear()
-            for p in printers:
-                cb.addItem(p)
-            if prev:
-                cb.setCurrentText(prev)
+        def _apply_printers(res):
+            printers, default_p = res
+            cur = self.printer_cb.currentText() or load_config().get("label_printer_name") or default_p or ""
+            for cb in (self.printer_cb, self.bin_printer_cb):
+                prev = cb.currentText() or cur
+                cb.clear()
+                for p in printers:
+                    cb.addItem(p)
+                if prev:
+                    cb.setCurrentText(prev)
+
+        run_async(list_printers, on_success=_apply_printers, on_error=lambda _: None)
 
         sid = load_config().get("active_store_id")
         params = {"page_size": 300}

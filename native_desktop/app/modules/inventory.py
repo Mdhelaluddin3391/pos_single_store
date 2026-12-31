@@ -1,7 +1,7 @@
 """Pure native Qt 6 Inventory & Inbound GRN module.
 Tabs: Stock Levels · Inbound Receiving (GRN) · Put-Away Queue · Recent Movements.
 """
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -122,9 +122,13 @@ class InventoryModule(QWidget):
         l1.setContentsMargins(14, 14, 14, 14)
         l1.setSpacing(10)
         flt = QHBoxLayout()
+        self._stock_search_timer = QTimer(self)
+        self._stock_search_timer.setSingleShot(True)
+        self._stock_search_timer.setInterval(120)
+        self._stock_search_timer.timeout.connect(self._render_stock)
         self.search_in = QLineEdit()
         self.search_in.setPlaceholderText("Filter by product name, GTIN, or SKU…")
-        self.search_in.textChanged.connect(self._render_stock)
+        self.search_in.textChanged.connect(lambda _: self._stock_search_timer.start())
         flt.addWidget(self.search_in, 1)
         self.low_cb = QCheckBox("Low / Out of stock only")
         self.low_cb.stateChanged.connect(self._render_stock)

@@ -171,11 +171,13 @@ def make_table(headers: list[str], stretch_cols: list[int] | None = None, row_he
     tbl.setShowGrid(False)
     hdr = tbl.horizontalHeader()
     hdr.setStretchLastSection(False)
+    hdr.setDefaultSectionSize(108)
+    hdr.setMinimumSectionSize(58)
     for idx in range(len(headers)):
         if stretch_cols and idx in stretch_cols:
             hdr.setSectionResizeMode(idx, QHeaderView.ResizeMode.Stretch)
         else:
-            hdr.setSectionResizeMode(idx, QHeaderView.ResizeMode.ResizeToContents)
+            hdr.setSectionResizeMode(idx, QHeaderView.ResizeMode.Interactive)
     return tbl
 
 
@@ -216,17 +218,21 @@ def make_table_search(tables, placeholder: str = "Search table…") -> "QLineEdi
     def _apply(text: str):
         q = text.strip().lower()
         for tbl in tbl_list:
-            for r in range(tbl.rowCount()):
-                if not q:
-                    tbl.setRowHidden(r, False)
-                    continue
-                hit = False
-                for c in range(tbl.columnCount()):
-                    it = tbl.item(r, c)
-                    if it and q in it.text().lower():
-                        hit = True
-                        break
-                tbl.setRowHidden(r, not hit)
+            tbl.setUpdatesEnabled(False)
+            try:
+                for r in range(tbl.rowCount()):
+                    if not q:
+                        tbl.setRowHidden(r, False)
+                        continue
+                    hit = False
+                    for c in range(tbl.columnCount()):
+                        it = tbl.item(r, c)
+                        if it and q in it.text().lower():
+                            hit = True
+                            break
+                    tbl.setRowHidden(r, not hit)
+            finally:
+                tbl.setUpdatesEnabled(True)
 
     inp.textChanged.connect(_apply)
     return inp

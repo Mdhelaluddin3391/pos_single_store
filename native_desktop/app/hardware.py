@@ -46,13 +46,35 @@ def init_offline_db():
         offline_store.init_db(str(get_offline_db_path()))
 
 
-def list_printers() -> tuple[list[str], str | None]:
-    if thermal and hasattr(thermal, "get_available_printers"):
-        try:
-            return thermal.get_available_printers()
-        except Exception:
-            pass
-    return [], None
+_PRINTER_CACHE_LOCK = None
+_PRINTER_CACHE_TS: float = 0.0
+_PRINTER_CACHE_VAL: tuple[list[str], str | None] = ([], None)
+
+
+def list_printers(force: bool = False) -> tuple[list[str], str | None]:
+    import threading
+    import time
+    global _PRINTER_CACHE_LOCK, _PRINTER_CACHE_TS, _PRINTER_CACHE_VAL
+    if _PRINTER_CACHE_LOCK is None:
+        _PRINTER_CACHE_LOCK = threading.Lock()
+    now = time.monotonic()
+    if not force and (now - _PRINTER_CACHE_TS) < 15.0 and _PRINTER_CACHE_TS > 0:
+        p_list, d_p = _PRINTER_CACHE_VAL
+        return list(p_list), d_p
+    with _PRINTER_CACHE_LOCK:
+        now = time.monotonic()
+        if not force and (now - _PRINTER_CACHE_TS) < 15.0 and _PRINTER_CACHE_TS > 0:
+            p_list, d_p = _PRINTER_CACHE_VAL
+            return list(p_list), d_p
+        if thermal and hasattr(thermal, "get_available_printers"):
+            try:
+                res = thermal.get_available_printers()
+                _PRINTER_CACHE_VAL = (list(res[0] or []), res[1])
+                _PRINTER_CACHE_TS = time.monotonic()
+                return list(_PRINTER_CACHE_VAL[0]), _PRINTER_CACHE_VAL[1]
+            except Exception:
+                pass
+        return [], None
 
 
 def _has_linux_usb_printer() -> bool:

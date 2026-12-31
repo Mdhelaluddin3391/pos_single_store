@@ -1454,28 +1454,31 @@ class SettingsModule(QWidget):
         _apply(self.label_printer_cb, self.lbl_status_lbl)
         _apply(self.a4_printer_cb, self.a4_status_lbl)
 
-    def _load_printers(self):
-        cfg = load_config()
-        printers, default_p = list_printers()
-        self._detected_printers = list(printers or [])
-        self.pr_count_lbl.setText(
-            f"Found {len(self._detected_printers)} connected printer(s) on this PC."
-            if self._detected_printers else
-            "No USB/office printers detected right now. You can also type a LAN printer address like tcp://192.168.1.50:9100"
-        )
-        for cb, saved in (
-            (self.printer_cb, cfg.get("printer_name") or default_p or ""),
-            (self.label_printer_cb, cfg.get("label_printer_name") or ""),
-            (self.a4_printer_cb, cfg.get("a4_printer_name") or ""),
-        ):
-            cb.blockSignals(True)
-            cb.clear()
-            for p in printers:
-                cb.addItem(p)
-            if saved:
-                cb.setCurrentText(saved)
-            cb.blockSignals(False)
-        self._update_printer_status_pills()
+    def _load_printers(self, force: bool = False):
+        def _apply(res):
+            printers, default_p = res
+            cfg = load_config()
+            self._detected_printers = list(printers or [])
+            self.pr_count_lbl.setText(
+                f"Found {len(self._detected_printers)} connected printer(s) on this PC."
+                if self._detected_printers else
+                "No USB/office printers detected right now. You can also type a LAN printer address like tcp://192.168.1.50:9100"
+            )
+            for cb, saved in (
+                (self.printer_cb, cfg.get("printer_name") or default_p or ""),
+                (self.label_printer_cb, cfg.get("label_printer_name") or ""),
+                (self.a4_printer_cb, cfg.get("a4_printer_name") or ""),
+            ):
+                cb.blockSignals(True)
+                cb.clear()
+                for p in printers:
+                    cb.addItem(p)
+                if saved:
+                    cb.setCurrentText(saved)
+                cb.blockSignals(False)
+            self._update_printer_status_pills()
+
+        run_async(list_printers, on_success=_apply, on_error=lambda _: None, force=bool(force))
 
     def _save_local(self):
         url = self.server_in.text().strip().rstrip("/")
