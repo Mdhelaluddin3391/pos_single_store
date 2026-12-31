@@ -520,7 +520,7 @@ class MainWindow(QMainWindow):
         self._sub_lock_shown = False
 
         api.set_unauthorized_handler(lambda: self.logout_requested.emit())
-        api.set_subscription_locked_handler(lambda msg, _data: QTimer.singleShot(0, lambda m=msg: self._handle_subscription_locked(m)))
+        api.set_subscription_locked_handler(lambda msg, _data: self._handle_subscription_locked(msg))
 
         central = QWidget()
         self.setCentralWidget(central)
@@ -744,8 +744,9 @@ class MainWindow(QMainWindow):
                     save_config({"terminal_id": term["terminal_id"], "terminal_name": term["name"]})
             if res.get("offline_lease"):
                 update_offline_lease(res["offline_lease"])
-            # Auto-sync queued offline bills in background as soon as server is back online
-            if int(get_offline_stats().get("pending_bills") or 0) > 0:
+            # Auto-sync queued or transiently failed offline bills as soon as server is reachable
+            off_st = get_offline_stats()
+            if (int(off_st.get("pending_bills") or 0) + int(off_st.get("failed_bills") or 0)) > 0:
                 from ..hardware import sync_pending_offline_bills
                 tok = load_config().get("access_token") or ""
                 if tok:
@@ -792,23 +793,26 @@ class MainWindow(QMainWindow):
             if sc:
                 act.setShortcut(QKeySequence(sc))
             act.triggered.connect(lambda checked=False, m=aid: self.open_app(m))
+            self.addAction(act)
             am.addAction(act)
 
         wm = mb.addMenu("Window")
         a_tile = QAction("Tile Side-by-Side", self)
         a_tile.setShortcut(QKeySequence("Ctrl+T"))
         a_tile.triggered.connect(self.mdi_area.tileSubWindows)
+        self.addAction(a_tile)
         wm.addAction(a_tile)
         a_cas = QAction("Cascade Windows", self)
         a_cas.triggered.connect(self.mdi_area.cascadeSubWindows)
         wm.addAction(a_cas)
         a_cl = QAction("Close All Windows", self)
-        a_cl.triggered.connect(self.mdi_area.closeAllSubWindows)
+        a_cl.triggered.connect(self._close_all_windows)
         wm.addAction(a_cl)
         wm.addSeparator()
         a_fs = QAction("Toggle Fullscreen", self)
         a_fs.setShortcut(QKeySequence("F11"))
         a_fs.triggered.connect(lambda: self.showNormal() if self.isFullScreen() else self.showFullScreen())
+        self.addAction(a_fs)
         wm.addAction(a_fs)
 
         hm = mb.addMenu("Help")
@@ -1087,7 +1091,7 @@ class MainWindow(QMainWindow):
         self._open_windows[app_id] = sub
         self._add_taskbar_pill(app_id, label, icon_name, sub)
 
-        sub.destroyed.connect(lambda: self._cleanup_window(app_id))
+        sub.destroyed.connect(lambda _obj=None, a=app_id, s=sub: self._cleanup_window(a, s))
         if start_max:
             sub.showMaximized()
             sub.setProperty("_was_maximized", True)
@@ -1161,7 +1165,7 @@ class MainWindow(QMainWindow):
             sub.close()
         except RuntimeError:
             pass
-        self._cleanup_window(app_id)
+        self._cleanup_window(app_id, sub)
 
     def _minimize_window(self, sub: QMdiSubWindow):
         """Cleanly hide MDI window to taskbar (avoids broken frameless minimized stubs in QMdiArea)."""
@@ -1199,10 +1203,13 @@ class MainWindow(QMainWindow):
             pass
 
     def _toggle_taskbar_window(self, sub: QMdiSubWindow):
-        if sub.isVisible() and self.mdi_area.activeSubWindow() is sub:
-            self._minimize_window(sub)
-        else:
-            self._restore_window(sub)
+        try:
+            if sub.isVisible() and self.mdi_area.activeSubWindow() is sub:
+                self._minimize_window(sub)
+            else:
+                self._restore_window(sub)
+        except RuntimeError:
+            pass
 
     def _on_subwindow_activated(self, sub):
         active_id = None
@@ -1225,14 +1232,24 @@ class MainWindow(QMainWindow):
                     "QFrame:hover { background: #273549; border-color: #475569; }"
                 )
 
-    def _cleanup_window(self, app_id: str):
+    def _cleanup_window(self, app_id: str, sub: QMdiSubWindow | None = None):
+        curr = self._open_windows.get(app_id)
+        if sub is not None and curr is not None and curr is not sub:
+            return
         self._open_windows.pop(app_id, None)
         pill = self._task_btns.pop(app_id, None)
         if pill is not None:
-            pill.hide()
-            self.task_strip.removeWidget(pill)
-            pill.setParent(None)
-            pill.deleteLater()
+            try:
+                pill.hide()
+                self.task_strip.removeWidget(pill)
+                pill.setParent(None)
+                pill.deleteLater()
+            except RuntimeError:
+                pass
+
+    def _close_all_windows(self):
+        self._auto_hold_pos_bill("Auto-saved when closing all tabs")
+        self.mdi_area.closeAllSubWindows()
 
     def _show_desktop(self):
         for sw in self._open_windows.values():
@@ -1256,7 +1273,7 @@ class MainWindow(QMainWindow):
         menu.addSeparator()
         menu.addAction("Tile Open Windows", self.mdi_area.tileSubWindows)
         menu.addAction("Show Desktop", self._show_desktop)
-        menu.addAction("Close All Open Tabs", self.mdi_area.closeAllSubWindows)
+        menu.addAction("Close All Open Tabs", self._close_all_windows)
         menu.addSeparator()
         menu.addAction("Sign Out", self._sign_out)
         menu.addAction("Quit ExiDash", self.close)
@@ -1277,8 +1294,21 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         self._auto_hold_pos_bill("Auto-saved when app closed")
+        for t in ("_clock_timer", "_hw_timer", "_health_timer", "_heartbeat_timer"):
+            tmr = getattr(self, t, None)
+            if tmr is not None:
+                try:
+                    tmr.stop()
+                except RuntimeError:
+                    pass
         try:
-            from ..api_client import api
+            from ..widgets.customer_display import close_customer_display_window
+            close_customer_display_window()
+        except Exception:
+            pass
+        try:
+            api.set_unauthorized_handler(None)
+            api.set_subscription_locked_handler(None)
             api.close()
         except Exception:
             pass
@@ -1286,6 +1316,11 @@ class MainWindow(QMainWindow):
 
     def _sign_out(self):
         self._auto_hold_pos_bill("Auto-saved on sign out")
+        try:
+            from ..widgets.customer_display import close_customer_display_window
+            close_customer_display_window()
+        except Exception:
+            pass
         clear_session()
         self.mdi_area.closeAllSubWindows()
         self.logout_requested.emit()

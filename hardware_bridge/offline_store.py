@@ -32,6 +32,11 @@ def _connect(db_path=None):
         os.makedirs(parent, exist_ok=True)
     conn = sqlite3.connect(path, timeout=15)
     conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
+    except Exception:
+        pass
     return conn
 
 
@@ -108,38 +113,41 @@ def cache_catalog(payload, db_path=None):
     store = payload.get('store') or {}
     synced_at = payload.get('synced_at') or _now_iso()
 
+    rows_to_insert = [
+        (
+            str(it.get('barcode') or '').strip(),
+            str(it.get('source') or 'POS_ITEM'),
+            it.get('pos_item_id'),
+            it.get('product_id'),
+            str(it.get('name') or ''),
+            str(it.get('sku') or ''),
+            float(it.get('selling_price') or 0),
+            float(it.get('mrp') or 0),
+            float(it.get('purchase_cost') or 0),
+            float(it.get('stock_quantity') or 0),
+            str(it.get('unit') or 'pcs'),
+            1 if it.get('is_loose_item') else 0,
+            float(it.get('gst_rate') or 0),
+            str(it.get('hsn_code') or ''),
+            str(it.get('search_keywords') or ''),
+            json.dumps(it),
+        )
+        for it in items
+    ]
     with _DB_LOCK:
         conn = _connect(db_path)
         try:
             conn.execute("DELETE FROM catalog_items")
-            for it in items:
-                conn.execute(
-                    """
-                    INSERT OR REPLACE INTO catalog_items (
-                        barcode, source, pos_item_id, product_id, name, sku,
-                        selling_price, mrp, purchase_cost, stock_quantity, unit,
-                        is_loose_item, gst_rate, hsn_code, search_keywords, payload_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        str(it.get('barcode') or '').strip(),
-                        str(it.get('source') or 'POS_ITEM'),
-                        it.get('pos_item_id'),
-                        it.get('product_id'),
-                        str(it.get('name') or ''),
-                        str(it.get('sku') or ''),
-                        float(it.get('selling_price') or 0),
-                        float(it.get('mrp') or 0),
-                        float(it.get('purchase_cost') or 0),
-                        float(it.get('stock_quantity') or 0),
-                        str(it.get('unit') or 'pcs'),
-                        1 if it.get('is_loose_item') else 0,
-                        float(it.get('gst_rate') or 0),
-                        str(it.get('hsn_code') or ''),
-                        str(it.get('search_keywords') or ''),
-                        json.dumps(it),
-                    ),
-                )
+            conn.executemany(
+                """
+                INSERT OR REPLACE INTO catalog_items (
+                    barcode, source, pos_item_id, product_id, name, sku,
+                    selling_price, mrp, purchase_cost, stock_quantity, unit,
+                    is_loose_item, gst_rate, hsn_code, search_keywords, payload_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                rows_to_insert,
+            )
             _set_meta(conn, 'store_json', json.dumps(store))
             _set_meta(conn, 'last_catalog_sync', synced_at)
             conn.commit()
@@ -273,8 +281,21 @@ def get_status(db_path=None):
             conn.close()
 
 
+_SYNC_LOCK = threading.Lock()
+
+
 def sync_pending_to_cloud(cloud_api_url, jwt_token, terminal_code='POS1', batch_size=50, db_path=None, store_id=None):
     """Push PENDING/FAILED bills to cloud POST /api/pos/offline-sync/."""
+    import ssl as _ssl
+    if not _SYNC_LOCK.acquire(blocking=False):
+        return {'success': True, 'synced_count': 0, 'duplicate_count': 0, 'error_count': 0, 'message': 'Sync already running.'}
+    try:
+        return _sync_pending_to_cloud_locked(cloud_api_url, jwt_token, terminal_code, batch_size, db_path, store_id, _ssl)
+    finally:
+        _SYNC_LOCK.release()
+
+
+def _sync_pending_to_cloud_locked(cloud_api_url, jwt_token, terminal_code, batch_size, db_path, store_id, _ssl):
     init_db(db_path)
     base = str(cloud_api_url or '').strip().rstrip('/')
     if not base:
@@ -298,9 +319,16 @@ def sync_pending_to_cloud(cloud_api_url, jwt_token, terminal_code='POS1', batch_
     if store_id:
         headers['X-Store-Id'] = str(store_id)
 
+    ssl_ctx = None
+    try:
+        import certifi as _certifi
+        ssl_ctx = _ssl.create_default_context(cafile=_certifi.where())
+    except Exception:
+        ssl_ctx = None
+
     req = urllib.request.Request(endpoint, data=body, headers=headers, method='POST')
     try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
+        with urllib.request.urlopen(req, timeout=20, context=ssl_ctx) as resp:
             resp_data = json.loads(resp.read().decode('utf-8'))
     except urllib.error.HTTPError as exc:
         err_txt = exc.read().decode('utf-8', errors='replace')[:300]
@@ -333,7 +361,7 @@ def sync_pending_to_cloud(cloud_api_url, jwt_token, terminal_code='POS1', batch_
                         """
                         UPDATE offline_bills
                         SET status='FAILED', last_error=?, attempts=attempts+1
-                        WHERE client_bill_id=?
+                        WHERE client_bill_id=? AND status != 'SYNCED'
                         """,
                         (str(res.get('error') or 'Sync failed')[:300], cid),
                     )

@@ -49,8 +49,15 @@ def generate_logo_escpos(logo_source, paper_width="58mm"):
             header, b64_part = src.split(",", 1)
             raw_bytes = base64.b64decode(b64_part)
         elif src.startswith(("http://", "https://")):
+            import ssl as _ssl
+            _ctx = None
+            try:
+                import certifi as _certifi
+                _ctx = _ssl.create_default_context(cafile=_certifi.where())
+            except Exception:
+                _ctx = None
             req = urllib.request.Request(src, headers={"User-Agent": "ExiDash-Thermal/1.0"})
-            with urllib.request.urlopen(req, timeout=3) as resp:
+            with urllib.request.urlopen(req, timeout=3, context=_ctx) as resp:
                 raw_bytes = resp.read(2 * 1024 * 1024 + 1)
         elif os.path.isfile(src):
             with open(src, "rb") as f:
@@ -1067,9 +1074,11 @@ def _send_raw_to_printer_locked(raw_bytes, target_printer=None, printers=None, d
         stdout, stderr = proc.communicate(input=raw_bytes, timeout=10)
         if proc.returncode != 0:
             err_msg = stderr.decode(errors="ignore").strip()
-            ok_fb, msg_fb = _try_direct_usb_fallback(raw_bytes)
-            if ok_fb:
-                return True, msg_fb
+            # Only fall back to /dev/usb/lp* when no specific different printer was requested
+            if not target_printer:
+                ok_fb, msg_fb = _try_direct_usb_fallback(raw_bytes)
+                if ok_fb:
+                    return True, msg_fb
             return False, f"Printing error ({proc.returncode}): {err_msg}"
         return True, stdout.decode(errors="ignore").strip() or f"Dispatched to {printer or 'default printer'}"
     except subprocess.TimeoutExpired:
@@ -1098,9 +1107,16 @@ def _send_raw_to_printer_locked(raw_bytes, target_printer=None, printers=None, d
 
 def _sanitize_printer_target(val):
     s = str(val or "").strip()
+    if not s or re.search(r'[\x00-\x1f\x7f;|&$`<>]', s):
+        return ""
     if s.lower().startswith("tcp://") or re.match(r'^\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?$', s):
         return re.sub(r'[^a-zA-Z0-9.:/]', '', s)[:48]
-    return re.sub(r'[^a-zA-Z0-9_\-\.]', '', s)[:64]
+    if s.startswith("/dev/usb/"):
+        return re.sub(r'[^a-zA-Z0-9/_\-]', '', s)[:64]
+    # Allow Windows UNC network printers (\\SERVER\Shared Printer) and standard Windows/CUPS names
+    if s.startswith("\\\\"):
+        return s[:128]
+    return s.replace("\\", "")[:128]
 
 
 class ThermalPrintHandler(BaseHTTPRequestHandler):
@@ -1309,9 +1325,9 @@ class ThermalPrintHandler(BaseHTTPRequestHandler):
                 paper_width = payload.get("paper_width") or "58mm"
                 target_printer = payload.get("printer_name") or None
 
-                # Sanitize printer_name to prevent command injection
+                # Sanitize printer_name (preserving Windows spaces & tcp://IP:9100 LAN targets)
                 if target_printer:
-                    target_printer = re.sub(r'[^a-zA-Z0-9_\-\.]', '', str(target_printer))[:64]
+                    target_printer = _sanitize_printer_target(target_printer)
 
                 printers, default_printer = get_available_printers()
                 active_printer = target_printer if (target_printer and target_printer in printers) else default_printer

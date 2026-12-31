@@ -1214,6 +1214,8 @@ class PosBillingModule(QWidget):
         self._scan_timer.timeout.connect(self._poll_remote_scans)
         self._ws_scan: QWebSocket | None = None
         self._ws_connected = False
+        self._ws_connecting = False
+        self._ws_backoff_ms = 3000
         self._ws_ping_timer = QTimer(self)
         self._ws_ping_timer.timeout.connect(self._ws_send_ping)
         self._ws_reconnect_timer = QTimer(self)
@@ -1974,7 +1976,11 @@ class PosBillingModule(QWidget):
             self._focus_timer.start(1800)
 
     def hideEvent(self, event):
-        for t in ("_scan_timer", "_dev_timer", "_focus_timer", "_ws_ping_timer", "_ws_reconnect_timer"):
+        for t in (
+            "_scan_timer", "_dev_timer", "_focus_timer",
+            "_ws_ping_timer", "_ws_reconnect_timer",
+            "_reward_timer", "_display_sync_timer", "_draft_save_timer", "_search_timer",
+        ):
             if hasattr(self, t):
                 getattr(self, t).stop()
         self._disconnect_scan_ws()
@@ -2022,7 +2028,7 @@ class PosBillingModule(QWidget):
         """Instant real-time WebSocket receiver for Android Store App scans (~150ms vs 2.5s polling)."""
         if QWebSocket is None or not getattr(self, "_mobile_scan_enabled", True):
             return
-        if self._ws_connected and self._ws_scan is not None:
+        if (self._ws_connected or getattr(self, "_ws_connecting", False)) and self._ws_scan is not None:
             return
         cfg = load_config()
         sid = cfg.get("active_store_id")
@@ -2038,38 +2044,42 @@ class PosBillingModule(QWidget):
             ws_base = "wss://" + root
         ws_url = f"{ws_base}/ws/pos_scanner/?store_id={sid}&token={quote(tok, safe='')}"
         try:
-            if self._ws_scan is not None:
-                try:
-                    self._ws_scan.abort()
-                    self._ws_scan.deleteLater()
-                except Exception:
-                    pass
+            self._disconnect_scan_ws()
+            self._ws_connecting = True
             ws = QWebSocket("", parent=self)
-            ws.connected.connect(self._on_ws_connected)
-            ws.disconnected.connect(self._on_ws_disconnected)
+            ws.connected.connect(lambda w=ws: self._on_ws_connected(w))
+            ws.disconnected.connect(lambda w=ws: self._on_ws_disconnected(w))
             ws.textMessageReceived.connect(self._on_ws_message)
-            ws.errorOccurred.connect(lambda _err: self._on_ws_disconnected())
+            ws.errorOccurred.connect(lambda _err, w=ws: self._on_ws_disconnected(w))
             self._ws_scan = ws
             ws.open(QUrl(ws_url))
         except Exception:
             self._ws_connected = False
+            self._ws_connecting = False
 
     def _disconnect_scan_ws(self):
         self._ws_connected = False
+        self._ws_connecting = False
         if hasattr(self, "_ws_ping_timer"):
             self._ws_ping_timer.stop()
         if hasattr(self, "_ws_reconnect_timer"):
             self._ws_reconnect_timer.stop()
-        if getattr(self, "_ws_scan", None) is not None:
+        ws = getattr(self, "_ws_scan", None)
+        self._ws_scan = None
+        if ws is not None:
             try:
-                self._ws_scan.close()
-                self._ws_scan.deleteLater()
+                ws.blockSignals(True)
+                ws.abort()
+                ws.deleteLater()
             except Exception:
                 pass
-            self._ws_scan = None
 
-    def _on_ws_connected(self):
+    def _on_ws_connected(self, ws=None):
+        if ws is not None and ws is not self._ws_scan:
+            return
+        self._ws_connecting = False
         self._ws_connected = True
+        self._ws_backoff_ms = 3000
         self._store_app_ok = True
         self._ws_ping_timer.start(25000)
         # Switch HTTP polling to low-frequency 15s safety net while live WebSocket is active
@@ -2077,15 +2087,20 @@ class PosBillingModule(QWidget):
             self._scan_timer.start(15000)
         self._update_scanner_pills()
 
-    def _on_ws_disconnected(self):
+    def _on_ws_disconnected(self, ws=None):
+        if ws is not None and ws is not self._ws_scan:
+            return
+        self._ws_connecting = False
         self._ws_connected = False
         if hasattr(self, "_ws_ping_timer"):
             self._ws_ping_timer.stop()
         if getattr(self, "_mobile_scan_enabled", True) and self.isVisible():
-            # Fall back to faster HTTP polling while reconnecting WS in 3s
+            # Fall back to faster HTTP polling while reconnecting WS with backoff
             self._scan_timer.start(1400)
             if not self._ws_reconnect_timer.isActive():
-                self._ws_reconnect_timer.start(3000)
+                delay = int(getattr(self, "_ws_backoff_ms", 3000))
+                self._ws_backoff_ms = min(30000, delay * 2)
+                self._ws_reconnect_timer.start(delay)
 
     def _ws_send_ping(self):
         if self._ws_connected and self._ws_scan is not None:
@@ -3132,6 +3147,31 @@ class PosBillingModule(QWidget):
 
     def closeEvent(self, event):
         self.auto_hold_if_needed("Auto-saved on POS close")
+        for tname in (
+            "_poll_timer",
+            "_ws_reconnect_timer",
+            "_ws_ping_timer",
+            "_display_sync_timer",
+            "_draft_save_timer",
+            "_suggest_timer",
+            "_cust_suggest_timer",
+            "_loyalty_timer",
+            "_focus_timer",
+        ):
+            tmr = getattr(self, tname, None)
+            if tmr is not None:
+                try:
+                    tmr.stop()
+                except Exception:
+                    pass
+        try:
+            self._disconnect_scan_ws()
+        except Exception:
+            pass
+        try:
+            unsubscribe_settings_change(self._apply_feature_flags)
+        except Exception:
+            pass
         super().closeEvent(event)
 
     def _clear_cart(self):
@@ -3164,8 +3204,12 @@ class PosBillingModule(QWidget):
             self._set_status(f"Resumed bill{' · ' + ph if ph else ''} ({len(self.cart)} items).")
 
     def _kick_drawer(self):
-        ok, msg = open_cash_drawer()
-        self._set_status(msg, is_error=not ok)
+        self._set_status("Opening cash drawer…")
+        run_async(
+            open_cash_drawer,
+            on_success=lambda res: self._set_status(res[1], is_error=not res[0]),
+            on_error=lambda m: self._set_status(m, is_error=True),
+        )
 
     def _refresh_sync_badge(self):
         pend = int(get_offline_stats().get("pending_bills") or 0)

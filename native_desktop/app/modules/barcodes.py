@@ -5,7 +5,7 @@ Features:
   - Multi-select Bulk Product Barcode Printing with per-row copy counts, Match Stock Qty, Category/Brand filters
   - Automatic Bulk Bin Creation (/admin/locations/bulk-create/) & Bulk Bin Label Printing (when Bin Tracking ON)
 """
-from PySide6.QtCore import QRectF, Qt
+from PySide6.QtCore import QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPageLayout, QPageSize, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -559,10 +559,14 @@ class BarcodesModule(QWidget):
         ll.setSpacing(8)
 
         filter_row = QHBoxLayout()
+        self._prod_search_timer = QTimer(self)
+        self._prod_search_timer.setSingleShot(True)
+        self._prod_search_timer.setInterval(120)
+        self._prod_search_timer.timeout.connect(self._render_products)
         self.search_in = QLineEdit()
         self.search_in.setMinimumHeight(36)
         self.search_in.setPlaceholderText("Scan GTIN, SKU, or search product name…")
-        self.search_in.textChanged.connect(self._render_products)
+        self.search_in.textChanged.connect(lambda _: self._prod_search_timer.start())
         self.search_in.returnPressed.connect(self._on_scan_pick)
         filter_row.addWidget(self.search_in, 2)
 
@@ -784,10 +788,14 @@ class BarcodesModule(QWidget):
         ll.setSpacing(8)
 
         top_bar = QHBoxLayout()
+        self._bin_search_timer = QTimer(self)
+        self._bin_search_timer.setSingleShot(True)
+        self._bin_search_timer.setInterval(120)
+        self._bin_search_timer.timeout.connect(self._render_bins)
         self.bin_search = QLineEdit()
         self.bin_search.setMinimumHeight(36)
         self.bin_search.setPlaceholderText("Search bin barcode, aisle, zone, or rack…")
-        self.bin_search.textChanged.connect(self._render_bins)
+        self.bin_search.textChanged.connect(lambda _: self._bin_search_timer.start())
         top_bar.addWidget(self.bin_search, 2)
 
         self.zone_filter = QComboBox()
@@ -1153,9 +1161,13 @@ class BarcodesModule(QWidget):
         tl.setSpacing(8)
 
         bar = QHBoxLayout()
+        self._loose_search_timer = QTimer(self)
+        self._loose_search_timer.setSingleShot(True)
+        self._loose_search_timer.setInterval(120)
+        self._loose_search_timer.timeout.connect(self._render_loose)
         self.loose_search_in = QLineEdit()
         self.loose_search_in.setPlaceholderText("Search loose items by name, PLU code, GTIN, SKU, category, or brand…")
-        self.loose_search_in.textChanged.connect(self._render_loose)
+        self.loose_search_in.textChanged.connect(lambda _: self._loose_search_timer.start())
         bar.addWidget(self.loose_search_in, 1)
         bar.addWidget(make_btn("Print Weight Sticker (20…)", "PrimaryBtn", self._open_loose_sticker, icon_name="barcode"))
         tl.addLayout(bar)
@@ -1193,19 +1205,23 @@ class BarcodesModule(QWidget):
                 or q in str(it.get("brand_name") or "").lower()
             ):
                 rows.append(it)
-        self.loose_tbl.setRowCount(len(rows))
-        for i, it in enumerate(rows):
-            unit = str(it.get("unit") or "kg")
-            rate = float(it.get("selling_price") or it.get("mrp") or 0)
-            plu = plu_for_item(it)
-            pack_str = " · ".join(f"{lbl} {fmt_inr(rate * qv, 0)}" for lbl, qv in get_presets_for_unit(unit))
-            set_cell(self.loose_tbl, i, 0, it.get("name") or "—", bold=True, user_data=it)
-            set_cell(self.loose_tbl, i, 1, f"{plu:05d}", bold=True, color="#60A5FA")
-            set_cell(self.loose_tbl, i, 2, unit)
-            set_cell(self.loose_tbl, i, 3, f"{fmt_inr(rate)} / {unit}", align_right=True, bold=True)
-            set_cell(self.loose_tbl, i, 4, pack_str)
-            set_cell(self.loose_tbl, i, 5, f"{float(it.get('stock_quantity') or 0):g} {unit}", align_right=True)
-            set_cell(self.loose_tbl, i, 6, it.get("barcode") or "—")
+        self.loose_tbl.setUpdatesEnabled(False)
+        try:
+            self.loose_tbl.setRowCount(len(rows))
+            for i, it in enumerate(rows):
+                unit = str(it.get("unit") or "kg")
+                rate = float(it.get("selling_price") or it.get("mrp") or 0)
+                plu = plu_for_item(it)
+                pack_str = " · ".join(f"{lbl} {fmt_inr(rate * qv, 0)}" for lbl, qv in get_presets_for_unit(unit))
+                set_cell(self.loose_tbl, i, 0, it.get("name") or "—", bold=True, user_data=it)
+                set_cell(self.loose_tbl, i, 1, f"{plu:05d}", bold=True, color="#60A5FA")
+                set_cell(self.loose_tbl, i, 2, unit)
+                set_cell(self.loose_tbl, i, 3, f"{fmt_inr(rate)} / {unit}", align_right=True, bold=True)
+                set_cell(self.loose_tbl, i, 4, pack_str)
+                set_cell(self.loose_tbl, i, 5, f"{float(it.get('stock_quantity') or 0):g} {unit}", align_right=True)
+                set_cell(self.loose_tbl, i, 6, it.get("barcode") or "—")
+        finally:
+            self.loose_tbl.setUpdatesEnabled(True)
 
     def _open_loose_sticker(self):
         row = self.loose_tbl.currentRow()
@@ -1342,31 +1358,35 @@ class BarcodesModule(QWidget):
     def _render_products(self):
         rows = self._filtered_products()
         self._rendering_prod = True
-        self.prod_tbl.setRowCount(len(rows))
-        for i, it in enumerate(rows):
-            iid = int(it.get("id") or i)
-            chk = QTableWidgetItem()
-            chk.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsSelectable)
-            chk.setCheckState(Qt.CheckState.Checked if iid in self._prod_checked else Qt.CheckState.Unchecked)
-            chk.setData(Qt.ItemDataRole.UserRole, iid)
-            self.prod_tbl.setItem(i, 0, chk)
+        self.prod_tbl.setUpdatesEnabled(False)
+        try:
+            self.prod_tbl.setRowCount(len(rows))
+            for i, it in enumerate(rows):
+                iid = int(it.get("id") or i)
+                chk = QTableWidgetItem()
+                chk.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsSelectable)
+                chk.setCheckState(Qt.CheckState.Checked if iid in self._prod_checked else Qt.CheckState.Unchecked)
+                chk.setData(Qt.ItemDataRole.UserRole, iid)
+                self.prod_tbl.setItem(i, 0, chk)
 
-            c_name = set_cell(self.prod_tbl, i, 1, it.get("name") or "—", bold=True, user_data=it)
-            c_gtin = set_cell(self.prod_tbl, i, 2, it.get("barcode") or "—")
-            c_cat = set_cell(self.prod_tbl, i, 3, it.get("category_name") or "—")
-            c_mrp = set_cell(self.prod_tbl, i, 4, fmt_inr(it.get("mrp") or 0), align_right=True)
-            stock_val = float(it.get("stock_quantity") or 0)
-            c_stk = set_cell(self.prod_tbl, i, 5, f"{stock_val:g}", align_right=True)
-            for cell in (c_name, c_gtin, c_cat, c_mrp, c_stk):
-                cell.setFlags(cell.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                c_name = set_cell(self.prod_tbl, i, 1, it.get("name") or "—", bold=True, user_data=it)
+                c_gtin = set_cell(self.prod_tbl, i, 2, it.get("barcode") or "—")
+                c_cat = set_cell(self.prod_tbl, i, 3, it.get("category_name") or "—")
+                c_mrp = set_cell(self.prod_tbl, i, 4, fmt_inr(it.get("mrp") or 0), align_right=True)
+                stock_val = float(it.get("stock_quantity") or 0)
+                c_stk = set_cell(self.prod_tbl, i, 5, f"{stock_val:g}", align_right=True)
+                for cell in (c_name, c_gtin, c_cat, c_mrp, c_stk):
+                    cell.setFlags(cell.flags() & ~Qt.ItemFlag.ItemIsEditable)
 
-            copies = max(1, int(self._prod_copies.get(iid, 1)))
-            q_item = QTableWidgetItem(str(copies))
-            q_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            q_item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsEditable | Qt.ItemFlag.ItemIsSelectable)
-            q_item.setData(Qt.ItemDataRole.UserRole, iid)
-            self.prod_tbl.setItem(i, 6, q_item)
-        self._rendering_prod = False
+                copies = max(1, int(self._prod_copies.get(iid, 1)))
+                q_item = QTableWidgetItem(str(copies))
+                q_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                q_item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsEditable | Qt.ItemFlag.ItemIsSelectable)
+                q_item.setData(Qt.ItemDataRole.UserRole, iid)
+                self.prod_tbl.setItem(i, 6, q_item)
+        finally:
+            self.prod_tbl.setUpdatesEnabled(True)
+            self._rendering_prod = False
         self._update_prod_summary()
 
     def _on_prod_item_changed(self, item: QTableWidgetItem):
@@ -1616,34 +1636,38 @@ class BarcodesModule(QWidget):
     def _render_bins(self):
         rows = self._filtered_bins()
         self._rendering_bin = True
-        self.bin_tbl.setRowCount(len(rows))
-        for i, b in enumerate(rows):
-            bid = int(b.get("id") or i)
-            chk = QTableWidgetItem()
-            chk.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsSelectable)
-            chk.setCheckState(Qt.CheckState.Checked if bid in self._bin_checked else Qt.CheckState.Unchecked)
-            chk.setData(Qt.ItemDataRole.UserRole, bid)
-            self.bin_tbl.setItem(i, 0, chk)
+        self.bin_tbl.setUpdatesEnabled(False)
+        try:
+            self.bin_tbl.setRowCount(len(rows))
+            for i, b in enumerate(rows):
+                bid = int(b.get("id") or i)
+                chk = QTableWidgetItem()
+                chk.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsSelectable)
+                chk.setCheckState(Qt.CheckState.Checked if bid in self._bin_checked else Qt.CheckState.Unchecked)
+                chk.setData(Qt.ItemDataRole.UserRole, bid)
+                self.bin_tbl.setItem(i, 0, chk)
 
-            for col, val, args in (
-                (1, b.get("barcode") or "—", {"bold": True, "user_data": b}),
-                (2, f"{b.get('aisle') or ''} · {b.get('zone') or ''}", {}),
-                (3, str(b.get("rack") or "—"), {"align_right": True}),
-                (4, str(b.get("shelf") or "—"), {}),
-                (5, str(b.get("bin") or "—"), {"align_right": True}),
-                (6, str(b.get("skus_count") or 0), {"align_right": True}),
-                (7, f"{float(b.get('total_units') or 0):g}", {"align_right": True}),
-            ):
-                c = set_cell(self.bin_tbl, i, col, val, **args)
-                c.setFlags(c.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                for col, val, args in (
+                    (1, b.get("barcode") or "—", {"bold": True, "user_data": b}),
+                    (2, f"{b.get('aisle') or ''} · {b.get('zone') or ''}", {}),
+                    (3, str(b.get("rack") or "—"), {"align_right": True}),
+                    (4, str(b.get("shelf") or "—"), {}),
+                    (5, str(b.get("bin") or "—"), {"align_right": True}),
+                    (6, str(b.get("skus_count") or 0), {"align_right": True}),
+                    (7, f"{float(b.get('total_units') or 0):g}", {"align_right": True}),
+                ):
+                    c = set_cell(self.bin_tbl, i, col, val, **args)
+                    c.setFlags(c.flags() & ~Qt.ItemFlag.ItemIsEditable)
 
-            copies = max(1, int(self._bin_copies.get(bid, 1)))
-            qi = QTableWidgetItem(str(copies))
-            qi.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            qi.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsEditable | Qt.ItemFlag.ItemIsSelectable)
-            qi.setData(Qt.ItemDataRole.UserRole, bid)
-            self.bin_tbl.setItem(i, 8, qi)
-        self._rendering_bin = False
+                copies = max(1, int(self._bin_copies.get(bid, 1)))
+                qi = QTableWidgetItem(str(copies))
+                qi.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                qi.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsEditable | Qt.ItemFlag.ItemIsSelectable)
+                qi.setData(Qt.ItemDataRole.UserRole, bid)
+                self.bin_tbl.setItem(i, 8, qi)
+        finally:
+            self.bin_tbl.setUpdatesEnabled(True)
+            self._rendering_bin = False
         self._update_bin_summary()
 
     def _on_bin_item_changed(self, item: QTableWidgetItem):

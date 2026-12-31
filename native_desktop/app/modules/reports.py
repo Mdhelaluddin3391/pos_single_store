@@ -5,7 +5,7 @@ Connects all live /api/admin/analytics/* endpoints with custom antialiased QPain
   Customers & Aging · Inventory Health · Discounts & Vendors · Accounting Snapshot.
 """
 import csv
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QBrush, QColor, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QComboBox,
@@ -386,11 +386,15 @@ class ReportsModule(QWidget):
         self.period_cb.addItem("All Time", "all_time")
         self.period_cb.setCurrentIndex(2)
         self.period_cb.currentIndexChanged.connect(lambda _: self.on_show())
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(120)
+        self._search_timer.timeout.connect(self._filter_active_tables)
         self.global_search_in = QLineEdit()
         self.global_search_in.setPlaceholderText("Search active report tab…")
         self.global_search_in.setClearButtonEnabled(True)
         self.global_search_in.setFixedWidth(240)
-        self.global_search_in.textChanged.connect(self._filter_active_tables)
+        self.global_search_in.textChanged.connect(lambda _: self._search_timer.start())
         actions.addWidget(self.global_search_in)
         actions.addWidget(self.period_cb)
         actions.addWidget(make_btn("Export CSV…", "", self._export_active))
@@ -771,31 +775,40 @@ class ReportsModule(QWidget):
             set_cell(self.hsn_tbl, i, 7, fmt_inr(s.get("gross_value") or 0), align_right=True, bold=True)
 
         invs = gst.get("invoice_register") or []
-        self.gst_inv_tbl.setRowCount(len(invs))
-        for i, iv in enumerate(invs):
-            set_cell(self.gst_inv_tbl, i, 0, iv.get("invoice_number") or "—", bold=True)
-            set_cell(self.gst_inv_tbl, i, 1, str(iv.get("date") or "")[:10])
-            set_cell(self.gst_inv_tbl, i, 2, iv.get("channel") or "POS")
-            set_cell(self.gst_inv_tbl, i, 3, iv.get("customer_name") or "Walk-in")
-            set_cell(self.gst_inv_tbl, i, 4, fmt_inr(iv.get("taxable_value") or 0), align_right=True)
-            set_cell(self.gst_inv_tbl, i, 5, fmt_inr(iv.get("total_gst") or 0), align_right=True)
-            set_cell(self.gst_inv_tbl, i, 6, fmt_inr(iv.get("total_amount") or iv.get("gross_value") or 0), align_right=True, bold=True)
+        self.gst_inv_tbl.setUpdatesEnabled(False)
+        try:
+            self.gst_inv_tbl.setRowCount(len(invs))
+            for i, iv in enumerate(invs):
+                gst_val = iv.get("tax_amount") if iv.get("tax_amount") is not None else (iv.get("total_gst") or 0)
+                set_cell(self.gst_inv_tbl, i, 0, iv.get("invoice_number") or "—", bold=True)
+                set_cell(self.gst_inv_tbl, i, 1, str(iv.get("date") or "")[:10])
+                set_cell(self.gst_inv_tbl, i, 2, iv.get("channel") or "POS")
+                set_cell(self.gst_inv_tbl, i, 3, iv.get("customer_name") or "Walk-in")
+                set_cell(self.gst_inv_tbl, i, 4, fmt_inr(iv.get("taxable_value") or 0), align_right=True)
+                set_cell(self.gst_inv_tbl, i, 5, fmt_inr(gst_val), align_right=True)
+                set_cell(self.gst_inv_tbl, i, 6, fmt_inr(iv.get("total_amount") or iv.get("gross_value") or 0), align_right=True, bold=True)
+        finally:
+            self.gst_inv_tbl.setUpdatesEnabled(True)
 
         # 3. SKUs & Margins
         skus = (data.get("skus") or {}).get("skus") or []
-        self.sku_tbl.setRowCount(len(skus))
-        for i, s in enumerate(skus):
-            st = str(s.get("status") or "NORMAL")
-            set_cell(self.sku_tbl, i, 0, s.get("name") or "—", bold=True)
-            set_cell(self.sku_tbl, i, 1, s.get("barcode") or "—")
-            set_cell(self.sku_tbl, i, 2, str(s.get("units_sold") or 0), align_right=True)
-            set_cell(self.sku_tbl, i, 3, fmt_inr(s.get("revenue") or 0), align_right=True)
-            set_cell(self.sku_tbl, i, 4, fmt_inr(s.get("cogs") or 0), align_right=True)
-            set_cell(self.sku_tbl, i, 5, fmt_inr(s.get("profit") or 0), align_right=True, bold=True, color=green)
-            set_cell(self.sku_tbl, i, 6, f"{float(s.get('margin_pct') or 0):.1f}%", align_right=True)
-            set_cell(self.sku_tbl, i, 7, f"{float(s.get('current_stock') or 0):g}", align_right=True)
-            set_cell(self.sku_tbl, i, 8, f"{float(s.get('doi_days') or 0):.1f}", align_right=True)
-            set_cell(self.sku_tbl, i, 9, st.replace("_", " "), color=red if "CRIT" in st or "OUT" in st else None, bold=("CRIT" in st))
+        self.sku_tbl.setUpdatesEnabled(False)
+        try:
+            self.sku_tbl.setRowCount(len(skus))
+            for i, s in enumerate(skus):
+                st = str(s.get("status") or "NORMAL")
+                set_cell(self.sku_tbl, i, 0, s.get("name") or "—", bold=True)
+                set_cell(self.sku_tbl, i, 1, s.get("barcode") or "—")
+                set_cell(self.sku_tbl, i, 2, str(s.get("units_sold") or 0), align_right=True)
+                set_cell(self.sku_tbl, i, 3, fmt_inr(s.get("revenue") or 0), align_right=True)
+                set_cell(self.sku_tbl, i, 4, fmt_inr(s.get("cogs") or 0), align_right=True)
+                set_cell(self.sku_tbl, i, 5, fmt_inr(s.get("profit") or 0), align_right=True, bold=True, color=green)
+                set_cell(self.sku_tbl, i, 6, f"{float(s.get('margin_pct') or 0):.1f}%", align_right=True)
+                set_cell(self.sku_tbl, i, 7, f"{float(s.get('current_stock') or 0):g}", align_right=True)
+                set_cell(self.sku_tbl, i, 8, f"{float(s.get('doi_days') or 0):.1f}", align_right=True)
+                set_cell(self.sku_tbl, i, 9, st.replace("_", " "), color=red if "CRIT" in st or "OUT" in st else None, bold=("CRIT" in st))
+        finally:
+            self.sku_tbl.setUpdatesEnabled(True)
 
         # 4. Brands & Categories
         brands = (data.get("brands") or {}).get("brands") or []
@@ -883,12 +896,18 @@ class ReportsModule(QWidget):
             set_cell(self.disc_tbl, i, 1, v, align_right=True, bold=True)
 
         vlist = (data.get("vendors") or {}).get("vendors") or []
-        self.vend_tbl.setRowCount(len(vlist))
-        for i, v in enumerate(vlist):
-            set_cell(self.vend_tbl, i, 0, v.get("vendor_name") or v.get("name") or "—", bold=True)
-            set_cell(self.vend_tbl, i, 1, fmt_inr(v.get("gross_sales") or v.get("total_sales") or 0), align_right=True)
-            set_cell(self.vend_tbl, i, 2, fmt_inr(v.get("commission") or v.get("store_commission") or 0), align_right=True)
-            set_cell(self.vend_tbl, i, 3, fmt_inr(v.get("payable") or v.get("balance_due") or 0), align_right=True, bold=True)
+        self.vend_tbl.setUpdatesEnabled(False)
+        try:
+            self.vend_tbl.setRowCount(len(vlist))
+            for i, v in enumerate(vlist):
+                comm_v = v.get("platform_commission") if v.get("platform_commission") is not None else (v.get("commission") or v.get("store_commission") or 0)
+                pay_v = v.get("pending_payout") if v.get("pending_payout") is not None else (v.get("net_payout") if v.get("net_payout") is not None else (v.get("payable") or v.get("balance_due") or 0))
+                set_cell(self.vend_tbl, i, 0, v.get("vendor_name") or v.get("name") or "—", bold=True)
+                set_cell(self.vend_tbl, i, 1, fmt_inr(v.get("gross_sales") or v.get("total_sales") or 0), align_right=True)
+                set_cell(self.vend_tbl, i, 2, fmt_inr(comm_v), align_right=True)
+                set_cell(self.vend_tbl, i, 3, fmt_inr(pay_v), align_right=True, bold=True)
+        finally:
+            self.vend_tbl.setUpdatesEnabled(True)
 
         # 8. Accounting Snapshot
         led = (data.get("accounting") or {}).get("ledger") or {}
@@ -921,15 +940,19 @@ class ReportsModule(QWidget):
         if not cur:
             return
         for tbl in cur.findChildren(QTableWidget):
-            for r in range(tbl.rowCount()):
-                if not q:
-                    tbl.setRowHidden(r, False)
-                    continue
-                hit = any(
-                    (tbl.item(r, c) is not None and q in tbl.item(r, c).text().lower())
-                    for c in range(tbl.columnCount())
-                )
-                tbl.setRowHidden(r, not hit)
+            tbl.setUpdatesEnabled(False)
+            try:
+                for r in range(tbl.rowCount()):
+                    if not q:
+                        tbl.setRowHidden(r, False)
+                        continue
+                    hit = any(
+                        (tbl.item(r, c) is not None and q in tbl.item(r, c).text().lower())
+                        for c in range(tbl.columnCount())
+                    )
+                    tbl.setRowHidden(r, not hit)
+            finally:
+                tbl.setUpdatesEnabled(True)
 
     def _export_active(self):
         idx = self.tabs.currentIndex()

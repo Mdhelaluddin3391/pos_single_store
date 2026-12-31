@@ -1,21 +1,35 @@
+from django.db.models import Sum
 from rest_framework import serializers
 from .models import InventoryBatch, Inventory, StockMovement
 
+
 class InventoryBatchSerializer(serializers.ModelSerializer):
+    product_name = serializers.CharField(source='product.name', read_only=True)
+    quantity = serializers.SerializerMethodField()
+
     class Meta:
         model = InventoryBatch
         fields = '__all__'
+
+    def get_quantity(self, obj):
+        total = obj.inventory_records.aggregate(total=Sum('on_hand')).get('total')
+        return float(total or 0)
+
 
 class InventorySerializer(serializers.ModelSerializer):
     available = serializers.DecimalField(max_digits=12, decimal_places=3, read_only=True)
     product_name = serializers.CharField(source='product.name', read_only=True)
     bin_barcode = serializers.CharField(source='bin.barcode', read_only=True)
-    
+
     class Meta:
         model = Inventory
         fields = '__all__'
 
+
 class StockMovementSerializer(serializers.ModelSerializer):
+    product_name = serializers.CharField(source='product.name', read_only=True)
+    created_at = serializers.DateTimeField(source='timestamp', read_only=True)
+
     class Meta:
         model = StockMovement
         fields = '__all__'

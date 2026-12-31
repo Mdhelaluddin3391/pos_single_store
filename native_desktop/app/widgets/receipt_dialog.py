@@ -681,18 +681,34 @@ class ReceiptDialog(FreeDialog):
         self.new_sale_btn.setFocus()
 
     def _on_print(self):
-        ok, msg = print_receipt_direct(self.order, store=self.store)
-        if ok:
-            show_info(self, "Receipt Printed", msg)
-        else:
-            show_error(self, "Print Failed", msg)
+        from ..workers import run_async
+        self.print_btn.setEnabled(False)
+        self.print_btn.setText("Printing…")
+
+        def _done(res):
+            self.print_btn.setEnabled(True)
+            self.print_btn.setText("Print (P)")
+            ok, msg = res
+            if ok:
+                show_info(self, "Receipt Printed", msg)
+            else:
+                show_error(self, "Print Failed", msg)
+
+        run_async(
+            print_receipt_direct,
+            on_success=_done,
+            on_error=lambda m: _done((False, m)),
+            order=self.order,
+            store=self.store,
+        )
 
     def _on_drawer(self):
-        ok, msg = open_cash_drawer()
-        if ok:
-            show_info(self, "Cash Drawer", msg)
-        else:
-            show_error(self, "Cash Drawer Error", msg)
+        from ..workers import run_async
+        run_async(
+            open_cash_drawer,
+            on_success=lambda r: show_info(self, "Cash Drawer", r[1]) if r[0] else show_error(self, "Cash Drawer Error", r[1]),
+            on_error=lambda m: show_error(self, "Cash Drawer Error", m),
+        )
 
     def _on_copy(self):
         QApplication.clipboard().setText(self._plain_text)

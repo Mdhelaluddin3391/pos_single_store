@@ -1246,29 +1246,37 @@ class FinanceModule(QWidget):
 
     def _on_transfers(self, data):
         rows = unwrap_list(data)
-        self.tx_tbl.setRowCount(len(rows))
-        for i, r in enumerate(rows):
-            set_cell(self.tx_tbl, i, 0, str(r.get("transfer_date") or r.get("created_at") or "")[:10])
-            set_cell(self.tx_tbl, i, 1, r.get("transfer_type_display") or r.get("transfer_type") or "—", bold=True)
-            set_cell(self.tx_tbl, i, 2, r.get("account_mode_display") or r.get("account_mode") or "—")
-            set_cell(self.tx_tbl, i, 3, r.get("payee_name") or "—")
-            set_cell(self.tx_tbl, i, 4, fmt_inr(r.get("amount") or 0), align_right=True, bold=True)
-            set_cell(self.tx_tbl, i, 5, r.get("reference_number") or "—")
-            set_cell(self.tx_tbl, i, 6, r.get("notes") or "")
+        self.tx_tbl.setUpdatesEnabled(False)
+        try:
+            self.tx_tbl.setRowCount(len(rows))
+            for i, r in enumerate(rows):
+                set_cell(self.tx_tbl, i, 0, str(r.get("transfer_date") or r.get("created_at") or "")[:10])
+                set_cell(self.tx_tbl, i, 1, r.get("transfer_type_display") or r.get("transfer_type") or "—", bold=True)
+                set_cell(self.tx_tbl, i, 2, r.get("account_mode_display") or r.get("account_mode") or "—")
+                set_cell(self.tx_tbl, i, 3, r.get("payee_name") or "—")
+                set_cell(self.tx_tbl, i, 4, fmt_inr(r.get("amount") or 0), align_right=True, bold=True)
+                set_cell(self.tx_tbl, i, 5, r.get("reference_number") or "—")
+                set_cell(self.tx_tbl, i, 6, r.get("notes") or "")
+        finally:
+            self.tx_tbl.setUpdatesEnabled(True)
 
     def _on_payroll(self, data):
         rows = unwrap_list(data)
         self.k_pay.setText(fmt_inr(sum(float(r.get("paid_amount") or 0) for r in rows), 0))
-        self.pay_tbl.setRowCount(len(rows))
-        for i, r in enumerate(rows):
-            set_cell(self.pay_tbl, i, 0, str(r.get("entry_date") or r.get("created_at") or "")[:10])
-            set_cell(self.pay_tbl, i, 1, r.get("staff_name") or "—", bold=True)
-            set_cell(self.pay_tbl, i, 2, r.get("entry_type_display") or r.get("entry_type") or "—")
-            set_cell(self.pay_tbl, i, 3, r.get("billing_period") or "—")
-            set_cell(self.pay_tbl, i, 4, fmt_inr(r.get("gross_salary") or 0), align_right=True)
-            set_cell(self.pay_tbl, i, 5, fmt_inr(r.get("advance_deducted") or 0), align_right=True)
-            set_cell(self.pay_tbl, i, 6, fmt_inr(r.get("paid_amount") or 0), align_right=True, bold=True)
-            set_cell(self.pay_tbl, i, 7, r.get("payment_mode_display") or r.get("payment_mode") or "—")
+        self.pay_tbl.setUpdatesEnabled(False)
+        try:
+            self.pay_tbl.setRowCount(len(rows))
+            for i, r in enumerate(rows):
+                set_cell(self.pay_tbl, i, 0, str(r.get("entry_date") or r.get("created_at") or "")[:10])
+                set_cell(self.pay_tbl, i, 1, r.get("staff_name") or "—", bold=True)
+                set_cell(self.pay_tbl, i, 2, r.get("entry_type_display") or r.get("entry_type") or "—")
+                set_cell(self.pay_tbl, i, 3, r.get("billing_period") or "—")
+                set_cell(self.pay_tbl, i, 4, fmt_inr(r.get("gross_salary") or 0), align_right=True)
+                set_cell(self.pay_tbl, i, 5, fmt_inr(r.get("advance_deducted") or 0), align_right=True)
+                set_cell(self.pay_tbl, i, 6, fmt_inr(r.get("paid_amount") or 0), align_right=True, bold=True)
+                set_cell(self.pay_tbl, i, 7, r.get("payment_mode_display") or r.get("payment_mode") or "—")
+        finally:
+            self.pay_tbl.setUpdatesEnabled(True)
 
     def _render_shift_detail(self, sh: dict | None):
         self._selected_shift = sh
@@ -1450,14 +1458,19 @@ class FinanceModule(QWidget):
             "Shift Closed",
             f"Expected: {fmt_inr(exp)}\nCounted:  {fmt_inr(act)}\nVariance: {status_txt}",
         )
-        print_shift_report_direct(sh, report_type="Z-REPORT")
+        run_async(print_shift_report_direct, on_success=lambda _: None, on_error=lambda _: None, shift=sh, report_type="Z-REPORT")
         self.on_show()
 
     def _print_z(self):
         sh = self._active_shift or {}
         rtype = "X-REPORT" if (sh and sh.get("status") == "OPEN") else "Z-REPORT"
-        ok, msg = print_shift_report_direct(sh, report_type=rtype)
-        show_info(self, rtype, msg) if ok else show_error(self, rtype, msg)
+        run_async(
+            print_shift_report_direct,
+            on_success=lambda res: show_info(self, rtype, res[1]) if res[0] else show_error(self, rtype, res[1]),
+            on_error=lambda m: show_error(self, rtype, m),
+            shift=sh,
+            report_type=rtype,
+        )
 
     def _load_recon(self):
         ym = self.recon_period_in.text().strip() or date.today().strftime("%Y-%m")
@@ -1687,5 +1700,8 @@ class FinanceModule(QWidget):
             self.on_show()
 
     def _drawer(self):
-        ok, msg = open_cash_drawer()
-        show_info(self, "Cash Drawer", msg) if ok else show_error(self, "Cash Drawer", msg)
+        run_async(
+            open_cash_drawer,
+            on_success=lambda res: show_info(self, "Cash Drawer", res[1]) if res[0] else show_error(self, "Cash Drawer", res[1]),
+            on_error=lambda m: show_error(self, "Cash Drawer", m),
+        )

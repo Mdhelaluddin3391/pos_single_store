@@ -86,9 +86,14 @@ class ExiDashApiClient:
             headers["Authorization"] = f"Bearer {token}"
         return headers
 
-    def _refresh_token(self) -> bool:
+    def _refresh_token(self, failed_access_token: str = "") -> bool:
         with self._lock:
-            refresh = load_config().get("refresh_token") or ""
+            cfg = load_config()
+            curr_access = cfg.get("access_token") or ""
+            # Another thread already rotated/refreshed the token while we waited on self._lock
+            if failed_access_token and curr_access and curr_access != failed_access_token:
+                return True
+            refresh = cfg.get("refresh_token") or ""
             if not refresh:
                 return False
             try:
@@ -111,6 +116,7 @@ class ExiDashApiClient:
     def request(self, method: str, path: str, params=None, json_body=None, timeout: float = 15.0, auth: bool = True, _retry: bool = False):
         url = f"{self.base_url()}/{path.lstrip('/')}"
         headers = self._headers() if auth else {"Accept": "application/json"}
+        sent_token = (headers.get("Authorization") or "").replace("Bearer ", "").strip()
         try:
             resp = self._client().request(method.upper(), url, params=params, json=json_body, headers=headers, timeout=timeout)
             self._online = True
@@ -119,10 +125,14 @@ class ExiDashApiClient:
             raise ApiError(f"Cannot reach server ({exc})", offline=True) from exc
 
         if resp.status_code == 401 and auth and not _retry and "/token/refresh/" not in path and "/admin-login/" not in path:
-            if self._refresh_token():
+            if self._refresh_token(failed_access_token=sent_token):
                 return self.request(method, path, params=params, json_body=json_body, timeout=timeout, auth=auth, _retry=True)
             if self._on_unauthorized:
-                self._on_unauthorized()
+                try:
+                    from .workers import _get_dispatcher
+                    _get_dispatcher().dispatch.emit(lambda _: self._on_unauthorized(), None)
+                except Exception:
+                    pass
             raise ApiError("Session expired. Please sign in again.", status_code=401)
 
         data = None
@@ -136,7 +146,8 @@ class ExiDashApiClient:
             msg = _extract_error(data, f"Request failed ({resp.status_code})")
             if resp.status_code == 402 and self._on_subscription_locked:
                 try:
-                    self._on_subscription_locked(msg, data)
+                    from .workers import _get_dispatcher
+                    _get_dispatcher().dispatch.emit(lambda p: self._on_subscription_locked(p[0], p[1]), (msg, data))
                 except Exception:
                     pass
             raise ApiError(msg, status_code=resp.status_code, data=data)

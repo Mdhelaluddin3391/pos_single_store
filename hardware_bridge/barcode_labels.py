@@ -252,9 +252,10 @@ def build_zpl_labels(labels, width_mm=50, height_mm=25, store_name=''):
         if subtitle:
             zpl.append(f'^FO0,{y}^A0N,20,20^FD{subtitle}^FS')
             y += 24
-        zpl.append(f'^FO0,{y}^BY{3 if w_dots >= 600 else 2},2,{bc_h}{bc_cmd}')
+        eff_bc_h = max(36, min(bc_h, h_dots - y - (56 if price_line else 24)))
+        zpl.append(f'^FO0,{y}^BY{3 if w_dots >= 600 else 2},2,{eff_bc_h}{bc_cmd}')
         if price_line:
-            zpl.append(f'^FO0,{max(y + bc_h + 26, h_dots - 30)}^A0N,{26 if h_dots >= 440 else 20},{26 if h_dots >= 440 else 20}^FD{price_line}^FS')
+            zpl.append(f'^FO0,{min(h_dots - 26, y + eff_bc_h + 24)}^A0N,{26 if h_dots >= 440 else 20},{26 if h_dots >= 440 else 20}^FD{price_line}^FS')
         zpl.append(f'^PQ{qty},0,1,Y')
         zpl.append('^XZ')
         out += ('\r\n'.join(zpl) + '\r\n').encode('ascii', errors='replace')
@@ -297,9 +298,11 @@ def build_escpos_labels(labels, paper_width='58mm', store_name=''):
             out += ESC + b'E\x00'
             if subtitle:
                 out += (subtitle + '\n').encode('ascii', errors='replace')
-            # Set barcode height=60, width=2, HRI text below
+            # Dynamically choose module width=1 for long Code128 so 58mm/80mm never silently drops barcode
+            max_w2_chars = 12 if paper_width != '80mm' else 20
+            mod_w = b'\x01' if (not _is_ean13(code) and len(code) > max_w2_chars) else b'\x02'
             out += GS + b'h\x3c'
-            out += GS + b'w\x02'
+            out += GS + b'w' + mod_w
             out += GS + b'H\x02'
             if _is_ean13(code):
                 data = code[:12].encode('ascii')

@@ -46,7 +46,11 @@ class AdjustStockDialog(FreeDialog):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(20, 20, 20, 20)
         lay.setSpacing(12)
-        cur_qty = float(item.get("quantity") if item.get("quantity") is not None else (item.get("stock_quantity") or 0))
+        cur_qty = float(
+            item.get("stock_quantity") if is_pos_item else (
+                item.get("on_hand") if item.get("on_hand") is not None else (item.get("quantity") or 0)
+            )
+        )
         lay.addWidget(QLabel(f"Current On-Hand Stock: {cur_qty:g}"))
 
         form = QFormLayout()
@@ -65,7 +69,11 @@ class AdjustStockDialog(FreeDialog):
         lay.addLayout(row)
 
     def _save(self):
-        cur = float(self.item.get("quantity") if self.item.get("quantity") is not None else (self.item.get("stock_quantity") or 0))
+        cur = float(
+            self.item.get("stock_quantity") if self.is_pos_item else (
+                self.item.get("on_hand") if self.item.get("on_hand") is not None else (self.item.get("quantity") or 0)
+            )
+        )
         val = float(self.qty_spin.value())
         act = self.adj_type.currentText()
         new_qty = cur + val if act == "IN" else (max(0.0, cur - val) if act == "OUT" else val)
@@ -74,7 +82,7 @@ class AdjustStockDialog(FreeDialog):
         def run():
             if self.is_pos_item:
                 return api.patch(f"/pos/items/{item_id}/", json_body={"stock_quantity": new_qty})
-            return api.patch(f"/admin/inventory/{item_id}/", json_body={"quantity": new_qty, "note": self.note_in.text().strip()})
+            return api.patch(f"/admin/inventory/{item_id}/", json_body={"on_hand": new_qty})
 
         run_async(
             run,
@@ -372,7 +380,7 @@ class InventoryModule(QWidget):
             seen_inv_prods = set()
             for r in raw_inv:
                 pid = r.get("product")
-                bc = str(r.get("barcode") or r.get("sku") or "").strip()
+                bc = str(r.get("product_barcode") or r.get("barcode") or r.get("product_sku") or r.get("sku") or "").strip()
                 qty = float(r.get("on_hand") if r.get("on_hand") is not None else (r.get("quantity") or 0))
                 if pid in pos_prod_ids or (bc and bc in pos_barcodes) or pid in seen_inv_prods or qty <= 0:
                     continue
@@ -393,7 +401,7 @@ class InventoryModule(QWidget):
         for it in pos_list:
             self.grn_item.addItem(f"{it.get('name')}  [{it.get('barcode') or 'no-bc'}]", ("POS", it))
         for it in inv_list:
-            self.grn_item.addItem(f"{it.get('product_name') or it.get('name')}  [{it.get('barcode') or it.get('sku') or ''}]  (Stock)", ("INV", it))
+            self.grn_item.addItem(f"{it.get('product_name') or it.get('name')}  [{it.get('product_barcode') or it.get('barcode') or it.get('product_sku') or it.get('sku') or ''}]  (Stock)", ("INV", it))
         self.grn_item.blockSignals(False)
         self._on_grn_item_pick(self.grn_item.currentIndex())
 
@@ -401,7 +409,7 @@ class InventoryModule(QWidget):
         val = 0.0
         for r, is_pos in self.stock_rows:
             qty = float(r.get("stock_quantity") if is_pos else (r.get("on_hand") if r.get("on_hand") is not None else (r.get("quantity") or 0)))
-            cost = float(r.get("purchase_cost") or r.get("cost_price") or r.get("selling_price") or 0)
+            cost = float(r.get("purchase_cost") or r.get("purchase_price") or r.get("cost_price") or r.get("selling_price") or 0)
             if qty <= 0:
                 out += 1
             elif qty <= 5:
@@ -515,8 +523,12 @@ class InventoryModule(QWidget):
             "items": [{
                 "product_id": it.get("product") or it.get("id"),
                 "received_quantity": qty,
-                "unit_cost": cost,
+                "damaged_quantity": dmg,
+                "purchase_price": cost,
                 "mrp": mrp,
+                "selling_price": sell if sell > 0 else None,
+                "batch_number": batch_no,
+                "expiry_date": expiry or None,
             }],
         }
         run_async(
@@ -533,7 +545,7 @@ class InventoryModule(QWidget):
         filtered = []
         for r, is_pos in self.stock_rows:
             name = str(r.get("name") if is_pos else (r.get("product_name") or r.get("name") or ""))
-            bc = str(r.get("barcode") or r.get("sku") or "")
+            bc = str(r.get("barcode") or r.get("product_barcode") or r.get("sku") or r.get("product_sku") or "")
             qty = float(r.get("stock_quantity") if is_pos else (r.get("on_hand") if r.get("on_hand") is not None else (r.get("quantity") or 0)))
             if q and q not in name.lower() and q not in bc.lower():
                 continue
@@ -552,7 +564,7 @@ class InventoryModule(QWidget):
                 set_cell(self.stock_tbl, i, 1, bc or "—")
                 set_cell(self.stock_tbl, i, 2, "Store Stock" if is_pos else "Warehouse")
                 set_cell(self.stock_tbl, i, 3, qty_txt, align_right=True, bold=True, color=scol)
-                set_cell(self.stock_tbl, i, 4, fmt_inr(r.get("purchase_cost") or r.get("cost_price") or 0), align_right=True)
+                set_cell(self.stock_tbl, i, 4, fmt_inr(r.get("purchase_cost") or r.get("purchase_price") or r.get("cost_price") or 0), align_right=True)
                 set_cell(self.stock_tbl, i, 5, fmt_inr(r.get("selling_price") or r.get("price") or 0), align_right=True)
                 set_cell(self.stock_tbl, i, 6, st, color=scol, bold=True)
         finally:
@@ -570,15 +582,20 @@ class InventoryModule(QWidget):
 
     def _on_movs(self, data):
         movs = unwrap_list(data)
-        self.mov_tbl.setRowCount(len(movs))
-        for i, m in enumerate(movs):
-            q = float(m.get("quantity_change") or m.get("quantity") or 0)
-            set_cell(self.mov_tbl, i, 0, str(m.get("created_at") or "")[:16].replace("T", " "))
-            set_cell(self.mov_tbl, i, 1, m.get("product_name") or str(m.get("product") or ""))
-            set_cell(self.mov_tbl, i, 2, m.get("movement_type") or "—", bold=True)
-            set_cell(self.mov_tbl, i, 3, f"{q:+g}", align_right=True, color="#059669" if q >= 0 else "#DC2626", bold=True)
-            set_cell(self.mov_tbl, i, 4, m.get("reference_id") or "—")
-            set_cell(self.mov_tbl, i, 5, m.get("note") or "")
+        self.mov_tbl.setUpdatesEnabled(False)
+        try:
+            self.mov_tbl.setRowCount(len(movs))
+            for i, m in enumerate(movs):
+                q = float(m.get("quantity_change") or m.get("quantity") or 0)
+                ts = str(m.get("timestamp") or m.get("created_at") or "")[:16].replace("T", " ")
+                set_cell(self.mov_tbl, i, 0, ts)
+                set_cell(self.mov_tbl, i, 1, m.get("product_name") or str(m.get("product") or ""))
+                set_cell(self.mov_tbl, i, 2, m.get("movement_type") or "—", bold=True)
+                set_cell(self.mov_tbl, i, 3, f"{q:+g}", align_right=True, color="#059669" if q >= 0 else "#DC2626", bold=True)
+                set_cell(self.mov_tbl, i, 4, m.get("reference_id") or "—")
+                set_cell(self.mov_tbl, i, 5, m.get("note") or "")
+        finally:
+            self.mov_tbl.setUpdatesEnabled(True)
 
     def _on_batches(self, data):
         self._batches_raw = unwrap_list(data)
@@ -620,17 +637,21 @@ class InventoryModule(QWidget):
                 continue
             rows.append((name, ref, src, qty, exp, days))
         rows.sort(key=lambda x: x[5])
-        self.exp_tbl.setRowCount(len(rows))
-        for i, (name, ref, src, qty, exp, days) in enumerate(rows):
-            status = "EXPIRED" if days < 0 else ("EXPIRING" if days <= 30 else "OK")
-            col = "#DC2626" if days < 0 else ("#D97706" if days <= 30 else "#059669")
-            set_cell(self.exp_tbl, i, 0, name, bold=True)
-            set_cell(self.exp_tbl, i, 1, ref)
-            set_cell(self.exp_tbl, i, 2, src)
-            set_cell(self.exp_tbl, i, 3, f"{qty:g}", align_right=True)
-            set_cell(self.exp_tbl, i, 4, exp, color=col, bold=True)
-            set_cell(self.exp_tbl, i, 5, f"{days}d", align_right=True, color=col, bold=True)
-            set_cell(self.exp_tbl, i, 6, status, color=col, bold=True)
+        self.exp_tbl.setUpdatesEnabled(False)
+        try:
+            self.exp_tbl.setRowCount(len(rows))
+            for i, (name, ref, src, qty, exp, days) in enumerate(rows):
+                status = "EXPIRED" if days < 0 else ("EXPIRING" if days <= 30 else "OK")
+                col = "#DC2626" if days < 0 else ("#D97706" if days <= 30 else "#059669")
+                set_cell(self.exp_tbl, i, 0, name, bold=True)
+                set_cell(self.exp_tbl, i, 1, ref)
+                set_cell(self.exp_tbl, i, 2, src)
+                set_cell(self.exp_tbl, i, 3, f"{qty:g}", align_right=True)
+                set_cell(self.exp_tbl, i, 4, exp, color=col, bold=True)
+                set_cell(self.exp_tbl, i, 5, f"{days}d", align_right=True, color=col, bold=True)
+                set_cell(self.exp_tbl, i, 6, status, color=col, bold=True)
+        finally:
+            self.exp_tbl.setUpdatesEnabled(True)
 
     def _adjust_selected(self):
         row = self.stock_tbl.currentRow()

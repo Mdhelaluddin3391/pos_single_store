@@ -1425,34 +1425,59 @@ class SettingsModule(QWidget):
         )
 
     def _update_printer_status_pills(self):
-        def _apply(cb: QComboBox, pill: QLabel):
-            val = cb.currentText().strip()
-            if not val:
-                pill.setText("Not Selected")
-                pill.setStyleSheet(
-                    "background: #273549; color: #94A3B8; border: 1px solid #334155; "
-                    "border-radius: 10px; padding: 2px 10px; font-size: 11px; font-weight: 500;"
-                )
-                return
-            state, msg = get_printer_connection_status(val)
-            if state == "connected":
-                pill.setText("Connected")
-                pill.setToolTip(msg)
-                pill.setStyleSheet(
-                    "background: #10241A; color: #4ADE80; border: 1px solid #1E4D31; "
-                    "border-radius: 10px; padding: 2px 10px; font-size: 11px; font-weight: 600;"
-                )
-            else:
-                pill.setText("Unplugged / Offline")
-                pill.setToolTip(msg)
-                pill.setStyleSheet(
-                    "background: #281D0D; color: #FDE68A; border: 1px solid #593E12; "
-                    "border-radius: 10px; padding: 2px 10px; font-size: 11px; font-weight: 600;"
-                )
+        if not hasattr(self, "_pill_debounce"):
+            from PySide6.QtCore import QTimer
+            self._pill_debounce = QTimer(self)
+            self._pill_debounce.setSingleShot(True)
+            self._pill_debounce.setInterval(350)
+            self._pill_debounce.timeout.connect(self._run_printer_status_probe)
+        self._pill_debounce.start()
 
-        _apply(self.printer_cb, self.rcp_status_lbl)
-        _apply(self.label_printer_cb, self.lbl_status_lbl)
-        _apply(self.a4_printer_cb, self.a4_status_lbl)
+    def _run_printer_status_probe(self):
+        vals = (
+            self.printer_cb.currentText().strip(),
+            self.label_printer_cb.currentText().strip(),
+            self.a4_printer_cb.currentText().strip(),
+        )
+        req_id = getattr(self, "_pill_probe_seq", 0) + 1
+        self._pill_probe_seq = req_id
+
+        def _probe():
+            out = []
+            for v in vals:
+                if not v:
+                    out.append(("not_selected", "Not Selected"))
+                else:
+                    out.append(get_printer_connection_status(v))
+            return req_id, out
+
+        def _apply(res):
+            rid, results = res
+            if rid != getattr(self, "_pill_probe_seq", 0):
+                return
+            for pill, (state, msg) in zip((self.rcp_status_lbl, self.lbl_status_lbl, self.a4_status_lbl), results):
+                if state == "not_selected":
+                    pill.setText("Not Selected")
+                    pill.setStyleSheet(
+                        "background: #273549; color: #94A3B8; border: 1px solid #334155; "
+                        "border-radius: 10px; padding: 2px 10px; font-size: 11px; font-weight: 500;"
+                    )
+                elif state == "connected":
+                    pill.setText("Connected")
+                    pill.setToolTip(msg)
+                    pill.setStyleSheet(
+                        "background: #10241A; color: #4ADE80; border: 1px solid #1E4D31; "
+                        "border-radius: 10px; padding: 2px 10px; font-size: 11px; font-weight: 600;"
+                    )
+                else:
+                    pill.setText("Unplugged / Offline")
+                    pill.setToolTip(msg)
+                    pill.setStyleSheet(
+                        "background: #281D0D; color: #FDE68A; border: 1px solid #593E12; "
+                        "border-radius: 10px; padding: 2px 10px; font-size: 11px; font-weight: 600;"
+                    )
+
+        run_async(_probe, on_success=_apply, on_error=lambda _: None)
 
     def _load_printers(self, force: bool = False):
         def _apply(res):

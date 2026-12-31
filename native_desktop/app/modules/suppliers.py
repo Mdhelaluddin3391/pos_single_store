@@ -1,7 +1,7 @@
 """Industry-standard Suppliers, Purchase Orders (with QR Code + Scan-to-Verify GRN) & Vendor Payables."""
 import io
 import qrcode
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
@@ -192,29 +192,33 @@ class PartnerLedgerDialog(FreeDialog):
             return
         s = data.get("summary") or {}
         self.k_gross.setText(fmt_inr(s.get("total_gross_sales") or 0))
-        self.k_comm.setText(fmt_inr(s.get("total_commission") or 0))
+        self.k_comm.setText(fmt_inr(s.get("total_commission_earned") if s.get("total_commission_earned") is not None else (s.get("total_commission") or 0)))
         self.k_pend.setText(fmt_inr(s.get("unsettled_payout_amount") or 0))
         self.k_paid.setText(fmt_inr(s.get("settled_payout_amount") or 0))
         items = data.get("items") or []
-        self.tbl.setRowCount(len(items))
-        for i, it in enumerate(items):
-            settled = bool(it.get("is_vendor_settled"))
-            set_cell(self.tbl, i, 0, str(it.get("date") or "")[:16])
-            set_cell(self.tbl, i, 1, it.get("invoice_number") or it.get("order_id") or "—")
-            set_cell(self.tbl, i, 2, it.get("product_name") or "—", bold=True)
-            set_cell(self.tbl, i, 3, f"{it.get('quantity', 0)}", align_right=True)
-            set_cell(self.tbl, i, 4, fmt_inr(it.get("gross_amount") or 0), align_right=True)
-            set_cell(self.tbl, i, 5, f"{float(it.get('commission_rate') or 0):.1f}%", align_right=True)
-            set_cell(self.tbl, i, 6, fmt_inr(it.get("commission_amount") or 0), align_right=True, color="#4ADE80")
-            set_cell(self.tbl, i, 7, fmt_inr(it.get("vendor_payout") or 0), align_right=True, bold=True)
-            set_cell(
-                self.tbl,
-                i,
-                8,
-                it.get("settlement_number") or "Settled" if settled else "Pending",
-                color="#4ADE80" if settled else "#FBBF24",
-                bold=True,
-            )
+        self.tbl.setUpdatesEnabled(False)
+        try:
+            self.tbl.setRowCount(len(items))
+            for i, it in enumerate(items):
+                settled = bool(it.get("is_vendor_settled"))
+                set_cell(self.tbl, i, 0, str(it.get("order_date") or it.get("date") or "")[:16].replace("T", " "))
+                set_cell(self.tbl, i, 1, it.get("invoice_number") or it.get("order_id") or "—")
+                set_cell(self.tbl, i, 2, it.get("product_name") or "—", bold=True)
+                set_cell(self.tbl, i, 3, f"{it.get('quantity', 0)}", align_right=True)
+                set_cell(self.tbl, i, 4, fmt_inr(it.get("gross_total") if it.get("gross_total") is not None else (it.get("gross_amount") or 0)), align_right=True)
+                set_cell(self.tbl, i, 5, f"{float(it.get('commission_rate') or 0):.1f}%", align_right=True)
+                set_cell(self.tbl, i, 6, fmt_inr(it.get("commission_amount") or 0), align_right=True, color="#4ADE80")
+                set_cell(self.tbl, i, 7, fmt_inr(it.get("vendor_payout") or 0), align_right=True, bold=True)
+                set_cell(
+                    self.tbl,
+                    i,
+                    8,
+                    it.get("settlement_number") or "Settled" if settled else "Pending",
+                    color="#4ADE80" if settled else "#FBBF24",
+                    bold=True,
+                )
+        finally:
+            self.tbl.setUpdatesEnabled(True)
 
 
 class PartnerSettleDialog(FreeDialog):
@@ -277,8 +281,8 @@ class PartnerSettleDialog(FreeDialog):
         if not isinstance(data, dict):
             return
         cnt = int(data.get("unsettled_items_count") or len(data.get("items") or []))
-        gross = float(data.get("total_gross_sales") or data.get("total_sales") or 0)
-        comm = float(data.get("total_commission") or 0)
+        gross = float(data.get("total_sales_amount") if data.get("total_sales_amount") is not None else (data.get("total_gross_sales") or data.get("total_sales") or 0))
+        comm = float(data.get("commission_amount") if data.get("commission_amount") is not None else (data.get("total_commission") or 0))
         net = float(data.get("net_payable") or 0)
         self._net_payable = net
         upi = self.vendor.get("upi_id") or "Not set"
@@ -519,7 +523,7 @@ class PoQrDialog(FreeDialog):
         title.setStyleSheet("font-size: 18px; font-weight: 800;")
         lay.addWidget(title)
 
-        sub = QLabel(f"Supplier: {vendor}\nStatus: {po.get('status') or 'CONFIRMED'}  ·  {fmt_inr(po.get('total_amount') or 0)}")
+        sub = QLabel(f"Supplier: {vendor}\nStatus: {po.get('status') or 'CONFIRMED'}  ·  {fmt_inr(po.get('total_estimated_amount') if po.get('total_estimated_amount') is not None else (po.get('total_amount') or 0))}")
         sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
         sub.setObjectName("MutedLabel")
         lay.addWidget(sub)
@@ -628,8 +632,12 @@ class SuppliersModule(QWidget):
 
         # Tab 1: Suppliers
         t1 = QWidget(); l1 = QVBoxLayout(t1); l1.setContentsMargins(14, 14, 14, 14)
+        self._v_search_timer = QTimer(self)
+        self._v_search_timer.setSingleShot(True)
+        self._v_search_timer.setInterval(120)
+        self._v_search_timer.timeout.connect(self._render_vendors)
         self.v_search = QLineEdit(); self.v_search.setPlaceholderText("Search suppliers by name, phone, city, or GSTIN…")
-        self.v_search.textChanged.connect(self._render_vendors)
+        self.v_search.textChanged.connect(lambda _: self._v_search_timer.start())
         l1.addWidget(self.v_search)
         self.v_tbl = make_table(["Name", "Type", "Contact", "Phone", "Credit Days", "City", "GSTIN", "Status"], stretch_cols=[0])
         self.v_tbl.doubleClicked.connect(lambda _: self._edit_vendor())
@@ -792,22 +800,83 @@ class SuppliersModule(QWidget):
 
     def _on_auto_vendors(self, data):
         rows = (data or {}).get("vendors") if isinstance(data, dict) else []
-        self.auto_tbl.setRowCount(len(rows))
-        for i, v in enumerate(rows):
-            set_cell(self.auto_tbl, i, 0, v.get("vendor_name") or v.get("name") or "—", bold=True)
-            set_cell(self.auto_tbl, i, 1, str(v.get("low_stock_count") or len(v.get("items") or [])), align_right=True)
-            set_cell(self.auto_tbl, i, 2, str(v.get("oos_count") or 0), align_right=True, color="#DC2626")
-            set_cell(self.auto_tbl, i, 3, "Ready for Auto PO")
+        self._auto_vendors = list(rows or [])
+        self.auto_tbl.setUpdatesEnabled(False)
+        try:
+            self.auto_tbl.setRowCount(len(self._auto_vendors))
+            for i, v in enumerate(self._auto_vendors):
+                set_cell(self.auto_tbl, i, 0, v.get("vendor_name") or v.get("name") or "—", bold=True, user_data=v)
+                set_cell(self.auto_tbl, i, 1, str(v.get("low_stock_count") or len(v.get("items") or [])), align_right=True)
+                set_cell(self.auto_tbl, i, 2, str(v.get("oos_count") or 0), align_right=True, color="#DC2626")
+                set_cell(self.auto_tbl, i, 3, "Ready for Auto PO")
+        finally:
+            self.auto_tbl.setUpdatesEnabled(True)
 
     def _run_auto_po(self):
         sid = load_config().get("active_store_id")
-        run_async(
-            api.post,
-            on_success=lambda res: (show_info(self, "Auto PO", f"Auto-reorder check completed.\n{res.get('message') or ''}" if isinstance(res, dict) else "Auto PO created."), self.on_show()),
-            on_error=lambda m: show_error(self, "Auto PO Error", m),
-            path="/inventory/procurement/auto-po/",
-            json_body={"store_id": sid},
-        )
+        vendor_id = None
+        row = self.auto_tbl.currentRow()
+        if row >= 0 and self.auto_tbl.item(row, 0):
+            v = self.auto_tbl.item(row, 0).data(Qt.ItemDataRole.UserRole) or {}
+            vendor_id = v.get("vendor_id") or v.get("id")
+        if not vendor_id and getattr(self, "_auto_vendors", None):
+            v0 = self._auto_vendors[0]
+            vendor_id = v0.get("vendor_id") or v0.get("id")
+        if not vendor_id and self.vendors:
+            vendor_id = self.vendors[0].get("id")
+        if not vendor_id:
+            show_error(self, "Auto PO", "Add at least one supplier before generating an Auto PO.")
+            return
+
+        def generate():
+            params = {"vendor_id": vendor_id}
+            if sid:
+                params["store_id"] = sid
+            suggestion = api.get("/inventory/procurement/auto-po/", params=params)
+            items = [
+                it for it in (suggestion.get("items") or [])
+                if it.get("is_low_stock") and float(it.get("suggested_quantity") or 0) > 0
+            ]
+            if not items:
+                return {"created": False, "message": "All items for this supplier have sufficient stock — no PO needed."}
+            po_items = [
+                {
+                    "product_id": it["product_id"],
+                    "quantity_ordered": float(it["suggested_quantity"]),
+                    "estimated_unit_cost": float(it.get("last_cost_price") or 0),
+                }
+                for it in items[:50]
+            ]
+            res = api.post(
+                "/inventory/procurement/po/",
+                json_body={
+                    "vendor_id": vendor_id,
+                    "store_id": sid,
+                    "status": "DRAFT",
+                    "notes": "Auto-generated from low-stock velocity suggestions",
+                    "items": po_items,
+                },
+            )
+            return {
+                "created": True,
+                "po_number": (res or {}).get("po_number") or "PO",
+                "count": len(po_items),
+                "total": (res or {}).get("total_estimated_amount") or 0,
+            }
+
+        def on_ok(res):
+            if not res.get("created"):
+                show_info(self, "Auto PO", res.get("message") or "No low-stock items to reorder.")
+            else:
+                show_info(
+                    self,
+                    "Auto PO Created",
+                    f"Draft PO {res['po_number']} created with {res['count']} low-stock item(s).\n"
+                    f"Estimated Total: {fmt_inr(res['total'])}",
+                )
+            self.on_show()
+
+        run_async(generate, on_success=on_ok, on_error=lambda m: show_error(self, "Auto PO Error", m))
 
     def _open_po_pdf(self):
         row = self.po_tbl.currentRow()
@@ -824,7 +893,9 @@ class SuppliersModule(QWidget):
             data = api.download_bytes(f"/inventory/procurement/po/{pid}/pdf/")
             out_dir = get_app_data_dir() / "exports"
             out_dir.mkdir(parents=True, exist_ok=True)
-            out_path = out_dir / f"PO_{pid}.pdf"
+            head = data[:64].lstrip().lower()
+            ext = "pdf" if head.startswith(b"%pdf") else "html"
+            out_path = out_dir / f"PO_{pid}.{ext}"
             out_path.write_bytes(data)
             return str(out_path)
 
@@ -833,7 +904,7 @@ class SuppliersModule(QWidget):
         run_async(
             dl,
             on_success=lambda p: QDesktopServices.openUrl(QUrl.fromLocalFile(p)),
-            on_error=lambda m: show_error(self, "PO PDF Failed", m),
+            on_error=lambda m: show_error(self, "PO Document Failed", m),
         )
 
     def _on_vendors(self, data):
@@ -844,19 +915,31 @@ class SuppliersModule(QWidget):
 
     def _render_partners(self):
         partners = [v for v in self.vendors if str(v.get("vendor_type") or "") == "CONSIGNMENT_PARTNER"]
-        self.cp_tbl.setRowCount(len(partners))
-        for i, v in enumerate(partners):
-            act = v.get("is_active", True)
-            comm = float(v.get("default_commission_percentage") or 0)
-            pend = float(v.get("unsettled_payout") or v.get("pending_payout") or 0)
-            paid = float(v.get("total_settled_payout") or 0)
-            set_cell(self.cp_tbl, i, 0, v.get("name") or "—", bold=True, user_data=v)
-            set_cell(self.cp_tbl, i, 1, v.get("phone") or "—")
-            set_cell(self.cp_tbl, i, 2, f"{comm:.2f}%", align_right=True, bold=True, color="#4ADE80")
-            set_cell(self.cp_tbl, i, 3, v.get("upi_id") or "—")
-            set_cell(self.cp_tbl, i, 4, fmt_inr(pend), align_right=True, bold=pend > 0, color="#FBBF24" if pend > 0 else "#94A3B8")
-            set_cell(self.cp_tbl, i, 5, fmt_inr(paid), align_right=True, color="#60A5FA")
-            set_cell(self.cp_tbl, i, 6, "Active" if act else "Inactive", color="#059669" if act else "#94A3B8", bold=True)
+        self.cp_tbl.setUpdatesEnabled(False)
+        try:
+            self.cp_tbl.setRowCount(len(partners))
+            for i, v in enumerate(partners):
+                act = v.get("is_active", True)
+                comm = float(v.get("default_commission_percentage") or 0)
+                pend = float(
+                    v.get("unsettled_payable_amount")
+                    if v.get("unsettled_payable_amount") is not None
+                    else (v.get("unsettled_payout") or v.get("pending_payout") or 0)
+                )
+                paid = float(
+                    v.get("settled_paid_amount")
+                    if v.get("settled_paid_amount") is not None
+                    else (v.get("total_settled_payout") or 0)
+                )
+                set_cell(self.cp_tbl, i, 0, v.get("name") or "—", bold=True, user_data=v)
+                set_cell(self.cp_tbl, i, 1, v.get("phone") or "—")
+                set_cell(self.cp_tbl, i, 2, f"{comm:.2f}%", align_right=True, bold=True, color="#4ADE80")
+                set_cell(self.cp_tbl, i, 3, v.get("upi_id") or "—")
+                set_cell(self.cp_tbl, i, 4, fmt_inr(pend), align_right=True, bold=pend > 0, color="#FBBF24" if pend > 0 else "#94A3B8")
+                set_cell(self.cp_tbl, i, 5, fmt_inr(paid), align_right=True, color="#60A5FA")
+                set_cell(self.cp_tbl, i, 6, "Active" if act else "Inactive", color="#059669" if act else "#94A3B8", bold=True)
+        finally:
+            self.cp_tbl.setUpdatesEnabled(True)
 
     def _selected_partner(self) -> dict | None:
         row = self.cp_tbl.currentRow()
@@ -882,44 +965,57 @@ class SuppliersModule(QWidget):
     def _render_vendors(self):
         q = self.v_search.text().strip().lower()
         rows = [v for v in self.vendors if not q or q in str(v.get("name") or "").lower() or q in str(v.get("phone") or "").lower() or q in str(v.get("city") or "").lower()]
-        self.v_tbl.setRowCount(len(rows))
-        for i, v in enumerate(rows):
-            act = v.get("is_active", True)
-            set_cell(self.v_tbl, i, 0, v.get("name") or "—", bold=True, user_data=v)
-            set_cell(self.v_tbl, i, 1, str(v.get("vendor_type") or "—").replace("_", " ").title())
-            set_cell(self.v_tbl, i, 2, v.get("contact_person") or "—")
-            set_cell(self.v_tbl, i, 3, v.get("phone") or "—")
-            set_cell(self.v_tbl, i, 4, f"{int(v.get('credit_period_days') or 0)} days", align_right=True)
-            set_cell(self.v_tbl, i, 5, v.get("city") or "—")
-            set_cell(self.v_tbl, i, 6, v.get("gstin") or "—")
-            set_cell(self.v_tbl, i, 7, "Active" if act else "Inactive", color="#059669" if act else "#94A3B8", bold=True)
+        self.v_tbl.setUpdatesEnabled(False)
+        try:
+            self.v_tbl.setRowCount(len(rows))
+            for i, v in enumerate(rows):
+                act = v.get("is_active", True)
+                set_cell(self.v_tbl, i, 0, v.get("name") or "—", bold=True, user_data=v)
+                set_cell(self.v_tbl, i, 1, str(v.get("vendor_type") or "—").replace("_", " ").title())
+                set_cell(self.v_tbl, i, 2, v.get("contact_person") or "—")
+                set_cell(self.v_tbl, i, 3, v.get("phone") or "—")
+                set_cell(self.v_tbl, i, 4, f"{int(v.get('credit_period_days') or 0)} days", align_right=True)
+                set_cell(self.v_tbl, i, 5, v.get("city") or "—")
+                set_cell(self.v_tbl, i, 6, v.get("gstin") or "—")
+                set_cell(self.v_tbl, i, 7, "Active" if act else "Inactive", color="#059669" if act else "#94A3B8", bold=True)
+        finally:
+            self.v_tbl.setUpdatesEnabled(True)
 
     def _on_pos(self, data):
         self.pos = unwrap_list(data)
         self.k_pos.setText(str(len(self.pos)))
-        self.po_tbl.setRowCount(len(self.pos))
-        for i, p in enumerate(self.pos):
-            set_cell(self.po_tbl, i, 0, p.get("po_number") or f"PO-{p.get('id')}", bold=True, user_data=p)
-            set_cell(self.po_tbl, i, 1, str(p.get("created_at") or "")[:10])
-            set_cell(self.po_tbl, i, 2, p.get("vendor_name") or str(p.get("vendor") or "—"))
-            set_cell(self.po_tbl, i, 3, str(p.get("expected_delivery_date") or "—")[:10])
-            set_cell(self.po_tbl, i, 4, p.get("status") or "—", bold=True)
-            set_cell(self.po_tbl, i, 5, fmt_inr(p.get("total_amount") or 0), align_right=True, bold=True)
+        self.po_tbl.setUpdatesEnabled(False)
+        try:
+            self.po_tbl.setRowCount(len(self.pos))
+            for i, p in enumerate(self.pos):
+                amt = p.get("total_estimated_amount") if p.get("total_estimated_amount") is not None else (p.get("total_amount") or 0)
+                set_cell(self.po_tbl, i, 0, p.get("po_number") or f"PO-{p.get('id')}", bold=True, user_data=p)
+                set_cell(self.po_tbl, i, 1, str(p.get("created_at") or "")[:10])
+                set_cell(self.po_tbl, i, 2, p.get("vendor_name") or str(p.get("vendor") or "—"))
+                set_cell(self.po_tbl, i, 3, str(p.get("expected_delivery_date") or "—")[:10])
+                set_cell(self.po_tbl, i, 4, p.get("status") or "—", bold=True)
+                set_cell(self.po_tbl, i, 5, fmt_inr(amt), align_right=True, bold=True)
+        finally:
+            self.po_tbl.setUpdatesEnabled(True)
 
     def _on_invoices(self, data):
         self.invoices = unwrap_list(data)
         total_due = sum(float(inv.get("remaining_amount") or inv.get("balance_due") or 0) for inv in self.invoices)
         self.k_pay.setText(fmt_inr(total_due, 0))
-        self.inv_tbl.setRowCount(len(self.invoices))
-        for i, inv in enumerate(self.invoices):
-            rem = float(inv.get("remaining_amount") or inv.get("balance_due") or 0)
-            st = str(inv.get("status") or inv.get("payment_status") or "").upper()
-            set_cell(self.inv_tbl, i, 0, inv.get("invoice_number") or inv.get("distributor_invoice_number") or f"#{inv.get('id')}", bold=True, user_data=inv)
-            set_cell(self.inv_tbl, i, 1, inv.get("vendor_name") or str(inv.get("vendor") or "—"))
-            set_cell(self.inv_tbl, i, 2, str(inv.get("due_date") or "—")[:10])
-            set_cell(self.inv_tbl, i, 3, fmt_inr(inv.get("total_amount") or 0), align_right=True)
-            set_cell(self.inv_tbl, i, 4, fmt_inr(rem), align_right=True, bold=rem > 0, color="#DC2626" if rem > 0 else "#059669")
-            set_cell(self.inv_tbl, i, 5, st or ("PAID" if rem <= 0 else "DUE"), bold=True, color="#059669" if rem <= 0 else "#D97706")
+        self.inv_tbl.setUpdatesEnabled(False)
+        try:
+            self.inv_tbl.setRowCount(len(self.invoices))
+            for i, inv in enumerate(self.invoices):
+                rem = float(inv.get("remaining_amount") or inv.get("balance_due") or 0)
+                st = str(inv.get("status") or inv.get("payment_status") or "").upper()
+                set_cell(self.inv_tbl, i, 0, inv.get("invoice_number") or inv.get("distributor_invoice_number") or f"#{inv.get('id')}", bold=True, user_data=inv)
+                set_cell(self.inv_tbl, i, 1, inv.get("vendor_name") or str(inv.get("vendor") or "—"))
+                set_cell(self.inv_tbl, i, 2, str(inv.get("due_date") or "—")[:10])
+                set_cell(self.inv_tbl, i, 3, fmt_inr(inv.get("total_amount") or 0), align_right=True)
+                set_cell(self.inv_tbl, i, 4, fmt_inr(rem), align_right=True, bold=rem > 0, color="#DC2626" if rem > 0 else "#059669")
+                set_cell(self.inv_tbl, i, 5, st or ("PAID" if rem <= 0 else "DUE"), bold=True, color="#059669" if rem <= 0 else "#D97706")
+        finally:
+            self.inv_tbl.setUpdatesEnabled(True)
 
     def _add_vendor(self):
         if VendorDialog(self).exec():
@@ -970,7 +1066,7 @@ class SuppliersModule(QWidget):
             self,
             f"PO Verified — {po.get('po_number')}",
             f"Vendor: {po.get('vendor_name') or '—'}\nStatus: {po.get('status')}\n"
-            f"Total: {fmt_inr(po.get('total_amount') or 0)}\n\nLine Items:\n{summary or '(no line items)'}\n\n"
+            f"Total: {fmt_inr(po.get('total_estimated_amount') if po.get('total_estimated_amount') is not None else (po.get('total_amount') or 0))}\n\nLine Items:\n{summary or '(no line items)'}\n\n"
             "Open 'Inventory & GRN → Inbound / GRN Receive' to commit delivered stock.",
         )
 

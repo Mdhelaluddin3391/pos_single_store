@@ -7,7 +7,7 @@ Matches the modern split layout:
 import csv
 import webbrowser
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -309,9 +309,13 @@ class CustomersModule(QWidget):
         ll.setContentsMargins(12, 12, 12, 12)
         ll.setSpacing(8)
 
+        self._cust_search_timer = QTimer(self)
+        self._cust_search_timer.setSingleShot(True)
+        self._cust_search_timer.setInterval(120)
+        self._cust_search_timer.timeout.connect(self._render_list)
         self.search_in = QLineEdit()
         self.search_in.setPlaceholderText("Search name or phone…")
-        self.search_in.textChanged.connect(self._render_list)
+        self.search_in.textChanged.connect(lambda _: self._cust_search_timer.start())
         ll.addWidget(self.search_in)
 
         chip_row = QHBoxLayout()
@@ -460,10 +464,14 @@ class CustomersModule(QWidget):
 
         wf = QHBoxLayout()
         wf.setSpacing(8)
+        self._wi_search_timer = QTimer(self)
+        self._wi_search_timer.setSingleShot(True)
+        self._wi_search_timer.setInterval(120)
+        self._wi_search_timer.timeout.connect(self._render_walkins)
         self.wi_search = QLineEdit()
         self.wi_search.setPlaceholderText("Search by phone number, customer name, or order ID…")
         self.wi_search.returnPressed.connect(lambda: self._go_wi_page(1))
-        self.wi_search.textChanged.connect(self._render_walkins)
+        self.wi_search.textChanged.connect(lambda _: self._wi_search_timer.start())
         self.wi_phone_only = QCheckBox("Phone Captured Only")
         self.wi_phone_only.toggled.connect(lambda _: self._render_walkins())
         wf.addWidget(self.wi_search, 1)
@@ -587,29 +595,33 @@ class CustomersModule(QWidget):
                 continue
             rows.append(o)
         self._walkin_vis = rows
-        self.wi_tbl.setRowCount(len(rows))
         phone_cnt = 0
         rev_sum = 0.0
         pl_cnt = 0
-        for i, o in enumerate(rows):
-            nm = str(o.get("customer_name") or o.get("user_name") or "Walk-in Customer")
-            ph = str(o.get("customer_phone") or o.get("user_phone") or "").strip()
-            if ph:
-                phone_cnt += 1
-            amt = float(o.get("total_amount") or 0)
-            disc = float(o.get("discount_amount") or 0)
-            rev_sum += amt
-            pm = str(o.get("payment_method") or "—").upper()
-            if pm in ("PAY_LATER", "KHATA", "CREDIT"):
-                pl_cnt += 1
-            set_cell(self.wi_tbl, i, 0, nm, bold=(nm != "Walk-in Customer"), user_data=o)
-            set_cell(self.wi_tbl, i, 1, ph or "Unspecified", color=None if ph else "#64748B")
-            set_cell(self.wi_tbl, i, 2, o.get("order_id") or f"#{o.get('id')}", bold=True)
-            set_cell(self.wi_tbl, i, 3, o.get("invoice_number") or "—")
-            set_cell(self.wi_tbl, i, 4, fmt_inr(amt), align_right=True, bold=True)
-            set_cell(self.wi_tbl, i, 5, f"−{fmt_inr(disc)}" if disc > 0 else "—", align_right=True, color=amber if disc > 0 else "#64748B")
-            set_cell(self.wi_tbl, i, 6, pm, bold=(pm in ("PAY_LATER", "KHATA", "CREDIT")), color=amber if pm in ("PAY_LATER", "KHATA", "CREDIT") else None)
-            set_cell(self.wi_tbl, i, 7, str(o.get("created_at") or "")[:16].replace("T", " "))
+        self.wi_tbl.setUpdatesEnabled(False)
+        try:
+            self.wi_tbl.setRowCount(len(rows))
+            for i, o in enumerate(rows):
+                nm = str(o.get("customer_name") or o.get("user_name") or "Walk-in Customer")
+                ph = str(o.get("customer_phone") or o.get("user_phone") or "").strip()
+                if ph:
+                    phone_cnt += 1
+                amt = float(o.get("total_amount") or 0)
+                disc = float(o.get("discount_amount") or 0)
+                rev_sum += amt
+                pm = str(o.get("payment_method") or "—").upper()
+                if pm in ("PAY_LATER", "KHATA", "CREDIT"):
+                    pl_cnt += 1
+                set_cell(self.wi_tbl, i, 0, nm, bold=(nm != "Walk-in Customer"), user_data=o)
+                set_cell(self.wi_tbl, i, 1, ph or "Unspecified", color=None if ph else "#64748B")
+                set_cell(self.wi_tbl, i, 2, o.get("order_id") or f"#{o.get('id')}", bold=True)
+                set_cell(self.wi_tbl, i, 3, o.get("invoice_number") or "—")
+                set_cell(self.wi_tbl, i, 4, fmt_inr(amt), align_right=True, bold=True)
+                set_cell(self.wi_tbl, i, 5, f"−{fmt_inr(disc)}" if disc > 0 else "—", align_right=True, color=amber if disc > 0 else "#64748B")
+                set_cell(self.wi_tbl, i, 6, pm, bold=(pm in ("PAY_LATER", "KHATA", "CREDIT")), color=amber if pm in ("PAY_LATER", "KHATA", "CREDIT") else None)
+                set_cell(self.wi_tbl, i, 7, str(o.get("created_at") or "")[:16].replace("T", " "))
+        finally:
+            self.wi_tbl.setUpdatesEnabled(True)
 
         self.wi_k_total.set_data(f"{self._wi_total:,}", "POS bills")
         self.wi_k_phone.set_data(str(phone_cnt), "On this page", green)

@@ -1,4 +1,5 @@
 """Shared enterprise Qt 6 widgets with guaranteed button contrast & crisp SVG icons."""
+import sys
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
@@ -47,22 +48,26 @@ _BTN_INLINE = {
 
 
 class FreeDialog(QDialog):
-    """Independent on-top modal popup dialog:
-    - parent=None so Linux GNOME Mutter NEVER glues/drags the parent window with it.
-    - WindowStaysOnTopHint + ApplicationModal so clicking the main screen NEVER hides it behind.
-    - Centers cleanly in the middle of the active screen after layout settles.
+    """Cross-platform modal popup dialog:
+    - On Windows: uses anchor.window() as native transient parent (never floats globally over Chrome/other apps).
+    - On Linux: parent=None + WindowStaysOnTopHint so GNOME Mutter never glues/drags the parent window with it.
+    - Centers cleanly over the active window after layout settles.
     """
     def __init__(self, anchor=None):
-        super().__init__(None)
+        anchor_win = anchor.window() if (anchor is not None and hasattr(anchor, "window")) else None
+        is_win = sys.platform.startswith("win")
+        super().__init__(anchor_win if is_win else None)
         self._anchor = anchor
         self._positioned = False
         self.setWindowModality(Qt.WindowModality.ApplicationModal)
-        self.setWindowFlags(
+        flags = (
             Qt.WindowType.Dialog
-            | Qt.WindowType.WindowStaysOnTopHint
             | Qt.WindowType.WindowTitleHint
             | Qt.WindowType.WindowCloseButtonHint
         )
+        if not is_win:
+            flags |= Qt.WindowType.WindowStaysOnTopHint
+        self.setWindowFlags(flags)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -215,8 +220,8 @@ def make_table_search(tables, placeholder: str = "Search table…") -> "QLineEdi
     inp.setClearButtonEnabled(True)
     inp.setMaximumWidth(340)
 
-    def _apply(text: str):
-        q = text.strip().lower()
+    def _apply():
+        q = inp.text().strip().lower()
         for tbl in tbl_list:
             tbl.setUpdatesEnabled(False)
             try:
@@ -234,7 +239,11 @@ def make_table_search(tables, placeholder: str = "Search table…") -> "QLineEdi
             finally:
                 tbl.setUpdatesEnabled(True)
 
-    inp.textChanged.connect(_apply)
+    _tmr = QTimer(inp)
+    _tmr.setSingleShot(True)
+    _tmr.setInterval(120)
+    _tmr.timeout.connect(_apply)
+    inp.textChanged.connect(lambda _: _tmr.start())
     return inp
 
 
@@ -278,8 +287,10 @@ def make_btn(text: str, object_name: str = "", on_click=None, tooltip: str = "",
 
 
 def _exec_msg_box(anchor, icon, title: str, msg: str, buttons, default_btn=None):
-    """Independent on-top message popup (never drags parent window on GNOME, never hides behind)."""
-    box = QMessageBox(None)
+    """Cross-platform modal message box (native parent on Windows; Mutter-safe on Linux)."""
+    anchor_win = anchor.window() if anchor is not None and hasattr(anchor, "window") else None
+    is_win = sys.platform.startswith("win")
+    box = QMessageBox(anchor_win if is_win else None)
     box.setIcon(icon)
     box.setWindowTitle(title)
     box.setText(str(msg))
@@ -287,12 +298,14 @@ def _exec_msg_box(anchor, icon, title: str, msg: str, buttons, default_btn=None)
     if default_btn is not None:
         box.setDefaultButton(default_btn)
     box.setWindowModality(Qt.WindowModality.ApplicationModal)
-    box.setWindowFlags(
+    flags = (
         Qt.WindowType.Dialog
-        | Qt.WindowType.WindowStaysOnTopHint
         | Qt.WindowType.WindowTitleHint
         | Qt.WindowType.WindowCloseButtonHint
     )
+    if not is_win:
+        flags |= Qt.WindowType.WindowStaysOnTopHint
+    box.setWindowFlags(flags)
     box.adjustSize()
     anchor_win = anchor.window() if anchor is not None and hasattr(anchor, "window") else None
     screen = (anchor_win.screen() if anchor_win is not None else None) or QApplication.primaryScreen()

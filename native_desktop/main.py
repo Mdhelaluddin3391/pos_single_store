@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
 """Entry point for ExiDash Store POS — Pure Native Qt 6 Desktop Software."""
+import os
 import sys
 import threading
 import traceback
 from datetime import datetime
+try:
+    import certifi
+    os.environ.setdefault("SSL_CERT_FILE", certifi.where())
+except Exception:
+    pass
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QDialog
@@ -77,15 +83,20 @@ def main() -> int:
                 save_config({"active_store_id": first_id})
 
         win = MainWindow()
+        win.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        logout_guard = {"active": False}
 
         def on_logout():
+            if logout_guard["active"]:
+                return
+            logout_guard["active"] = True
             win.close()
             if show_login("welcome"):
                 launch_main()
             else:
                 app.quit()
 
-        win.logout_requested.connect(on_logout)
+        win.logout_requested.connect(on_logout, Qt.ConnectionType.QueuedConnection)
         win.show()
         return True
 

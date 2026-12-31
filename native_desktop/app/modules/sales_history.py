@@ -9,7 +9,7 @@ import csv
 from datetime import date, timedelta
 import webbrowser
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
@@ -227,10 +227,14 @@ class SalesHistoryModule(QWidget):
 
         flt = QHBoxLayout()
         flt.setSpacing(8)
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(120)
+        self._search_timer.timeout.connect(self._render_orders)
         self.search_in = QLineEdit()
         self.search_in.setPlaceholderText("Scan bill QR or search order ID (RS01-POS-…), invoice, customer, or phone…")
         self.search_in.returnPressed.connect(lambda: self._go_page(1))
-        self.search_in.textChanged.connect(self._render_orders)
+        self.search_in.textChanged.connect(lambda _: self._search_timer.start())
         flt.addWidget(self.search_in, 2)
 
         self.date_cb = QComboBox()
@@ -387,40 +391,43 @@ class SalesHistoryModule(QWidget):
             rows.append(o)
 
         self._visible_orders = rows
-        self.orders_tbl.setRowCount(len(rows))
         sum_sales = 0.0
         sum_disc = 0.0
         due_cnt = 0
+        self.orders_tbl.setUpdatesEnabled(False)
+        try:
+            self.orders_tbl.setRowCount(len(rows))
+            for i, o in enumerate(rows):
+                inv_lbl = o.get("order_id") or o.get("invoice_number") or f"#{o.get('id')}"
+                if not str(inv_lbl).startswith("#"):
+                    inv_lbl = f"#{inv_lbl}"
+                cname = o.get("customer_name") or o.get("user_name") or "Walk-in Customer"
+                cphone = o.get("customer_phone") or o.get("user_phone") or "—"
+                pm = str(o.get("payment_method") or "—").upper()
+                pm_lbl = "Credit Due" if pm in ("PAY_LATER", "KHATA", "CREDIT") else pm
+                if pm_lbl == "Credit Due":
+                    due_cnt += 1
+                amt = float(o.get("total_amount") or 0)
+                disc = float(o.get("discount_amount") or 0)
+                sum_sales += amt
+                sum_disc += disc
+                gross = amt + disc
+                disc_txt = f"−{fmt_inr(disc)} ({(disc / gross * 100):.1f}% OFF)" if disc > 0 and gross > 0 else "—"
+                st = str(o.get("status") or "—").upper()
+                dt = str(o.get("created_at") or "")[:16].replace("T", " ")
 
-        for i, o in enumerate(rows):
-            inv_lbl = o.get("order_id") or o.get("invoice_number") or f"#{o.get('id')}"
-            if not str(inv_lbl).startswith("#"):
-                inv_lbl = f"#{inv_lbl}"
-            cname = o.get("customer_name") or o.get("user_name") or "Walk-in Customer"
-            cphone = o.get("customer_phone") or o.get("user_phone") or "—"
-            pm = str(o.get("payment_method") or "—").upper()
-            pm_lbl = "Credit Due" if pm in ("PAY_LATER", "KHATA", "CREDIT") else pm
-            if pm_lbl == "Credit Due":
-                due_cnt += 1
-            amt = float(o.get("total_amount") or 0)
-            disc = float(o.get("discount_amount") or 0)
-            sum_sales += amt
-            sum_disc += disc
-            gross = amt + disc
-            disc_txt = f"−{fmt_inr(disc)} ({(disc / gross * 100):.1f}% OFF)" if disc > 0 and gross > 0 else "—"
-            st = str(o.get("status") or "—").upper()
-            dt = str(o.get("created_at") or "")[:16].replace("T", " ")
-
-            set_cell(self.orders_tbl, i, 0, inv_lbl, bold=True, user_data=o)
-            set_cell(self.orders_tbl, i, 1, cname, bold=(cname != "Walk-in Customer"))
-            set_cell(self.orders_tbl, i, 2, cphone)
-            set_cell(self.orders_tbl, i, 3, pm_lbl, bold=(pm_lbl == "Credit Due"), color=amber if pm_lbl == "Credit Due" else None)
-            set_cell(self.orders_tbl, i, 4, fmt_inr(amt), align_right=True, bold=True)
-            set_cell(self.orders_tbl, i, 5, disc_txt, align_right=True, bold=(disc > 0), color=amber if disc > 0 else ("#64748B" if not dark else "#475569"))
-            set_cell(self.orders_tbl, i, 6, o.get("cashier_name") or "—")
-            scol = green if st in ("COMPLETED", "DELIVERED") else (red if st == "CANCELLED" else amber)
-            set_cell(self.orders_tbl, i, 7, st, bold=True, color=scol)
-            set_cell(self.orders_tbl, i, 8, dt)
+                set_cell(self.orders_tbl, i, 0, inv_lbl, bold=True, user_data=o)
+                set_cell(self.orders_tbl, i, 1, cname, bold=(cname != "Walk-in Customer"))
+                set_cell(self.orders_tbl, i, 2, cphone)
+                set_cell(self.orders_tbl, i, 3, pm_lbl, bold=(pm_lbl == "Credit Due"), color=amber if pm_lbl == "Credit Due" else None)
+                set_cell(self.orders_tbl, i, 4, fmt_inr(amt), align_right=True, bold=True)
+                set_cell(self.orders_tbl, i, 5, disc_txt, align_right=True, bold=(disc > 0), color=amber if disc > 0 else ("#64748B" if not dark else "#475569"))
+                set_cell(self.orders_tbl, i, 6, o.get("cashier_name") or "—")
+                scol = green if st in ("COMPLETED", "DELIVERED") else (red if st == "CANCELLED" else amber)
+                set_cell(self.orders_tbl, i, 7, st, bold=True, color=scol)
+                set_cell(self.orders_tbl, i, 8, dt)
+        finally:
+            self.orders_tbl.setUpdatesEnabled(True)
 
         self.k_bills.setText(f"{self._total_count:,}")
         self.k_sales.setText(fmt_inr(sum_sales))
@@ -437,16 +444,20 @@ class SalesHistoryModule(QWidget):
 
     def _on_returns(self, data):
         rets = unwrap_list(data)
-        self.ret_tbl.setRowCount(len(rets))
-        for i, r in enumerate(rets):
-            set_cell(self.ret_tbl, i, 0, str(r.get("id") or ""))
-            set_cell(self.ret_tbl, i, 1, str(r.get("created_at") or "")[:16].replace("T", " "))
-            set_cell(self.ret_tbl, i, 2, str(r.get("order_number") or r.get("order") or "—"))
-            set_cell(self.ret_tbl, i, 3, r.get("return_type") or r.get("action") or "RETURN")
-            set_cell(self.ret_tbl, i, 4, r.get("condition") or "—")
-            set_cell(self.ret_tbl, i, 5, r.get("reason") or "")
-            set_cell(self.ret_tbl, i, 6, r.get("status") or "COMPLETED", bold=True)
-            set_cell(self.ret_tbl, i, 7, fmt_inr(r.get("refund_amount") or r.get("total_amount") or 0), align_right=True)
+        self.ret_tbl.setUpdatesEnabled(False)
+        try:
+            self.ret_tbl.setRowCount(len(rets))
+            for i, r in enumerate(rets):
+                set_cell(self.ret_tbl, i, 0, str(r.get("id") or ""))
+                set_cell(self.ret_tbl, i, 1, str(r.get("created_at") or "")[:16].replace("T", " "))
+                set_cell(self.ret_tbl, i, 2, str(r.get("order_id") or r.get("order_number") or r.get("order") or "—"))
+                set_cell(self.ret_tbl, i, 3, r.get("return_type") or r.get("action") or "RETURN")
+                set_cell(self.ret_tbl, i, 4, r.get("condition") or "—")
+                set_cell(self.ret_tbl, i, 5, r.get("reason") or "")
+                set_cell(self.ret_tbl, i, 6, r.get("status") or "COMPLETED", bold=True)
+                set_cell(self.ret_tbl, i, 7, fmt_inr(r.get("refund_amount") or r.get("total_amount") or 0), align_right=True)
+        finally:
+            self.ret_tbl.setUpdatesEnabled(True)
 
     def _export_csv(self):
         path, _ = QFileDialog.getSaveFileName(self, "Export Bills CSV", "exidash_sales_bills.csv", "CSV Files (*.csv)")

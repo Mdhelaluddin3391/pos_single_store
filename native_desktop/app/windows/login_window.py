@@ -129,13 +129,22 @@ class ServerConfigDialog(QDialog):
             self.status_lbl.setText("URL must start with http:// or https://")
             self.status_lbl.setStyleSheet("color: #dc2626; font-size: 12px;")
             return
-        old = load_config().get("server_url")
-        save_config({"server_url": url})
         self.status_lbl.setText("Testing connection...")
         self.status_lbl.setStyleSheet("color: #94A3B8; font-size: 12px;")
 
+        def _probe():
+            import httpx
+            base = url if url.endswith("/api") else f"{url}/api"
+            try:
+                r = httpx.get(f"{base}/core/health/", timeout=5.0, follow_redirects=False)
+                if r.status_code < 500:
+                    return True
+                r2 = httpx.get(f"{base}/health/", timeout=5.0, follow_redirects=False)
+                return r2.status_code < 500
+            except Exception:
+                return False
+
         def done(ok):
-            save_config({"server_url": old})
             if ok:
                 self.status_lbl.setText("Connected successfully.")
                 self.status_lbl.setStyleSheet("color: #4ADE80; font-weight: 600; font-size: 12px;")
@@ -143,7 +152,7 @@ class ServerConfigDialog(QDialog):
                 self.status_lbl.setText("Could not reach server. Verify URL and network.")
                 self.status_lbl.setStyleSheet("color: #dc2626; font-size: 12px;")
 
-        run_async(api.health_check, on_success=done)
+        run_async(_probe, on_success=done, on_error=lambda _: done(False))
 
     def _save(self):
         url = self.url_input.text().strip().rstrip("/")

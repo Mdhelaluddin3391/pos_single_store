@@ -1,4 +1,5 @@
 """Pure native Qt 6 Team, Roles & Audit Logs module (Full CRUD + RBAC)."""
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
     QComboBox,
     QFormLayout,
@@ -183,9 +184,13 @@ class StaffModule(QWidget):
         l1.setContentsMargins(10, 10, 10, 10)
         l1.setSpacing(8)
         fbar = QHBoxLayout()
+        self._staff_search_timer = QTimer(self)
+        self._staff_search_timer.setSingleShot(True)
+        self._staff_search_timer.setInterval(120)
+        self._staff_search_timer.timeout.connect(self._render_staff)
         self.search_in = QLineEdit()
         self.search_in.setPlaceholderText("Search staff by name, code, mobile, email, or designation…")
-        self.search_in.textChanged.connect(self._render_staff)
+        self.search_in.textChanged.connect(lambda _: self._staff_search_timer.start())
         self.role_filter = QComboBox()
         self.role_filter.addItem("All Roles", "")
         for code, _ in STAFF_ROLES:
@@ -209,9 +214,13 @@ class StaffModule(QWidget):
         l2 = QVBoxLayout(t2)
         l2.setContentsMargins(10, 10, 10, 10)
         l2.setSpacing(8)
+        self._log_search_timer = QTimer(self)
+        self._log_search_timer.setSingleShot(True)
+        self._log_search_timer.setInterval(120)
+        self._log_search_timer.timeout.connect(self._render_logs)
         self.log_search = QLineEdit()
         self.log_search.setPlaceholderText("Filter audit logs by actor, action, model, or summary…")
-        self.log_search.textChanged.connect(self._render_logs)
+        self.log_search.textChanged.connect(lambda _: self._log_search_timer.start())
         l2.addWidget(self.log_search)
         self.log_tbl = make_table(["Timestamp", "Actor", "Role", "Action", "Target", "Summary"], stretch_cols=[5], row_height=34)
         l2.addWidget(self.log_tbl, 1)
@@ -258,19 +267,23 @@ class StaffModule(QWidget):
                 or q in str(u.get("designation") or "").lower()
             ]
         self._filtered = rows
-        self.tbl.setRowCount(len(rows))
-        for i, u in enumerate(rows):
-            active = u.get("is_active", True)
-            role = str(u.get("role") or "—")
-            set_cell(self.tbl, i, 0, u.get("user_code") or f"#{u.get('id')}", bold=True)
-            set_cell(self.tbl, i, 1, u.get("name") or "—", bold=True)
-            set_cell(self.tbl, i, 2, role, bold=True, color="#15803D" if role == "CASHIER" else None)
-            set_cell(self.tbl, i, 3, u.get("designation") or "—")
-            set_cell(self.tbl, i, 4, u.get("phone") or "—")
-            set_cell(self.tbl, i, 5, u.get("email") or "—")
-            set_cell(self.tbl, i, 6, str(u.get("orders_count") or 0), align_right=True)
-            set_cell(self.tbl, i, 7, str(u.get("last_login") or "Never")[:16].replace("T", " "))
-            set_cell(self.tbl, i, 8, "Active" if active else "Suspended", bold=True, color="#15803D" if active else "#DC2626")
+        self.tbl.setUpdatesEnabled(False)
+        try:
+            self.tbl.setRowCount(len(rows))
+            for i, u in enumerate(rows):
+                active = u.get("is_active", True)
+                role = str(u.get("role") or "—")
+                set_cell(self.tbl, i, 0, u.get("user_code") or f"#{u.get('id')}", bold=True)
+                set_cell(self.tbl, i, 1, u.get("name") or "—", bold=True)
+                set_cell(self.tbl, i, 2, role, bold=True, color="#15803D" if role == "CASHIER" else None)
+                set_cell(self.tbl, i, 3, u.get("designation") or "—")
+                set_cell(self.tbl, i, 4, u.get("phone") or "—")
+                set_cell(self.tbl, i, 5, u.get("email") or "—")
+                set_cell(self.tbl, i, 6, str(u.get("orders_count") or 0), align_right=True)
+                set_cell(self.tbl, i, 7, str(u.get("last_login") or "Never")[:16].replace("T", " "))
+                set_cell(self.tbl, i, 8, "Active" if active else "Suspended", bold=True, color="#15803D" if active else "#DC2626")
+        finally:
+            self.tbl.setUpdatesEnabled(True)
 
     def _selected_user(self) -> dict | None:
         r = self.tbl.currentRow()
@@ -289,14 +302,18 @@ class StaffModule(QWidget):
                 or q in str(r.get("target_model") or r.get("entity_type") or "").lower()
                 or q in str(r.get("summary") or r.get("description") or "").lower()
             ]
-        self.log_tbl.setRowCount(len(rows))
-        for i, r in enumerate(rows):
-            set_cell(self.log_tbl, i, 0, str(r.get("created_at") or r.get("timestamp") or "")[:19].replace("T", " "))
-            set_cell(self.log_tbl, i, 1, r.get("actor_name") or "System", bold=True)
-            set_cell(self.log_tbl, i, 2, r.get("actor_role") or "—")
-            set_cell(self.log_tbl, i, 3, str(r.get("action") or "—").upper(), bold=True, color="#15803D")
-            set_cell(self.log_tbl, i, 4, r.get("target_model") or r.get("entity_type") or r.get("object_repr") or "—")
-            set_cell(self.log_tbl, i, 5, r.get("summary") or r.get("description") or r.get("object_repr") or "—")
+        self.log_tbl.setUpdatesEnabled(False)
+        try:
+            self.log_tbl.setRowCount(len(rows))
+            for i, r in enumerate(rows):
+                set_cell(self.log_tbl, i, 0, str(r.get("created_at") or r.get("timestamp") or "")[:19].replace("T", " "))
+                set_cell(self.log_tbl, i, 1, r.get("actor_name") or "System", bold=True)
+                set_cell(self.log_tbl, i, 2, r.get("actor_role") or "—")
+                set_cell(self.log_tbl, i, 3, str(r.get("action") or "—").upper(), bold=True, color="#15803D")
+                set_cell(self.log_tbl, i, 4, r.get("target_model") or r.get("entity_type") or r.get("object_repr") or "—")
+                set_cell(self.log_tbl, i, 5, r.get("summary") or r.get("description") or r.get("object_repr") or "—")
+        finally:
+            self.log_tbl.setUpdatesEnabled(True)
 
     def _add(self):
         if StaffDialog(self).exec():

@@ -279,9 +279,27 @@ class CustomerDisplayWindow(QWidget):
 
 def get_customer_display_window(create: bool = False) -> CustomerDisplayWindow | None:
     global _INSTANCE
+    if _INSTANCE is not None:
+        try:
+            import shiboken6
+            if not shiboken6.isValid(_INSTANCE):
+                _INSTANCE = None
+        except Exception:
+            pass
     if _INSTANCE is None and create:
         _INSTANCE = CustomerDisplayWindow()
     return _INSTANCE
+
+
+def close_customer_display_window() -> None:
+    global _INSTANCE
+    win = get_customer_display_window(create=False)
+    if win is not None:
+        try:
+            win.close()
+        except Exception:
+            pass
+    _INSTANCE = None
 
 
 def open_customer_display_window(store_name: str = "", upi_id: str = "", counter_name: str = "") -> CustomerDisplayWindow:

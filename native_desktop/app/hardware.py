@@ -104,9 +104,10 @@ def get_printer_connection_status(printer_name: str | None) -> tuple[str, str]:
     if not name:
         return "not_selected", "Not selected"
 
-    # Network / RAW TCP:9100 printer — real TCP handshake check
-    if name.lower().startswith("tcp://"):
-        raw = name[6:].strip().rstrip("/")
+    # Network / RAW TCP:9100 printer (tcp://IP:9100 OR bare IP:9100) — real TCP handshake check
+    import re as _re
+    if name.lower().startswith("tcp://") or _re.match(r"^\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?$", name):
+        raw = name[6:].strip().rstrip("/") if name.lower().startswith("tcp://") else name
         host, _, port_s = raw.partition(":")
         port = int(port_s) if port_s.isdigit() else 9100
         try:
@@ -115,28 +116,34 @@ def get_printer_connection_status(printer_name: str | None) -> tuple[str, str]:
         except OSError:
             return "disconnected", f"LAN Offline ({host}:{port})"
 
-    # Windows: PowerShell WorkOffline + PrinterStatus check (no console flash)
+    # Linux direct raw USB device (/dev/usb/lp0 etc.)
+    if name.startswith("/dev/usb/"):
+        if os.path.exists(name) and os.access(name, os.W_OK):
+            return "connected", f"USB Direct ({os.path.basename(name)})"
+        return "disconnected", f"USB device unavailable ({name})"
+
+    # Windows: fast native win32print check (<2ms, safe with spaces/quotes/brackets, zero PowerShell timeout!)
     if sys.platform.startswith("win"):
         try:
-            cf = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            ps = (
-                f"$p=Get-Printer -Name '{name.replace(chr(39), '')}' -ErrorAction SilentlyContinue; "
-                "if($p){Write-Output ($p.WorkOffline.ToString() + '|' + $p.PrinterStatus)}else{Write-Output 'MISSING'}"
-            )
-            out = subprocess.check_output(
-                ["powershell", "-NoProfile", "-Command", ps],
-                stderr=subprocess.DEVNULL,
-                timeout=3.0,
-                creationflags=cf,
-            ).decode("utf-8", errors="ignore").strip()
-            if out == "MISSING" or not out:
-                return "disconnected", "Not found"
-            work_off, _, status = out.partition("|")
-            if work_off.lower() == "true" or status.lower() in ("offline", "error", "notavailable"):
+            import win32print
+            h = win32print.OpenPrinter(name)
+            try:
+                info = win32print.GetPrinter(h, 2)
+            finally:
+                win32print.ClosePrinter(h)
+            attrs = int(info.get("Attributes") or 0)
+            st = int(info.get("Status") or 0)
+            PRINTER_ATTRIBUTE_WORK_OFFLINE = 0x00000400
+            PRINTER_STATUS_OFFLINE = 0x00000080
+            PRINTER_STATUS_ERROR = 0x00000002
+            PRINTER_STATUS_NOT_AVAILABLE = 0x00001000
+            if (attrs & PRINTER_ATTRIBUTE_WORK_OFFLINE) or (st & (PRINTER_STATUS_OFFLINE | PRINTER_STATUS_ERROR | PRINTER_STATUS_NOT_AVAILABLE)):
                 return "disconnected", "Installed, Offline / Unplugged"
             return "connected", f"Connected ({name[:18]})"
+        except ImportError:
+            return "connected", f"Configured ({name[:18]})"
         except Exception:
-            return "disconnected", "Could not verify"
+            return "disconnected", "Not found / Offline"
 
     # Linux & macOS (CUPS): check real queue state + physical USB printer presence
     try:
@@ -216,6 +223,8 @@ def print_receipt_direct(
     cfg = load_config()
     p_name = (printer_name or cfg.get("printer_name") or "").strip() or None
     width = paper_width or cfg.get("paper_width") or "58mm"
+    if not paper_width and p_name and hasattr(thermal, "is_58mm_printer") and thermal.is_58mm_printer(p_name):
+        width = "58mm"
     store_info = dict(store or {})
     if cfg.get("receipt_header") and not store_info.get("name"):
         store_info["name"] = cfg["receipt_header"]
@@ -244,6 +253,8 @@ def print_shift_report_direct(shift_data: dict, store: dict | None = None, repor
     cfg = load_config()
     p_name = (cfg.get("printer_name") or "").strip() or None
     width = cfg.get("paper_width") or "80mm"
+    if p_name and hasattr(thermal, "is_58mm_printer") and thermal.is_58mm_printer(p_name):
+        width = "58mm"
     try:
         raw = thermal.build_escpos_shift_report(shift_data, store_settings=store or {}, report_type=report_type, paper_width=width)
         return _dispatch_raw(raw, p_name, label=report_type)
@@ -330,7 +341,7 @@ def print_apparel_hangtag(
         return False, "Apparel hang-tag module is not available."
     cfg = load_config()
     target = (printer_name or cfg.get("label_printer_name") or cfg.get("printer_name") or "").strip() or None
-    proto = protocol or cfg.get("label_protocol") or "auto"
+    proto = protocol if (protocol and str(protocol).lower() != "auto") else (cfg.get("label_protocol") or "auto")
     raw, used = barcode_labels.build_apparel_hangtag(
         tag,
         protocol=proto,
@@ -356,9 +367,10 @@ def print_test_label(
     cfg = load_config()
     p_name = (printer_name or cfg.get("label_printer_name") or cfg.get("printer_name") or "").strip() or None
     try:
+        eff_proto = protocol if (protocol and str(protocol).lower() != "auto") else (cfg.get("label_protocol") or "auto")
         raw, used_proto = barcode_labels.build_test_label(
             store_name=store_name or cfg.get("receipt_header") or "ExiDash Store",
-            protocol=protocol or cfg.get("label_protocol") or "auto",
+            protocol=eff_proto,
             printer_name=p_name or "",
             width_mm=width_mm,
             height_mm=height_mm,

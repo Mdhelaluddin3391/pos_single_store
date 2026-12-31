@@ -116,20 +116,48 @@ def load_config() -> dict:
 
 
 def save_config(updates: dict) -> dict:
-    global _cfg_cache, _cfg_mtime, _cfg_cached_path
-    cfg = load_config()
-    cfg.update(updates)
+    import time as _time
+    global _cfg_cache, _cfg_mtime, _cfg_cached_path, _defaults_cache
     path = get_config_path()
+    path_s = str(path)
     with _cfg_lock:
-        tmp = path.with_suffix(".tmp")
+        if _defaults_cache is None:
+            _defaults_cache = _default_config()
+        cfg = dict(_defaults_cache)
+        if path.exists():
+            try:
+                stored = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(stored, dict):
+                    cfg.update(stored)
+            except Exception:
+                if _cfg_cache is not None and _cfg_cached_path == path_s:
+                    cfg.update(_cfg_cache)
+        elif _cfg_cache is not None and _cfg_cached_path == path_s:
+            cfg.update(_cfg_cache)
+        cfg.update(updates)
+        tmp = path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
         tmp.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
-        os.replace(tmp, path)
+        last_err = None
+        for _attempt in range(5):
+            try:
+                os.replace(tmp, path)
+                last_err = None
+                break
+            except PermissionError as exc:
+                last_err = exc
+                _time.sleep(0.04)
+        if last_err is not None:
+            try:
+                tmp.unlink(missing_ok=True)
+            except Exception:
+                pass
+            raise last_err
         try:
             os.chmod(path, 0o600)
         except Exception:
             pass
         _cfg_cache = dict(cfg)
-        _cfg_cached_path = str(path)
+        _cfg_cached_path = path_s
         try:
             _cfg_mtime = path.stat().st_mtime
         except OSError:
