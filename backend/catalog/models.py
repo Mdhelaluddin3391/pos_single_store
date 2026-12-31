@@ -288,7 +288,7 @@ class Product(models.Model):
         related_name='store_catalog_products',
         help_text="Link to official GS1 India / DataKart master registry"
     )
-    category = models.ForeignKey(Category, on_delete=models.CASCADE, related_name='products')
+    category = models.ForeignKey(Category, on_delete=models.SET_NULL, null=True, blank=True, related_name='products')
     brand = models.ForeignKey(Brand, on_delete=models.SET_NULL, null=True, blank=True, related_name='products')
     name = models.CharField(max_length=200, db_index=True)
     description = models.TextField(blank=True, default='')

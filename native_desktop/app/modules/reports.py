@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 
 from ..api_client import api
 from ..config import fmt_inr, load_config
+from ..feature_flags import resolve_features, subscribe_settings_change
 from ..theme import get_tokens
 from ..widgets.common import (
     make_btn,
@@ -521,8 +522,9 @@ class ReportsModule(QWidget):
         idx = self.tabs.addTab(sku_w, "SKU Velocity")
         self._tab_primary_table[idx] = self.sku_tbl
 
-        # 4. Brands & Categories
+        # 4. Brands & Categories (auto-controlled by Settings -> Store Profile toggles)
         bc_w = QWidget()
+        self._bc_tab = bc_w
         bc_l = QHBoxLayout(bc_w)
         bc_l.setContentsMargins(10, 10, 10, 10)
         bc_l.setSpacing(10)
@@ -587,21 +589,54 @@ class ReportsModule(QWidget):
         ac_l.addWidget(self.acc_tbl, 1)
         idx = self.tabs.addTab(ac_w, "Double-Entry Snapshot")
         self._tab_primary_table[idx] = self.acc_tbl
+        self._apply_feature_flags()
+        subscribe_settings_change(self._apply_feature_flags)
+
+    def _apply_feature_flags(self, store_data: dict | None = None):
+        feats = resolve_features(store_data)
+        cats_on = bool(feats.get("use_categories", True))
+        brands_on = bool(feats.get("use_brands", True))
+        bc_idx = self.tabs.indexOf(self._bc_tab)
+        self.tabs.setTabVisible(bc_idx, cats_on or brands_on)
+        self.brand_tbl.setVisible(brands_on)
+        self.cat_tbl.setVisible(cats_on)
+        if brands_on and cats_on:
+            self.tabs.setTabText(bc_idx, "Brands && Categories")
+        elif brands_on:
+            self.tabs.setTabText(bc_idx, "Brands")
+        elif cats_on:
+            self.tabs.setTabText(bc_idx, "Categories")
+        if not self.tabs.isTabVisible(self.tabs.currentIndex()):
+            self.tabs.setCurrentIndex(0)
 
     def on_show(self):
+        self._apply_feature_flags()
+        feats = resolve_features()
         flt = self.period_cb.currentData() or "30d"
         sid = load_config().get("active_store_id")
         params = {"filter": flt}
         if sid:
             params["store_id"] = sid
 
+        endpoints = ["overview", "gst", "skus", "customers", "inventory", "discounts", "vendors", "accounting"]
+        if feats.get("use_brands", True):
+            endpoints.append("brands")
+        if feats.get("use_categories", True):
+            endpoints.append("categories")
+
         def fetch_all():
+            from concurrent.futures import ThreadPoolExecutor
             out = {}
-            for ep in ("overview", "gst", "skus", "brands", "categories", "customers", "inventory", "discounts", "vendors", "accounting"):
+
+            def _one(ep):
                 try:
-                    out[ep] = api.get(f"/admin/analytics/{ep}/", params=params, timeout=10.0)
+                    return ep, api.get(f"/admin/analytics/{ep}/", params=params, timeout=10.0)
                 except Exception:
-                    out[ep] = {}
+                    return ep, {}
+
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                for ep, res in pool.map(_one, endpoints):
+                    out[ep] = res
             return out
 
         run_async(

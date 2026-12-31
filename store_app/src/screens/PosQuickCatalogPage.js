@@ -47,6 +47,9 @@ export default function PosQuickCatalogPage({ navigation, route }) {
   const looseEnabled = Boolean(
     pairedStore?.loose_items_enabled ?? activeStoreObj?.terminal_config?.loose_items_enabled ?? false
   );
+  const storeFeatures = pairedStore?.terminal_config?.features || activeStoreObj?.terminal_config?.features || {};
+  const useCategories = storeFeatures.use_categories !== undefined ? Boolean(storeFeatures.use_categories) : true;
+  const useBrands = storeFeatures.use_brands !== undefined ? Boolean(storeFeatures.use_brands) : true;
 
   const [scanQuery, setScanQuery] = useState('');
   const [lookingUp, setLookingUp] = useState(false);
@@ -549,35 +552,41 @@ export default function PosQuickCatalogPage({ navigation, route }) {
                 })}
               </View>
 
-              <View style={styles.row2}>
-                <View style={{ flex: 1, marginRight: 6 }}>
-                  <Text style={styles.label}>Category ({categories.length})</Text>
-                  <TouchableOpacity
-                    onPress={() => setPickerModalMode('category')}
-                    style={[styles.input, styles.pickerBtn]}
-                  >
-                    <Text style={{ color: categoryId ? '#F8FAFC' : '#64748B', fontSize: 13, flex: 1 }} numberOfLines={1}>
-                      {categories.find((c) => String(c.id) === String(categoryId))?.full_path ||
-                        categories.find((c) => String(c.id) === String(categoryId))?.name ||
-                        'Default'}
-                    </Text>
-                    <Search size={14} color="#60A5FA" />
-                  </TouchableOpacity>
-                </View>
+              {(useCategories || useBrands) && (
+                <View style={styles.row2}>
+                  {useCategories && (
+                    <View style={{ flex: 1, marginRight: useBrands ? 6 : 0 }}>
+                      <Text style={styles.label}>Category ({categories.length})</Text>
+                      <TouchableOpacity
+                        onPress={() => setPickerModalMode('category')}
+                        style={[styles.input, styles.pickerBtn]}
+                      >
+                        <Text style={{ color: categoryId ? '#F8FAFC' : '#64748B', fontSize: 13, flex: 1 }} numberOfLines={1}>
+                          {categories.find((c) => String(c.id) === String(categoryId))?.full_path ||
+                            categories.find((c) => String(c.id) === String(categoryId))?.name ||
+                            'Default'}
+                        </Text>
+                        <Search size={14} color="#60A5FA" />
+                      </TouchableOpacity>
+                    </View>
+                  )}
 
-                <View style={{ flex: 1, marginLeft: 6 }}>
-                  <Text style={styles.label}>Brand ({brands.length})</Text>
-                  <TouchableOpacity
-                    onPress={() => setPickerModalMode('brand')}
-                    style={[styles.input, styles.pickerBtn]}
-                  >
-                    <Text style={{ color: brandId ? '#F8FAFC' : '#64748B', fontSize: 13, flex: 1 }} numberOfLines={1}>
-                      {brands.find((b) => String(b.id) === String(brandId))?.name || 'No Brand'}
-                    </Text>
-                    <Plus size={14} color="#60A5FA" />
-                  </TouchableOpacity>
+                  {useBrands && (
+                    <View style={{ flex: 1, marginLeft: useCategories ? 6 : 0 }}>
+                      <Text style={styles.label}>Brand ({brands.length})</Text>
+                      <TouchableOpacity
+                        onPress={() => setPickerModalMode('brand')}
+                        style={[styles.input, styles.pickerBtn]}
+                      >
+                        <Text style={{ color: brandId ? '#F8FAFC' : '#64748B', fontSize: 13, flex: 1 }} numberOfLines={1}>
+                          {brands.find((b) => String(b.id) === String(brandId))?.name || 'No Brand'}
+                        </Text>
+                        <Plus size={14} color="#60A5FA" />
+                      </TouchableOpacity>
+                    </View>
+                  )}
                 </View>
-              </View>
+              )}
 
               <Text style={styles.label}>Search Keywords (Comma-separated)</Text>
               <TextInput

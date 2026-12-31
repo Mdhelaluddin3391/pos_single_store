@@ -32,6 +32,8 @@ FEATURE_DEFS: tuple[tuple[str, str, str], ...] = (
     ("loyalty_offers", "Loyalty & Promotional Offers", "Milestone rewards, discount slabs, and gift banners at POS"),
     ("auto_reorder", "Auto-Reorder Suggestions", "Low-stock supplier grouping and 1-click PO generation"),
     ("consignment_partners", "Consignment Partners (Commission Sales)", "Enable Partner Payouts & Commission tab in Suppliers & POs for commission-based partner stock"),
+    ("use_categories", "Product Categories", "Category picker in Products, Categories manager tab, and Category sales metrics in Reports"),
+    ("use_brands", "Product Brands", "Brand picker in Products, Brands manager tab, and Brand margin metrics in Reports"),
 )
 
 FEATURE_KEYS: tuple[str, ...] = tuple(k for k, _lbl, _desc in FEATURE_DEFS)
@@ -53,6 +55,8 @@ PROFILE_PRESETS: dict[str, dict[str, bool]] = {
         "loyalty_offers": True,
         "auto_reorder": True,
         "consignment_partners": False,
+        "use_categories": True,
+        "use_brands": True,
     },
     "SUPERMARKET": {
         "loose_items": True,
@@ -70,6 +74,8 @@ PROFILE_PRESETS: dict[str, dict[str, bool]] = {
         "loyalty_offers": True,
         "auto_reorder": True,
         "consignment_partners": False,
+        "use_categories": True,
+        "use_brands": True,
     },
     "CLOTHING_APPAREL": {
         "loose_items": False,
@@ -87,6 +93,8 @@ PROFILE_PRESETS: dict[str, dict[str, bool]] = {
         "loyalty_offers": True,
         "auto_reorder": True,
         "consignment_partners": False,
+        "use_categories": True,
+        "use_brands": True,
     },
     "PHARMACY": {
         "loose_items": False,
@@ -104,6 +112,8 @@ PROFILE_PRESETS: dict[str, dict[str, bool]] = {
         "loyalty_offers": True,
         "auto_reorder": True,
         "consignment_partners": False,
+        "use_categories": True,
+        "use_brands": True,
     },
     "ELECTRONICS": {
         "loose_items": False,
@@ -121,6 +131,8 @@ PROFILE_PRESETS: dict[str, dict[str, bool]] = {
         "loyalty_offers": True,
         "auto_reorder": True,
         "consignment_partners": False,
+        "use_categories": True,
+        "use_brands": True,
     },
 }
 

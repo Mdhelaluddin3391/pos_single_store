@@ -156,10 +156,14 @@ class ProductFormDialog(FreeDialog):
         categories: list[dict] | None = None,
         brands: list[dict] | None = None,
         loose_enabled: bool = False,
+        use_categories: bool = True,
+        use_brands: bool = True,
     ):
         super().__init__(parent)
         self.item = item
         self._loose_enabled = bool(loose_enabled)
+        self._use_categories = bool(use_categories)
+        self._use_brands = bool(use_brands)
         self.setWindowTitle("Edit Product Master" if item else "Add New Product Master")
         self.setFixedWidth(640)
 
@@ -201,8 +205,12 @@ class ProductFormDialog(FreeDialog):
 
         self.cat_cb = QComboBox()
         self.cat_cb.addItem("— Select Category —", None)
-        for c in (categories or []):
-            self.cat_cb.addItem(str(c.get("name") or ""), c.get("id"))
+        sorted_cats = sorted(
+            (categories or []),
+            key=lambda c: str(c.get("full_path") or c.get("name") or "").lower(),
+        )
+        for c in sorted_cats:
+            self.cat_cb.addItem(str(c.get("full_path") or c.get("name") or ""), c.get("id"))
         if d.get("category"):
             idx = self.cat_cb.findData(d.get("category"))
             if idx >= 0:
@@ -216,8 +224,18 @@ class ProductFormDialog(FreeDialog):
             idx = self.brand_cb.findData(d.get("brand"))
             if idx >= 0:
                 self.brand_cb.setCurrentIndex(idx)
-        grid.addLayout(_field("Category", self.cat_cb), 1, 0)
-        grid.addLayout(_field("Brand", self.brand_cb), 1, 1)
+
+        row_idx = 1
+        if self._use_categories and self._use_brands:
+            grid.addLayout(_field("Category", self.cat_cb), row_idx, 0)
+            grid.addLayout(_field("Brand", self.brand_cb), row_idx, 1)
+            row_idx += 1
+        elif self._use_categories:
+            grid.addLayout(_field("Category", self.cat_cb), row_idx, 0, 1, 2)
+            row_idx += 1
+        elif self._use_brands:
+            grid.addLayout(_field("Brand", self.brand_cb), row_idx, 0, 1, 2)
+            row_idx += 1
 
         self.mrp_in = QDoubleSpinBox()
         self.mrp_in.setRange(0, 9999999)
@@ -229,8 +247,9 @@ class ProductFormDialog(FreeDialog):
         self.gst_in.setDecimals(2)
         self.gst_in.setSuffix(" %")
         self.gst_in.setValue(float(d.get("gst_rate") or 0))
-        grid.addLayout(_field("MRP ₹", self.mrp_in), 2, 0)
-        grid.addLayout(_field("GST Rate %", self.gst_in), 2, 1)
+        grid.addLayout(_field("MRP ₹", self.mrp_in), row_idx, 0)
+        grid.addLayout(_field("GST Rate %", self.gst_in), row_idx, 1)
+        row_idx += 1
 
         self.hsn_in = QLineEdit(str(d.get("hsn_code") or ""))
         self.hsn_in.setPlaceholderText("Optional HSN code (e.g. 1006)")
@@ -238,12 +257,13 @@ class ProductFormDialog(FreeDialog):
         self.ret_days_in.setRange(0, 365)
         self.ret_days_in.setSuffix(" days")
         self.ret_days_in.setValue(int(d.get("return_window_days") if d.get("return_window_days") is not None else 7))
-        grid.addLayout(_field("HSN Code", self.hsn_in), 3, 0)
-        grid.addLayout(_field("Return Window", self.ret_days_in), 3, 1)
+        grid.addLayout(_field("HSN Code", self.hsn_in), row_idx, 0)
+        grid.addLayout(_field("Return Window", self.ret_days_in), row_idx, 1)
+        row_idx += 1
         self.kw_in = QLineEdit(str(d.get("search_keywords") or ""))
         self.kw_in.setPlaceholderText("e.g. chawal, basmati, rice, biriyani (comma-separated)")
-        grid.addLayout(_field("Unit", self.unit_in), 4, 0)
-        grid.addLayout(_field("Search Keywords (POS & Hinglish)", self.kw_in), 4, 1)
+        grid.addLayout(_field("Unit", self.unit_in), row_idx, 0)
+        grid.addLayout(_field("Search Keywords (POS & Hinglish)", self.kw_in), row_idx, 1)
 
         lay.addLayout(grid)
 
@@ -302,8 +322,6 @@ class ProductFormDialog(FreeDialog):
             "barcode": gtin,
             "sku": sku_val,
             "unit": self.unit_in.currentText().strip() or "pcs",
-            "category": self.cat_cb.currentData(),
-            "brand": self.brand_cb.currentData(),
             "mrp": mrp,
             "gst_rate": float(self.gst_in.value()),
             "hsn_code": self.hsn_in.text().strip(),
@@ -312,6 +330,10 @@ class ProductFormDialog(FreeDialog):
             "is_returnable": self.returnable_cb.isChecked(),
             "return_window_days": int(self.ret_days_in.value()) if self.returnable_cb.isChecked() else 0,
         }
+        if self._use_categories:
+            payload["category"] = self.cat_cb.currentData()
+        if self._use_brands:
+            payload["brand"] = self.brand_cb.currentData()
         sid = load_config().get("active_store_id")
         if sid and not self.item:
             payload["store"] = sid
@@ -637,21 +659,47 @@ class ProductsModule(QWidget):
         l1.addWidget(self.table, 1)
         self.tabs.addTab(t1, "Products Master")
 
-        # Tab 2: Categories & Brands
+        # Tab 2: Categories & Brands (dynamically controlled by Settings -> Store Profile toggles)
         t2 = QWidget()
+        self._cat_brand_tab = t2
         l2 = QVBoxLayout(t2)
         l2.setContentsMargins(10, 10, 10, 10)
         l2.setSpacing(8)
-        cb_bar = QHBoxLayout()
-        cb_bar.addWidget(make_btn("Add Category", "PrimaryBtn", self._add_cat, icon_name="plus"))
-        cb_bar.addWidget(make_btn("Add Brand", "", self._add_brand, icon_name="plus"))
-        cb_bar.addStretch()
-        l2.addLayout(cb_bar)
         cb_row = QHBoxLayout()
-        self.cat_tbl = make_table(["Category Name", "Slug / ID"], stretch_cols=[0])
-        self.brand_tbl = make_table(["Brand Name", "Slug / ID"], stretch_cols=[0])
-        cb_row.addWidget(self.cat_tbl, 1)
-        cb_row.addWidget(self.brand_tbl, 1)
+        cb_row.setSpacing(12)
+
+        self._cat_panel = QWidget()
+        cat_v = QVBoxLayout(self._cat_panel)
+        cat_v.setContentsMargins(0, 0, 0, 0)
+        cat_v.setSpacing(6)
+        cat_bar = QHBoxLayout()
+        cat_lbl = QLabel("Categories")
+        cat_lbl.setStyleSheet("font-size: 13px; font-weight: 700;")
+        cat_bar.addWidget(cat_lbl)
+        cat_bar.addStretch()
+        cat_bar.addWidget(make_btn("Add Category", "PrimaryBtn", self._add_cat, icon_name="plus"))
+        cat_bar.addWidget(make_btn("Delete", "DangerBtn", self._delete_cat))
+        cat_v.addLayout(cat_bar)
+        self.cat_tbl = make_table(["Category", "Parent", "Items"], stretch_cols=[0, 1])
+        cat_v.addWidget(self.cat_tbl, 1)
+
+        self._brand_panel = QWidget()
+        br_v = QVBoxLayout(self._brand_panel)
+        br_v.setContentsMargins(0, 0, 0, 0)
+        br_v.setSpacing(6)
+        br_bar = QHBoxLayout()
+        br_lbl = QLabel("Brands")
+        br_lbl.setStyleSheet("font-size: 13px; font-weight: 700;")
+        br_bar.addWidget(br_lbl)
+        br_bar.addStretch()
+        br_bar.addWidget(make_btn("Add Brand", "PrimaryBtn", self._add_brand, icon_name="plus"))
+        br_bar.addWidget(make_btn("Delete", "DangerBtn", self._delete_brand))
+        br_v.addLayout(br_bar)
+        self.brand_tbl = make_table(["Brand", "Items"], stretch_cols=[0])
+        br_v.addWidget(self.brand_tbl, 1)
+
+        cb_row.addWidget(self._cat_panel, 1)
+        cb_row.addWidget(self._brand_panel, 1)
         l2.addLayout(cb_row, 1)
         self.tabs.addTab(t2, "Categories && Brands")
 
@@ -714,8 +762,32 @@ class ProductsModule(QWidget):
     def _apply_feature_flags(self, store_data: dict | None = None):
         feats = resolve_features(store_data)
         loose_on = bool(feats.get("loose_items", False))
+        cats_on = bool(feats.get("use_categories", True))
+        brands_on = bool(feats.get("use_brands", True))
         self._loose_enabled = loose_on
+        self._use_categories = cats_on
+        self._use_brands = brands_on
+
+        # Products Master columns: 4=Category, 5=Brand, 11=Loose
+        self.table.setColumnHidden(4, not cats_on)
+        self.table.setColumnHidden(5, not brands_on)
         self.table.setColumnHidden(11, not loose_on)
+        # Store Pricing columns: 3=Category, 4=Brand
+        self.price_tbl.setColumnHidden(3, not cats_on)
+        self.price_tbl.setColumnHidden(4, not brands_on)
+
+        # Categories & Brands tab & sub-panels
+        cb_idx = self.tabs.indexOf(self._cat_brand_tab)
+        self.tabs.setTabVisible(cb_idx, cats_on or brands_on)
+        self._cat_panel.setVisible(cats_on)
+        self._brand_panel.setVisible(brands_on)
+        if cats_on and brands_on:
+            self.tabs.setTabText(cb_idx, "Categories && Brands")
+        elif cats_on:
+            self.tabs.setTabText(cb_idx, "Categories")
+        elif brands_on:
+            self.tabs.setTabText(cb_idx, "Brands")
+
         self.tabs.setTabVisible(self.tabs.indexOf(self._loose_tab), loose_on)
         if not self.tabs.isTabVisible(self.tabs.currentIndex()):
             self.tabs.setCurrentIndex(0)
@@ -738,8 +810,10 @@ class ProductsModule(QWidget):
             self._meta_loaded = True
             if sid:
                 run_async(api.get, on_success=self._on_store_cfg, on_error=lambda _: None, path=f"/admin/stores/{sid}/")
-            run_async(api.get, on_success=self._on_cats, on_error=lambda _: None, path="/admin/categories/")
-            run_async(api.get, on_success=self._on_brands, on_error=lambda _: None, path="/admin/brands/")
+            if self._use_categories:
+                run_async(api.get, on_success=self._on_cats, on_error=lambda _: None, path="/admin/categories/")
+            if self._use_brands:
+                run_async(api.get, on_success=self._on_brands, on_error=lambda _: None, path="/admin/brands/")
 
     def _on_store_cfg(self, data):
         if isinstance(data, dict):
@@ -759,17 +833,32 @@ class ProductsModule(QWidget):
 
     def _on_cats(self, data):
         self.categories = unwrap_list(data)
-        self.cat_tbl.setRowCount(len(self.categories))
-        for i, c in enumerate(self.categories):
-            set_cell(self.cat_tbl, i, 0, c.get("name") or "—", bold=True)
-            set_cell(self.cat_tbl, i, 1, str(c.get("slug") or c.get("id") or "—"))
+        by_id = {c.get("id"): c.get("name") for c in self.categories}
+        sorted_cats = sorted(self.categories, key=lambda c: str(c.get("full_path") or c.get("name") or "").lower())
+        self.cat_tbl.setUpdatesEnabled(False)
+        try:
+            self.cat_tbl.setRowCount(len(sorted_cats))
+            for i, c in enumerate(sorted_cats):
+                pid = c.get("parent")
+                parent_lbl = by_id.get(pid) if pid else "Top-Level"
+                cnt = int(c.get("pos_items_count") or c.get("products_count") or 0)
+                set_cell(self.cat_tbl, i, 0, c.get("name") or "—", bold=not bool(pid), user_data=c)
+                set_cell(self.cat_tbl, i, 1, str(parent_lbl or "Top-Level"), color="#94A3B8" if not pid else "#60A5FA")
+                set_cell(self.cat_tbl, i, 2, str(cnt), align_right=True)
+        finally:
+            self.cat_tbl.setUpdatesEnabled(True)
 
     def _on_brands(self, data):
         self.brands = unwrap_list(data)
-        self.brand_tbl.setRowCount(len(self.brands))
-        for i, b in enumerate(self.brands):
-            set_cell(self.brand_tbl, i, 0, b.get("name") or "—", bold=True)
-            set_cell(self.brand_tbl, i, 1, str(b.get("slug") or b.get("id") or "—"))
+        self.brand_tbl.setUpdatesEnabled(False)
+        try:
+            self.brand_tbl.setRowCount(len(self.brands))
+            for i, b in enumerate(self.brands):
+                cnt = int(b.get("pos_items_count") or b.get("products_count") or 0)
+                set_cell(self.brand_tbl, i, 0, b.get("name") or "—", bold=True, user_data=b)
+                set_cell(self.brand_tbl, i, 1, str(cnt), align_right=True)
+        finally:
+            self.brand_tbl.setUpdatesEnabled(True)
 
     def _render(self):
         self._dirty_master = False
@@ -915,6 +1004,8 @@ class ProductsModule(QWidget):
             categories=self.categories,
             brands=self.brands,
             loose_enabled=self._loose_enabled,
+            use_categories=self._use_categories,
+            use_brands=self._use_brands,
         ).exec():
             self.on_show()
 
@@ -929,6 +1020,8 @@ class ProductsModule(QWidget):
             categories=self.categories,
             brands=self.brands,
             loose_enabled=self._loose_enabled,
+            use_categories=self._use_categories,
+            use_brands=self._use_brands,
         ).exec():
             self.on_show()
 
@@ -950,14 +1043,58 @@ class ProductsModule(QWidget):
             self.on_show()
 
     def _add_cat(self):
-        name, ok = QInputDialog.getText(self, "Add Category", "Category name:")
-        if ok and name.strip():
-            run_async(api.post, on_success=lambda _: self.on_show(force=True), on_error=lambda m: show_error(self, "Error", m), path="/admin/categories/", json_body={"name": name.strip()})
+        dlg = FreeDialog(self)
+        dlg.setWindowTitle("Add Category")
+        dlg.setFixedWidth(400)
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(10)
+        form = QFormLayout()
+        name_in = QLineEdit()
+        name_in.setPlaceholderText("e.g. Beverages or Soft Drinks")
+        parent_cb = QComboBox()
+        parent_cb.addItem("— Top-Level (Main Category) —", None)
+        for c in sorted(self.categories, key=lambda x: str(x.get("full_path") or x.get("name") or "").lower()):
+            if not c.get("parent"):
+                parent_cb.addItem(str(c.get("name") or ""), c.get("id"))
+        form.addRow("Category Name *:", name_in)
+        form.addRow("Parent Category:", parent_cb)
+        lay.addLayout(form)
+        btns = QHBoxLayout()
+        btns.addStretch()
+        btns.addWidget(make_btn("Cancel", "", dlg.reject))
+        btns.addWidget(make_btn("Save Category", "PrimaryBtn", dlg.accept))
+        lay.addLayout(btns)
+        if dlg.exec() and name_in.text().strip():
+            body = {"name": name_in.text().strip()}
+            if parent_cb.currentData():
+                body["parent"] = parent_cb.currentData()
+            run_async(api.post, on_success=lambda _: self.on_show(force=True), on_error=lambda m: show_error(self, "Error", m), path="/admin/categories/", json_body=body)
+
+    def _delete_cat(self):
+        r = self.cat_tbl.currentRow()
+        if r < 0:
+            show_info(self, "Select Category", "Select a category row to delete.")
+            return
+        cat = self.cat_tbl.item(r, 0).data(Qt.ItemDataRole.UserRole)
+        if not cat or not confirm(self, "Delete Category", f"Delete category '{cat.get('name')}'?"):
+            return
+        run_async(api.delete, on_success=lambda _: self.on_show(force=True), on_error=lambda m: show_error(self, "Delete Blocked", m), path=f"/admin/categories/{cat['id']}/")
 
     def _add_brand(self):
         name, ok = QInputDialog.getText(self, "Add Brand", "Brand name:")
         if ok and name.strip():
             run_async(api.post, on_success=lambda _: self.on_show(force=True), on_error=lambda m: show_error(self, "Error", m), path="/admin/brands/", json_body={"name": name.strip()})
+
+    def _delete_brand(self):
+        r = self.brand_tbl.currentRow()
+        if r < 0:
+            show_info(self, "Select Brand", "Select a brand row to delete.")
+            return
+        br = self.brand_tbl.item(r, 0).data(Qt.ItemDataRole.UserRole)
+        if not br or not confirm(self, "Delete Brand", f"Delete brand '{br.get('name')}'?"):
+            return
+        run_async(api.delete, on_success=lambda _: self.on_show(force=True), on_error=lambda m: show_error(self, "Delete Blocked", m), path=f"/admin/brands/{br['id']}/")
 
     def _delete_selected(self):
         it = self._selected()
