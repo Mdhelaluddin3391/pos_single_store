@@ -694,7 +694,7 @@ class MainWindow(QMainWindow):
         sb_lay.addWidget(self.sub_banner_lbl, 1)
         pay_btn = QPushButton("Open Plan && Billing")
         pay_btn.setStyleSheet("QPushButton { background: #2563EB; color: #FFFFFF; border: none; border-radius: 6px; padding: 5px 12px; font-weight: 700; }")
-        pay_btn.clicked.connect(lambda: self.open_app("settings", settings_tab=5))
+        pay_btn.clicked.connect(lambda: self.open_app("settings", settings_tab="billing"))
         sb_lay.addWidget(pay_btn)
         self.sub_banner.hide()
         root.addWidget(self.sub_banner)
@@ -796,7 +796,7 @@ class MainWindow(QMainWindow):
         self.printer_btn = QPushButton(" Printer")
         self.printer_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.printer_btn.setFixedHeight(30)
-        self.printer_btn.clicked.connect(lambda: self.open_app("settings"))
+        self.printer_btn.clicked.connect(lambda: self.open_app("settings", settings_tab="printers"))
         tb.addWidget(self.printer_btn)
 
         self.clock_lbl = QLabel("")
@@ -871,8 +871,8 @@ class MainWindow(QMainWindow):
             self.open_app(app_id, settings_tab=tab_idx)
 
         steps_data = [
-            ("1. Store Profile, Business Type & Country", "Set Store Name, Type, Country/Dial Code, Currency, GSTIN & UPI ID", "Open Store Profile", lambda: _jump("settings", 1)),
-            ("2. Bill Printer & Mobile Barcode Scanner", "Pick 58/80mm printer & pair Android Store App wireless scanner via QR", "Open Printers", lambda: _jump("settings", 0)),
+            ("1. Store Profile, Business Type & Country", "Set Store Name, Type, Country/Dial Code, Currency, GSTIN & UPI ID", "Open Store Profile", lambda: _jump("settings", "store")),
+            ("2. Bill Printer & Mobile Barcode Scanner", "Pick 58/80mm printer & pair Android Store App wireless scanner via QR", "Open Printers", lambda: _jump("settings", "printers")),
             ("3. Add Products & Opening Stock", "Scan barcodes or add loose items with MRP, cost & stock", "Open Products", lambda: _jump("products")),
         ]
         for st_title, st_desc, btn_txt, cb in steps_data:
@@ -938,7 +938,7 @@ class MainWindow(QMainWindow):
         self.sub_banner.show()
         if not self._sub_lock_shown:
             self._sub_lock_shown = True
-            self.open_app("settings", settings_tab=5)
+            self.open_app("settings", settings_tab="billing")
 
     def _show_scanner_tray_menu(self):
         """Quick taskbar tray menu for Barcode Gun, Focus Lock, and Mobile Scanner Pairing."""
@@ -959,7 +959,7 @@ class MainWindow(QMainWindow):
             menu.addSeparator()
 
         menu.addAction("Pair Mobile Scanner (QR / OTP)", lambda: MobilePairingDialog(self).exec())
-        menu.addAction("Hardware & Printer Settings", lambda: self.open_app("settings", settings_tab=0))
+        menu.addAction("Hardware & Printer Settings", lambda: self.open_app("settings", settings_tab="printers"))
         pos = self.scanner_btn.mapToGlobal(self.scanner_btn.rect().topLeft())
         pos.setY(pos.y() - menu.sizeHint().height() - 6)
         menu.exec(pos)
@@ -1328,16 +1328,27 @@ class MainWindow(QMainWindow):
             self.sub_banner.hide()
 
     # ── Multi-Window App Launcher Logic ──────────────────────────────────────
-    def open_app(self, app_id: str, settings_tab: int | None = None):
+    def open_app(self, app_id: str, settings_tab: int | str | None = None):
         if app_id == "billing":
             app_id = "settings"
-            settings_tab = 5
+            settings_tab = "billing"
         if app_id not in APP_MAP:
             return
         allowed_ids = {a[0] for a in get_allowed_apps_for_user(load_config().get("user"))}
         if app_id not in allowed_ids:
             show_error(self, "Access Restricted", "Your role does not have permission to open this application.")
             return
+
+        def _apply_settings_tab(sm_obj: SettingsModule, tab_sel):
+            if tab_sel is None:
+                return
+            if isinstance(tab_sel, str):
+                sm_obj.open_section(tab_sel)
+            elif tab_sel == 5:
+                sm_obj.open_billing_tab()
+            else:
+                sm_obj.tabs.setCurrentIndex(int(tab_sel))
+
         # If already open, restore & focus!
         existing = self._open_windows.get(app_id)
         if existing is not None:
@@ -1345,7 +1356,7 @@ class MainWindow(QMainWindow):
             w = existing.widget()
             sm = w.findChild(SettingsModule) if w else None
             if sm and settings_tab is not None:
-                sm.open_billing_tab() if settings_tab == 5 else sm.tabs.setCurrentIndex(settings_tab)
+                _apply_settings_tab(sm, settings_tab)
             pos_w = w.findChild(PosBillingModule) if w else None
             if pos_w and hasattr(pos_w, "on_show"):
                 pos_w.on_show()
@@ -1355,9 +1366,9 @@ class MainWindow(QMainWindow):
         inner_widget = cls()
         install_smooth_transitions(inner_widget)
 
-        # Pre-select requested Settings tab before showing so it never flashes Tab 0 first
+        # Pre-select requested Settings section before showing so it never flashes Tab 0 first
         if settings_tab is not None and isinstance(inner_widget, SettingsModule):
-            inner_widget.open_billing_tab() if settings_tab == 5 else inner_widget.tabs.setCurrentIndex(settings_tab)
+            _apply_settings_tab(inner_widget, settings_tab)
 
         # Frameless modern subwindow (removes ugly legacy Qt _/□/× titlebar buttons!)
         sub = QMdiSubWindow()
@@ -1652,8 +1663,8 @@ class MainWindow(QMainWindow):
     def _show_user_menu(self):
         menu = QMenu(self)
         menu.addAction("Quick Setup Guide && Video Support", self._open_quick_setup_guide)
-        menu.addAction("Account && Security", lambda: self.open_app("settings", settings_tab=4))
-        menu.addAction("Plan && Billing", lambda: self.open_app("settings", settings_tab=5))
+        menu.addAction("Account && Security", lambda: self.open_app("settings", settings_tab="account"))
+        menu.addAction("Plan && Billing", lambda: self.open_app("settings", settings_tab="billing"))
         menu.addSeparator()
         menu.addAction("Sign Out", self._sign_out)
         pos = self.user_btn.mapToGlobal(self.user_btn.rect().topRight())

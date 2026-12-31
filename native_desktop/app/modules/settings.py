@@ -1,10 +1,17 @@
-"""Complete 6-Tab Enterprise Settings & Billing Control Center:
-  1. Hardware & Theme (Counter/Terminal Name, Printers, 58/80mm, Labels, Drawer, Server, Offline SQLite)
-  2. Store Profile (Name, Short Code, Vertical Preset, Address, GSTIN, UPI, Support Phone/Email/Website, Hours, Bin toggle)
-  3. Bills & Receipts (Invoice Prefix, Visual Template, Field Visibility Toggles, Return Policy, Footer)
-  4. WhatsApp API (Provider, URL, Phone Number ID, Masked Token, Auto Bills, Pay Later Monthly Alert Window, Test Send)
-  5. Account & Security (User summary card, Change Password, Manager Override PIN)
-  6. Plan & Billing (Live subscription KPIs, Razorpay/Stripe checkout, Invoice history)
+"""Clean, Intuitive 8-Section Settings Control Center (Linear / macOS System Settings style).
+
+Grouped Left Sidebar + Instant Settings Search + Single Context-Aware Top-Right Save Button:
+  STORE
+    0. Store Profile      — Shop identity, business type, GSTIN, UPI, contact, hours, country/currency
+    1. Features & POS     — Checkout rules, Customer UPI QR display, store modules & vertical tools
+    2. Bills & Receipts   — Logo, template, round-off, policy, field visibility + Live Thermal Preview
+  DEVICES & ALERTS
+    3. Printers & Scanner — 58/80mm bill printer, mobile QR scanner, sticker printer, A4 office printer
+    4. WhatsApp Alerts    — Master switch, API credentials, auto digital bills & monthly Pay Later schedule
+  SYSTEM & ACCOUNT
+    5. Backup & System    — Daily cloud backups, local offline SQLite backup & server connection
+    6. Account & Security — Logged-in profile, change password & manager override PIN
+    7. Plan & Billing     — Subscription KPIs, website billing portal, Stripe & invoice history
 """
 from PySide6.QtCore import QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QPixmap
@@ -12,14 +19,11 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
-    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QFrame,
     QGridLayout,
-    QGroupBox,
     QHBoxLayout,
-    QInputDialog,
     QLabel,
     QLineEdit,
     QPlainTextEdit,
@@ -28,7 +32,6 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSpinBox,
     QStackedWidget,
-    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -53,10 +56,26 @@ from ..feature_flags import (
     persist_store_features_locally,
     resolve_features,
 )
-from ..hardware import get_offline_stats, get_printer_connection_status, list_printers, open_cash_drawer, print_test_label, print_test_receipt
+from ..hardware import (
+    get_offline_stats,
+    get_printer_connection_status,
+    list_printers,
+    open_cash_drawer,
+    print_test_label,
+    print_test_receipt,
+)
+from ..icons import svg_icon
 from ..theme import build_qss
 from ..widgets.animations import attach_smooth_stack, enable_smooth_scroll
-from ..widgets.common import make_btn, make_kpi_card, make_page_header, make_table, prompt_text, set_cell, show_error, show_info
+from ..widgets.common import (
+    make_btn,
+    make_kpi_card,
+    make_table,
+    prompt_text,
+    set_cell,
+    show_error,
+    show_info,
+)
 from ..widgets.customer_display import open_customer_display_window
 from ..widgets.mobile_pairing_dialog import MobilePairingDialog
 from ..widgets.receipt_dialog import ThermalReceiptPreview
@@ -87,26 +106,67 @@ WA_PROVIDERS = (
     ("GENERIC_WEBHOOK", "Custom HTTP Webhook API"),
 )
 
+# Section keys mapped to exact tab indices (0..7)
+SECTION_INDEX = {
+    "store": 0,
+    "features": 1,
+    "receipts": 2,
+    "printers": 3,
+    "whatsapp": 4,
+    "backup": 5,
+    "account": 6,
+    "billing": 7,
+}
 
-class _CenteredScroll(QScrollArea):
-    """Full-width responsive QScrollArea — fills 100% edge-to-edge on wide screens and shrinks cleanly on small windows."""
-    def __init__(self, max_width: int = 0, parent=None):
+# Feature keys grouped cleanly for shopkeeper readability
+_CHECKOUT_FEAT_KEYS = (
+    "require_customer_phone",
+    "require_customer_name",
+    "pay_later_credit",
+    "pos_cheque",
+    "loyalty_offers",
+)
+_CORE_MODULE_FEAT_KEYS = (
+    "loose_items",
+    "weighing_scale_prefix",
+    "batch_expiry",
+    "bin_tracking",
+    "use_categories",
+    "use_brands",
+    "auto_reorder",
+    "consignment_partners",
+)
+_OTHER_VERTICAL_FEAT_KEYS = (
+    "apparel_hang_tags",
+    "size_color_variants",
+    "pharmacy_rx",
+    "serial_warranty",
+)
+_FEAT_MAP = {k: (lbl, desc) for k, lbl, desc in FEATURE_DEFS}
+
+
+class _SettingsScroll(QScrollArea):
+    """Full-width responsive scroll area with smooth pixel wheel scrolling."""
+
+    def __init__(self, parent=None):
         super().__init__(parent)
         self.setWidgetResizable(True)
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setStyleSheet("QScrollArea { background: transparent; border: none; }")
         self._body = QWidget()
+        self._body.setStyleSheet("background: transparent;")
         self._body.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self.body_layout = QVBoxLayout(self._body)
-        self.body_layout.setContentsMargins(20, 14, 20, 18)
-        self.body_layout.setSpacing(14)
+        self.body_layout.setContentsMargins(24, 18, 24, 24)
+        self.body_layout.setSpacing(16)
         self.setWidget(self._body)
-        enable_smooth_scroll(self, duration_ms=135)
+        enable_smooth_scroll(self, duration_ms=130)
 
     def _fit_viewport(self):
         vw = self.viewport().width()
         if vw > 0:
-            self._body.setFixedWidth(max(320, vw))
+            self._body.setFixedWidth(max(340, vw))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -118,138 +178,160 @@ class _CenteredScroll(QScrollArea):
         QTimer.singleShot(0, self._fit_viewport)
 
 
-def _scroll_tab(max_width: int = 0) -> tuple[QScrollArea, QVBoxLayout]:
-    sc = _CenteredScroll(max_width=max_width)
-    return sc, sc.body_layout
+def _make_card(title: str, subtitle: str = "", right_widget: QWidget | None = None) -> tuple[QFrame, QVBoxLayout]:
+    """Clean borderless Midnight Slate setting card (replaces heavy numbered QGroupBoxes)."""
+    card = QFrame()
+    card.setObjectName("SetCard")
+    card.setStyleSheet(
+        "QFrame#SetCard { background-color: #131E31; border: 1px solid #24344F; border-radius: 11px; }"
+    )
+    outer = QVBoxLayout(card)
+    outer.setContentsMargins(18, 15, 18, 16)
+    outer.setSpacing(12)
+
+    hdr = QHBoxLayout()
+    hdr.setSpacing(10)
+    txt_col = QVBoxLayout()
+    txt_col.setSpacing(2)
+    t_lbl = QLabel(title)
+    t_lbl.setStyleSheet("font-size: 13.5px; font-weight: 700; color: #F1F5F9; background: transparent; border: none;")
+    txt_col.addWidget(t_lbl)
+    if subtitle:
+        s_lbl = QLabel(subtitle)
+        s_lbl.setWordWrap(True)
+        s_lbl.setStyleSheet("font-size: 11.5px; color: #8B95A6; background: transparent; border: none;")
+        txt_col.addWidget(s_lbl)
+    hdr.addLayout(txt_col, 1)
+    if right_widget is not None:
+        hdr.addWidget(right_widget, 0, Qt.AlignmentFlag.AlignVCenter)
+    outer.addLayout(hdr)
+
+    div = QFrame()
+    div.setFixedHeight(1)
+    div.setStyleSheet("background-color: rgba(255, 255, 255, 16); border: none;")
+    outer.addWidget(div)
+
+    body = QVBoxLayout()
+    body.setContentsMargins(0, 0, 0, 0)
+    body.setSpacing(10)
+    outer.addLayout(body)
+    return card, body
 
 
-class _ResponsiveGrid(QWidget):
-    """Automatically lays out cards in 2 side-by-side columns on wide screens, 1 column on narrow screens."""
-    def __init__(self, cards: list[tuple[QWidget, bool]], breakpoint: int = 980, spacing: int = 12, parent=None):
-        super().__init__(parent)
-        self._cards = cards  # (widget, span_full_width)
-        self._bp = breakpoint
-        self._cols = -1
-        self._grid = QGridLayout(self)
-        self._grid.setContentsMargins(0, 0, 0, 0)
-        self._grid.setSpacing(spacing)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self._relayout(2)
-
-    def minimumSizeHint(self):
-        return QSize(360, self._calc_height(self._cols if self._cols > 0 else 1))
-
-    def _calc_height(self, cols: int) -> int:
-        sp = self._grid.spacing()
-        total = 0
-        row_h = 0
-        col_i = 0
-        rows = 0
-        for w, full in self._cards:
-            wh = max(w.sizeHint().height(), w.minimumSizeHint().height())
-            if cols == 1 or full:
-                if col_i != 0:
-                    total += row_h
-                    rows += 1
-                    row_h = 0
-                    col_i = 0
-                total += wh
-                rows += 1
-            else:
-                row_h = max(row_h, wh)
-                col_i += 1
-                if col_i >= 2:
-                    total += row_h
-                    rows += 1
-                    row_h = 0
-                    col_i = 0
-        if col_i != 0:
-            total += row_h
-            rows += 1
-        return total + max(0, rows - 1) * sp
-
-    def _sync_height(self):
-        h = max(self._calc_height(self._cols), self._grid.totalMinimumSize().height())
-        self.setMinimumHeight(h)
-        self.setMaximumHeight(max(h, 16777215))
-        self.updateGeometry()
-        p = self.parentWidget()
-        while p is not None and not isinstance(p, QScrollArea):
-            p.updateGeometry()
-            p = p.parentWidget()
-
-    def _relayout(self, cols: int):
-        if cols == self._cols:
-            return
-        self._cols = cols
-        while self._grid.count():
-            self._grid.takeAt(0)
-        r, c = 0, 0
-        for w, full in self._cards:
-            if cols == 1 or full:
-                if c != 0:
-                    r += 1
-                    c = 0
-                self._grid.addWidget(w, r, 0, 1, 2 if cols == 2 else 1)
-                r += 1
-            else:
-                self._grid.addWidget(w, r, c, 1, 1)
-                c += 1
-                if c >= 2:
-                    c = 0
-                    r += 1
-        self._grid.setColumnStretch(0, 1)
-        self._grid.setColumnStretch(1, 1 if cols == 2 else 0)
-        self._grid.activate()
-        self._sync_height()
-        QTimer.singleShot(0, self._sync_height)
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self._relayout(2 if self.width() >= self._bp else 1)
+def _make_field(label: str, widget_or_layout) -> QWidget:
+    box = QWidget()
+    box.setStyleSheet("background: transparent;")
+    lay = QVBoxLayout(box)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(4)
+    lb = QLabel(label)
+    lb.setStyleSheet("font-size: 11.5px; font-weight: 600; color: #94A3B8; background: transparent;")
+    lay.addWidget(lb)
+    if isinstance(widget_or_layout, QWidget):
+        lay.addWidget(widget_or_layout)
+    else:
+        lay.addLayout(widget_or_layout)
+    return box
 
 
-class _SettingsSidebarTabs(QWidget):
-    """Linear / macOS System Settings style left navigation + borderless right page stack.
-    Drop-in compatible with QTabWidget's addTab / setCurrentIndex / currentIndex / widget API.
+def _make_toggle_row(label: str, desc: str = "") -> tuple[QWidget, QCheckBox]:
+    row = QWidget()
+    row.setStyleSheet("background: transparent;")
+    lay = QVBoxLayout(row)
+    lay.setContentsMargins(0, 2, 0, 2)
+    lay.setSpacing(2)
+    cb = QCheckBox(label.replace("&", "&&"))
+    cb.setStyleSheet("font-size: 12.5px; font-weight: 600; color: #E2E8F0; background: transparent;")
+    lay.addWidget(cb)
+    if desc:
+        dl = QLabel(desc)
+        dl.setWordWrap(True)
+        dl.setStyleSheet("font-size: 11.2px; color: #64748B; padding-left: 24px; background: transparent;")
+        lay.addWidget(dl)
+    return row, cb
+
+
+def _hairline() -> QFrame:
+    f = QFrame()
+    f.setFixedHeight(1)
+    f.setStyleSheet("background-color: rgba(255, 255, 255, 12); border: none;")
+    return f
+
+
+class _GroupedSettingsNav(QWidget):
+    """Grouped left sidebar navigation with live Settings Search + smooth stacked right pages.
+    Drop-in compatible with QTabWidget's setCurrentIndex / currentIndex / widget API.
     """
-    _ICONS = ("printer", "home", "receipt", "bell", "shield", "card")
 
-    def __init__(self, parent=None):
+    def __init__(self, on_page_changed=None, parent=None):
         super().__init__(parent)
-        self._btns: list[QPushButton] = []
+        self._on_page_changed = on_page_changed
+        self._entries: list[dict] = []
+        self._group_headers: list[tuple[QLabel, list[int]]] = []
+
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
         self._nav = QFrame()
-        self._nav.setFixedWidth(212)
+        self._nav.setFixedWidth(226)
         self._nav.setStyleSheet(
-            "QFrame { background-color: #0B1220; border-right: 1px solid #334155; }"
+            "QFrame { background-color: #0B1220; border-right: 1px solid #24344F; }"
         )
         self._nav_lay = QVBoxLayout(self._nav)
-        self._nav_lay.setContentsMargins(12, 14, 12, 14)
+        self._nav_lay.setContentsMargins(12, 12, 12, 12)
         self._nav_lay.setSpacing(4)
+
+        self.search_in = QLineEdit()
+        self.search_in.setPlaceholderText("Search settings…")
+        self.search_in.setClearButtonEnabled(True)
+        self.search_in.setFixedHeight(32)
+        self.search_in.setStyleSheet(
+            "QLineEdit { background: #131E31; border: 1px solid #26354D; border-radius: 7px; "
+            "padding: 4px 8px; font-size: 12px; color: #E2E8F0; }"
+            "QLineEdit:focus { border-color: #16A34A; }"
+        )
+        self.search_in.textChanged.connect(self._filter_nav)
+        self.search_in.returnPressed.connect(self._jump_first_visible)
+        self._nav_lay.addWidget(self.search_in)
+        self._nav_lay.addSpacing(6)
+
         self._nav_end_added = False
         root.addWidget(self._nav)
 
         self._stack = QStackedWidget()
         self._stack.setStyleSheet("QStackedWidget { background-color: #0F172A; border: none; }")
-        attach_smooth_stack(self._stack, duration_ms=130)
+        attach_smooth_stack(self._stack, duration_ms=140)
         root.addWidget(self._stack, 1)
 
-    def addTab(self, widget: QWidget, label: str) -> int:
-        from ..icons import svg_icon
+    def add_group(self, title: str):
+        lbl = QLabel(title)
+        lbl.setStyleSheet(
+            "font-size: 10px; font-weight: 700; color: #64748B; letter-spacing: 0.9px; "
+            "padding: 10px 8px 3px 8px; background: transparent; border: none;"
+        )
+        self._nav_lay.addWidget(lbl)
+        self._group_headers.append((lbl, []))
+
+    def add_section(self, key: str, label: str, icon_name: str, widget: QWidget, keywords: str = "") -> int:
         idx = self._stack.addWidget(widget)
         btn = QPushButton(f"  {label}")
         btn.setObjectName("NavBtn")
-        ic_name = self._ICONS[idx % len(self._ICONS)]
-        btn.setIcon(svg_icon(ic_name, "#8B95A6", 15))
+        btn.setIcon(svg_icon(icon_name, "#8B95A6", 15))
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn.setFixedHeight(36)
+        btn.setFixedHeight(34)
         btn.clicked.connect(lambda _c=False, i=idx: self.setCurrentIndex(i))
-        self._btns.append(btn)
         self._nav_lay.addWidget(btn)
+        self._entries.append({
+            "idx": idx,
+            "key": key,
+            "label": label,
+            "icon": icon_name,
+            "btn": btn,
+            "keywords": f"{label} {keywords}".lower(),
+        })
+        if self._group_headers:
+            self._group_headers[-1][1].append(idx)
         if idx == 0:
             self.setCurrentIndex(0)
         return idx
@@ -259,22 +341,40 @@ class _SettingsSidebarTabs(QWidget):
             self._nav_end_added = True
             self._nav_lay.addStretch(1)
 
+    def _filter_nav(self, text: str):
+        q = text.strip().lower()
+        vis_indices = set()
+        for e in self._entries:
+            match = (not q) or (q in e["keywords"])
+            e["btn"].setVisible(match)
+            if match:
+                vis_indices.add(e["idx"])
+        for lbl, member_idxs in self._group_headers:
+            lbl.setVisible(any(i in vis_indices for i in member_idxs))
+
+    def _jump_first_visible(self):
+        for e in self._entries:
+            if e["btn"].isVisible():
+                self.setCurrentIndex(e["idx"])
+                break
+
     def setCurrentIndex(self, idx: int):
-        from ..icons import svg_icon
-        if not (0 <= idx < len(self._btns)):
+        if not (0 <= idx < len(self._entries)):
             return
         self._stack.setCurrentIndex(idx)
-        for i, b in enumerate(self._btns):
+        for i, e in enumerate(self._entries):
             active = i == idx
+            b = e["btn"]
             b.setProperty("active", "true" if active else "false")
-            b.setIcon(svg_icon(self._ICONS[i % len(self._ICONS)], "#4ADE80" if active else "#8B95A6", 15))
+            b.setIcon(svg_icon(e["icon"], "#4ADE80" if active else "#8B95A6", 15))
             b.style().unpolish(b)
             b.style().polish(b)
+        if callable(self._on_page_changed):
+            self._on_page_changed(idx)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        w = self.width()
-        self._nav.setFixedWidth(168 if w < 960 else 208)
+        self._nav.setFixedWidth(182 if self.width() < 960 else 226)
 
     def currentIndex(self) -> int:
         return self._stack.currentIndex()
@@ -288,483 +388,111 @@ class SettingsModule(QWidget):
         super().__init__(parent)
         self._sub_data: dict = {}
         self._bill_checks: dict[str, QCheckBox] = {}
+        self._feat_checks: dict[str, QCheckBox] = {}
         self._store_raw: dict = {}
         self._loading_store_profile = False
+        self._detected_printers: list[str] = []
+
+        # Per-section top header metadata: (title, subtitle, save_label_or_None, save_callback_or_None)
+        self._section_meta: dict[int, tuple[str, str, str | None, object]] = {
+            0: ("Store Profile", "Shop name, business type, GSTIN, UPI ID, contact & regional currency", "Save Store Profile", self._save_store),
+            1: ("Features & POS", "Checkout rules, Customer UPI QR display & store modules", "Save Features && POS", self._save_features_and_qr),
+            2: ("Bills & Receipts", "Logo, thermal template, round-off rules & live paper preview", "Save Receipt Settings", self._save_receipt_settings),
+            3: ("Printers & Scanner", "58/80mm bill printer, mobile barcode scanner, sticker & A4 printers", "Save Printer Settings", self._save_local),
+            4: ("WhatsApp Alerts", "Automatic digital bills & monthly Pay Later payment reminders", "Save WhatsApp Settings", self._save_whatsapp),
+            5: ("Backup & System", "Daily automatic cloud backups, local offline database & server URL", "Save Server Settings", self._save_local),
+            6: ("Account & Security", "Your login profile, account password & manager override PIN", None, None),
+            7: ("Plan & Billing", "Active subscription status, website billing portal & past invoices", None, None),
+        }
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
+        # ── Clean Context-Aware Top Bar (ONE smart Save button per section!) ──
         top_bar = QFrame()
-        top_bar.setStyleSheet("QFrame { background: #0B1220; border-bottom: 1px solid #334155; }")
-        tb_l = QVBoxLayout(top_bar)
-        tb_l.setContentsMargins(20, 14, 20, 12)
-        hdr, actions = make_page_header(
-            "Settings",
-            "Printers, store profile, receipts, WhatsApp, security & plan",
-        )
-        actions.addWidget(make_btn("Save local", "PrimaryBtn", self._save_local))
-        actions.addWidget(make_btn("Refresh", "", self.on_show, icon_name="refresh"))
-        tb_l.addLayout(hdr)
+        top_bar.setObjectName("SettingsTopBar")
+        top_bar.setStyleSheet("QFrame#SettingsTopBar { background: #0B1220; border-bottom: 1px solid #24344F; }")
+        tb_l = QHBoxLayout(top_bar)
+        tb_l.setContentsMargins(20, 12, 20, 12)
+        tb_l.setSpacing(12)
+
+        title_v = QVBoxLayout()
+        title_v.setSpacing(2)
+        self._hdr_title = QLabel("Store Profile")
+        self._hdr_title.setStyleSheet("font-size: 16px; font-weight: 700; color: #F8FAFC; background: transparent;")
+        self._hdr_sub = QLabel("Shop name, business type, GSTIN, UPI ID, contact & regional currency")
+        self._hdr_sub.setStyleSheet("font-size: 11.5px; color: #8B95A6; background: transparent;")
+        title_v.addWidget(self._hdr_title)
+        title_v.addWidget(self._hdr_sub)
+        tb_l.addLayout(title_v, 1)
+
+        self._save_btn = make_btn("Save Store Profile", "PrimaryBtn", self._on_context_save)
+        self._save_btn.setFixedHeight(34)
+        tb_l.addWidget(self._save_btn)
+
+        refresh_btn = make_btn("Refresh", "", self.on_show, icon_name="refresh")
+        refresh_btn.setFixedHeight(34)
+        tb_l.addWidget(refresh_btn)
         root.addWidget(top_bar)
 
-        self.tabs = _SettingsSidebarTabs()
+        self.tabs = _GroupedSettingsNav(on_page_changed=self._on_section_changed)
         root.addWidget(self.tabs, 1)
 
-        # ── Tab 1: Printers & Counter (Responsive 2-Col Wide / 1-Col Narrow) ───
-        hw_sc, hw_lay = _scroll_tab(max_width=1200)
-
-        # Top quick action bar for checking printers
-        pr_bar = QHBoxLayout()
-        self.pr_count_lbl = QLabel("Click Refresh Printers to check connected USB, Office & Network printers.")
-        self.pr_count_lbl.setWordWrap(True)
-        self.pr_count_lbl.setStyleSheet("font-size: 12px; color: #94A3B8; font-weight: 600;")
-        pr_bar.addWidget(self.pr_count_lbl, 1)
-        pr_bar.addWidget(make_btn("Refresh Connected Printers", "", self._load_printers, icon_name="refresh"))
-        hw_lay.addLayout(pr_bar)
-
-        # Card 1: Mobile Scanner Pairing (Simple Single-Store Flow)
-        g_ui = QGroupBox("1. Mobile Barcode Scanner")
-        f_ui = QFormLayout(g_ui)
-        f_ui.setSpacing(8)
+        # Hidden legacy terminal name input (managed via Multi-POS Counter Manager in taskbar)
         self.terminal_in = QLineEdit("Counter 1")
         self.terminal_in.setVisible(False)
-        self.pair_badge = QLabel("Connect any employee phone running ExiDash Store App by scanning a QR code.")
-        self.pair_badge.setWordWrap(True)
-        self.pair_badge.setStyleSheet(
-            "background: #0F243D; color: #93C5FD; border: 1px solid #2563EB; "
-            "border-radius: 7px; padding: 6px 10px; font-size: 11.5px; font-weight: 600;"
+
+        # Build all 8 clean sections
+        store_page = self._build_store_profile_page()
+        features_page = self._build_features_pos_page()
+        receipts_page = self._build_receipts_page()
+        printers_page = self._build_printers_page()
+        whatsapp_page = self._build_whatsapp_page()
+        backup_page = self._build_backup_system_page()
+        account_page = self._build_account_page()
+        billing_page = self._build_billing_page()
+
+        self.tabs.add_group("STORE")
+        self.tabs.add_section(
+            "store", "Store Profile", "home", store_page,
+            "name brand gstin upi address phone email hours country currency dial code language business type",
         )
-        f_ui.addRow(self.pair_badge)
-        pair_btn_row = QHBoxLayout()
-        pair_btn_row.addWidget(make_btn("Connect Mobile Scanner (QR)", "PrimaryBtn", lambda: MobilePairingDialog(self).exec()))
-        pair_btn_row.addStretch()
-        f_ui.addRow(pair_btn_row)
-
-        def _status_pill() -> QLabel:
-            lbl = QLabel("Not checked")
-            lbl.setStyleSheet(
-                "background: #17253D; color: #94A3B8; border: 1px solid #2A3F63; "
-                "border-radius: 10px; padding: 2px 10px; font-size: 11px; font-weight: 700;"
-            )
-            return lbl
-
-        # Card 2: Receipt / Bill Printer (58mm / 80mm Thermal)
-        g_rcp = QGroupBox("2. Customer Bill / Receipt Printer (58mm / 80mm)")
-        f_rcp = QFormLayout(g_rcp)
-        f_rcp.setSpacing(8)
-        rcp_row = QHBoxLayout()
-        self.printer_cb = QComboBox(); self.printer_cb.setEditable(True)
-        self.printer_cb.setPlaceholderText("Select bill printer or tcp://IP:9100")
-        self.rcp_status_lbl = _status_pill()
-        rcp_row.addWidget(self.printer_cb, 1)
-        rcp_row.addWidget(self.rcp_status_lbl)
-        self.paper_cb = QComboBox(); self.paper_cb.addItems(["58mm", "80mm"])
-        self.auto_print_cb = QCheckBox("Print customer bill automatically after every sale")
-        self.sound_cb = QCheckBox("Play a beep sound when a barcode is scanned")
-        rcp_btns = QHBoxLayout()
-        rcp_btns.addWidget(make_btn("Print Test Bill", "", self._test_receipt, icon_name="printer"))
-        rcp_btns.addWidget(make_btn("Test Cash Drawer", "", self._test_drawer, icon_name="cash"))
-        rcp_btns.addStretch()
-        f_rcp.addRow("Bill Printer:", rcp_row)
-        f_rcp.addRow("Paper Roll Size:", self.paper_cb)
-        f_rcp.addRow("", self.auto_print_cb)
-        f_rcp.addRow("", self.sound_cb)
-        f_rcp.addRow("Quick Test:", rcp_btns)
-
-        # Card 3: Barcode & Weight Sticker Printer
-        g_lbl = QGroupBox("3. Barcode && Weight Sticker Printer")
-        f_lbl = QFormLayout(g_lbl)
-        f_lbl.setSpacing(8)
-        lbl_row = QHBoxLayout()
-        self.label_printer_cb = QComboBox(); self.label_printer_cb.setEditable(True)
-        self.label_printer_cb.setPlaceholderText("Blank = use Bill Printer")
-        self.lbl_status_lbl = _status_pill()
-        lbl_row.addWidget(self.label_printer_cb, 1)
-        lbl_row.addWidget(self.lbl_status_lbl)
-        self.label_proto_cb = QComboBox()
-        self.label_proto_cb.addItem("Auto-detect (Recommended)", "auto")
-        self.label_proto_cb.addItem("TSC / TVS / Xprinter / Godex (TSPL)", "tspl")
-        self.label_proto_cb.addItem("Zebra Label Printer (ZPL)", "zpl")
-        self.label_proto_cb.addItem("Normal Receipt Printer (ESC/POS)", "escpos")
-        lbl_btns = QHBoxLayout()
-        lbl_btns.addWidget(make_btn("Print Test Sticker", "", self._test_label, icon_name="barcode"))
-        lbl_btns.addStretch()
-        f_lbl.addRow("Sticker Printer:", lbl_row)
-        f_lbl.addRow("Printer Type:", self.label_proto_cb)
-        f_lbl.addRow("Quick Test:", lbl_btns)
-
-        # Card 4: A4 / GST Invoice Printer
-        g_a4 = QGroupBox("4. A4 / GST Invoice Printer (Office Printer)")
-        f_a4 = QFormLayout(g_a4)
-        f_a4.setSpacing(8)
-        a4_row = QHBoxLayout()
-        self.a4_printer_cb = QComboBox(); self.a4_printer_cb.setEditable(True)
-        self.a4_printer_cb.setPlaceholderText("Optional — HP / Canon / Epson office printer")
-        self.a4_status_lbl = _status_pill()
-        a4_row.addWidget(self.a4_printer_cb, 1)
-        a4_row.addWidget(self.a4_status_lbl)
-        a4_hint = QLabel("Used when printing full A4 B2B / GST invoices from Bills & Returns.")
-        a4_hint.setWordWrap(True)
-        a4_hint.setObjectName("MutedLabel")
-        f_a4.addRow("A4 Printer:", a4_row)
-        f_a4.addRow("", a4_hint)
-
-        # Card 5: Server, Auto Cloud Backup & Local PC Backup
-        g_srv = QGroupBox("5. Cloud / Local Server && Database Backups")
-        f_srv = QFormLayout(g_srv)
-        f_srv.setSpacing(8)
-        self.server_in = QLineEdit()
-        self.off_lbl = QLabel(""); self.off_lbl.setObjectName("MutedLabel")
-        self.db_path_lbl = QLabel(str(get_offline_db_path())); self.db_path_lbl.setObjectName("MutedLabel")
-        self.db_path_lbl.setWordWrap(True)
-        self.backup_status_lbl = QLabel("Auto Backup: Daily 2:30 AM IST (checking latest snapshot...)")
-        self.backup_status_lbl.setWordWrap(True)
-        self.backup_status_lbl.setStyleSheet("font-size: 11.5px; color: #94A3B8; font-weight: 600;")
-        bkp_btns = QGridLayout()
-        bkp_btns.setContentsMargins(0, 0, 0, 0)
-        bkp_btns.setSpacing(8)
-        self.btn_dl_cloud_bkp = make_btn("Download Backup (.json.gz)", "PrimaryBtn", self._download_cloud_backup)
-        self.btn_save_local_db = make_btn("Local Offline DB (.db)", "", self._backup_local_sqlite)
-        self.btn_run_srv_bkp = make_btn("Run Server Backup Now", "", self._run_server_backup_now)
-        bkp_btns.addWidget(self.btn_dl_cloud_bkp, 0, 0)
-        bkp_btns.addWidget(self.btn_save_local_db, 0, 1)
-        bkp_btns.addWidget(self.btn_run_srv_bkp, 1, 0, 1, 2)
-        f_srv.addRow("Server Address:", self.server_in)
-        f_srv.addRow("Offline Queue:", self.off_lbl)
-        f_srv.addRow("Local DB File:", self.db_path_lbl)
-        f_srv.addRow("Auto Backup:", self.backup_status_lbl)
-        f_srv.addRow("Backup Actions:", bkp_btns)
-
-        # Card 6: Dynamic UPI QR Display Targets
-        g_qr = QGroupBox("6. Dynamic UPI QR Display Targets")
-        f_qr = QVBoxLayout(g_qr)
-        f_qr.setSpacing(8)
-        self.qr_pos_popup_cb = QCheckBox("Show Dynamic UPI QR popup on this POS screen during checkout")
-        self.qr_store_app_cb = QCheckBox("Push live bill && Dynamic QR to paired Store App / counter device")
-        self.qr_cust_win_cb = QCheckBox("Auto-open 2nd-screen Customer Display window on POS launch")
-        self.qr_split_auto_cb = QCheckBox("Auto-show Dynamic QR when Split payment has UPI > 0")
-        qr_hint = QLabel(
-            "Scanning a Dynamic UPI QR pre-fills the exact payable or split amount in GPay, PhonePe, Paytm & BHIM. "
-            "Cashier still confirms receipt after checking payment (unless a payment gateway webhook is connected)."
+        self.tabs.add_section(
+            "features", "Features && POS", "grid", features_page,
+            "modules loose weight scale bin rack expiry category brand pay later credit cheque loyalty qr display customer display mobile required",
         )
-        qr_hint.setWordWrap(True)
-        qr_hint.setObjectName("MutedLabel")
-        qr_btns = QHBoxLayout()
-        qr_btns.addWidget(make_btn("Open Customer Display", "", self._open_customer_display))
-        qr_btns.addWidget(make_btn("Save Display Rules", "PrimaryBtn", self._save_qr_display_rules))
-        qr_btns.addStretch()
-        f_qr.addWidget(self.qr_pos_popup_cb)
-        f_qr.addWidget(self.qr_store_app_cb)
-        f_qr.addWidget(self.qr_cust_win_cb)
-        f_qr.addWidget(self.qr_split_auto_cb)
-        f_qr.addWidget(qr_hint)
-        f_qr.addLayout(qr_btns)
-
-        hw_lay.addWidget(_ResponsiveGrid([
-            (g_ui, False),
-            (g_rcp, False),
-            (g_lbl, False),
-            (g_a4, False),
-            (g_srv, False),
-            (g_qr, False),
-        ], breakpoint=920, spacing=18))
-
-        sv_row = QHBoxLayout()
-        sv_row.addStretch()
-        sv_row.addWidget(make_btn("Save Printers && Counter Settings", "", self._save_local))
-        hw_lay.addLayout(sv_row)
-        hw_lay.addStretch()
-
-        for cb in (self.printer_cb, self.label_printer_cb, self.a4_printer_cb):
-            cb.currentTextChanged.connect(lambda _: self._update_printer_status_pills())
-
-        self.tabs.addTab(hw_sc, "Printers && Counter")
-
-        # ── Tab 2: Store Profile (Centered + Compact Paired Fields) ──────────
-        st_sc, st_lay = _scroll_tab(max_width=1060)
-        g_st = QGroupBox("Store Identity, Contact && Operating Hours (Synced to Server)")
-        f_st_grid = QGridLayout(g_st)
-        f_st_grid.setSpacing(10)
-        f_st_grid.setContentsMargins(16, 16, 16, 16)
-        self.st_name = QLineEdit()
-        self.st_code = QLineEdit(); self.st_code.setPlaceholderText("e.g. SS01")
-        self.st_brand = QLineEdit()
-        self.st_profile_cb = QComboBox()
-        for code, lbl in BUSINESS_PROFILES:
-            self.st_profile_cb.addItem(lbl, code)
-        self.st_addr = QLineEdit()
-        self.st_gst = QLineEdit()
-        self.st_gst.setPlaceholderText("Optional — blank hides GSTIN line")
-        self.st_upi = QLineEdit()
-        self.st_upi.setPlaceholderText("e.g. storename@upi")
-        self.st_phone = QLineEdit(); self.st_phone.setPlaceholderText("Support helpline on receipts")
-        self.st_email = QLineEdit(); self.st_email.setPlaceholderText("support@yourstore.com")
-        self.st_web = QLineEdit(); self.st_web.setPlaceholderText("https://yourstore.com")
-        hrs_row = QHBoxLayout()
-        self.st_open = QLineEdit(); self.st_open.setPlaceholderText("09:00")
-        self.st_close = QLineEdit(); self.st_close.setPlaceholderText("22:00")
-        hrs_row.addWidget(self.st_open, 1)
-        hrs_row.addWidget(QLabel("to"))
-        hrs_row.addWidget(self.st_close, 1)
-
-        # Country / Region, Phone Dial Code, Currency & Language (Multi-Country Ready!)
-        self.st_country_cb = QComboBox()
-        for iso, lbl, _dial, _sym, _cur, _md in COUNTRY_PRESETS:
-            self.st_country_cb.addItem(lbl, iso)
-        self.st_country_cb.currentIndexChanged.connect(self._on_country_changed)
-        self.st_dial_in = QLineEdit("+91")
-        self.st_dial_in.setPlaceholderText("+91 / +971 / +1 / +44")
-        self.st_curr_sym_in = QLineEdit("₹")
-        self.st_curr_sym_in.setPlaceholderText("₹ / $ / £ / AED ")
-        self.st_phone_min_spin = QSpinBox()
-        self.st_phone_min_spin.setRange(7, 12)
-        self.st_phone_min_spin.setValue(10)
-        self.st_phone_min_spin.setSuffix(" digits")
-        self.st_lang_cb = QComboBox()
-        for lcode, llbl in LANGUAGE_OPTIONS:
-            self.st_lang_cb.addItem(llbl, lcode)
-        self.st_lang_cb.setToolTip("Currently English only; more languages will be added in future updates.")
-        reg_dial_row = QHBoxLayout()
-        reg_dial_row.setSpacing(6)
-        reg_dial_row.addWidget(self.st_dial_in, 1)
-        reg_dial_row.addWidget(self.st_phone_min_spin, 1)
-        reg_curr_row = QHBoxLayout()
-        reg_curr_row.setSpacing(6)
-        reg_curr_row.addWidget(self.st_curr_sym_in, 1)
-        reg_curr_row.addWidget(self.st_lang_cb, 2)
-        self.st_wt_prefix_in = QLineEdit("20")
-        self.st_wt_prefix_in.setMaxLength(2)
-        self.st_wt_prefix_in.setFixedWidth(72)
-        self.st_wt_prefix_in.setPlaceholderText("20")
-        self.st_wt_prefix_in.setToolTip("2-digit prefix printed by your weighing scale (default: 20)")
-        self.st_wt_prefix_in.setEnabled(False)
-        self._feat_checks: dict[str, QCheckBox] = {}
-        self._loading_store_profile = False
-
-        def _field_box(title: str, widget_or_layout) -> QWidget:
-            box = QWidget()
-            bl = QVBoxLayout(box)
-            bl.setContentsMargins(0, 0, 0, 0)
-            bl.setSpacing(4)
-            lb = QLabel(title)
-            lb.setStyleSheet("font-size: 11.5px; font-weight: 600; color: #94A3B8;")
-            bl.addWidget(lb)
-            if isinstance(widget_or_layout, QWidget):
-                bl.addWidget(widget_or_layout)
-            else:
-                bl.addLayout(widget_or_layout)
-            return box
-
-        f_st_grid.addWidget(_field_box("Store Name *", self.st_name), 0, 0)
-        f_st_grid.addWidget(_field_box("Short Code", self.st_code), 0, 1)
-        f_st_grid.addWidget(_field_box("Receipt Brand Name", self.st_brand), 1, 0)
-        f_st_grid.addWidget(_field_box("Business Type (auto-presets features)", self.st_profile_cb), 1, 1)
-        f_st_grid.addWidget(_field_box("GSTIN", self.st_gst), 2, 0)
-        f_st_grid.addWidget(_field_box("UPI ID (for POS QR)", self.st_upi), 2, 1)
-        f_st_grid.addWidget(_field_box("Support Phone", self.st_phone), 3, 0)
-        f_st_grid.addWidget(_field_box("Support Email", self.st_email), 3, 1)
-        f_st_grid.addWidget(_field_box("Website URL", self.st_web), 4, 0)
-        f_st_grid.addWidget(_field_box("Operating Hours", hrs_row), 4, 1)
-        f_st_grid.addWidget(_field_box("Country / Region", self.st_country_cb), 5, 0)
-        f_st_grid.addWidget(_field_box("Default Phone Dial Code && Min Digits", reg_dial_row), 5, 1)
-        f_st_grid.addWidget(_field_box("Currency Symbol && App Language", reg_curr_row), 6, 0)
-        f_st_grid.addWidget(_field_box("Address *", self.st_addr), 6, 1)
-        f_st_grid.setColumnStretch(0, 1)
-        f_st_grid.setColumnStretch(1, 1)
-        st_lay.addWidget(g_st)
-
-        # Business-Type Feature Matrix Card (Auto-preset by Store Type + Manual Override)
-        g_ft = QGroupBox("Store Type Modules && Feature Toggles")
-        ft_v = QVBoxLayout(g_ft)
-        ft_v.setContentsMargins(16, 16, 16, 16)
-        ft_v.setSpacing(10)
-
-        ft_top = QHBoxLayout()
-        self.feat_preset_note = QLabel(
-            "Changing Business Type automatically enables only the tabs, labels, and checkout tools suited for your store. "
-            "You can also override any individual toggle below."
+        self.tabs.add_section(
+            "receipts", "Bills && Receipts", "receipt", receipts_page,
+            "logo template invoice prefix round off paise footer return policy thermal preview print",
         )
-        self.feat_preset_note.setWordWrap(True)
-        self.feat_preset_note.setObjectName("MutedLabel")
-        ft_top.addWidget(self.feat_preset_note, 1)
-        ft_top.addWidget(make_btn("Reset to Preset", "", self._apply_business_preset))
-        ft_v.addLayout(ft_top)
 
-        ft_grid = QGridLayout()
-        ft_grid.setHorizontalSpacing(24)
-        ft_grid.setVerticalSpacing(10)
-        for idx, (fkey, flabel, fdesc) in enumerate(FEATURE_DEFS):
-            wrap = QWidget()
-            wl = QVBoxLayout(wrap)
-            wl.setContentsMargins(0, 0, 0, 0)
-            wl.setSpacing(1)
-            cb = QCheckBox(flabel.replace("&", "&&"))
-            cb.setStyleSheet("font-weight: 600;")
-            ds = QLabel(fdesc)
-            ds.setWordWrap(True)
-            ds.setStyleSheet("font-size: 11px; color: #64748B; padding-left: 24px;")
-            wl.addWidget(cb)
-            wl.addWidget(ds)
-            self._feat_checks[fkey] = cb
-            ft_grid.addWidget(wrap, idx // 2, idx % 2)
-        ft_grid.setColumnStretch(0, 1)
-        ft_grid.setColumnStretch(1, 1)
-        ft_v.addLayout(ft_grid)
-
-        # Keep legacy attributes pointing to the unified checkboxes inside Store Type Feature Matrix
-        self.st_bins_cb = self._feat_checks["bin_tracking"]
-        self.st_loose_cb = self._feat_checks["loose_items"]
-
-        pfx_row = QHBoxLayout()
-        pfx_lbl = QLabel("Weighing Scale Barcode Prefix (2 digits):")
-        pfx_lbl.setStyleSheet("font-size: 12px; color: #94A3B8; font-weight: 600;")
-        pfx_row.addWidget(pfx_lbl)
-        pfx_row.addWidget(self.st_wt_prefix_in)
-        pfx_row.addStretch()
-        ft_v.addLayout(pfx_row)
-
-        self._feat_checks["weighing_scale_prefix"].toggled.connect(self.st_wt_prefix_in.setEnabled)
-        self.st_loose_cb.toggled.connect(
-            lambda on: (
-                self._feat_checks["weighing_scale_prefix"].setChecked(False)
-                if not on
-                else None
-            )
+        self.tabs.add_group("DEVICES & ALERTS")
+        self.tabs.add_section(
+            "printers", "Printers && Scanner", "printer", printers_page,
+            "bill thermal 58mm 80mm cash drawer beep auto print sticker label tspl zpl a4 office mobile qr scanner",
         )
-        self.st_profile_cb.currentIndexChanged.connect(self._on_business_profile_changed)
-        st_lay.addWidget(g_ft)
-
-        st_btns = QHBoxLayout()
-        st_btns.addStretch()
-        st_btns.addWidget(make_btn("Save Store Profile", "PrimaryBtn", self._save_store))
-        st_lay.addLayout(st_btns)
-        st_lay.addStretch()
-        self.tabs.addTab(st_sc, "Store Profile")
-
-        # ── Tab 3: Bills & Receipts (Controls + Live Visual Template Preview) ──
-        rc_tab = QWidget()
-        rc_outer = QHBoxLayout(rc_tab)
-        rc_outer.setContentsMargins(0, 0, 0, 0)
-        rc_outer.setSpacing(0)
-
-        rc_sc, rc_lay = _scroll_tab()
-        g_rc = QGroupBox("Invoice Numbering && Receipt Layout")
-        f_rc = QFormLayout(g_rc)
-        f_rc.setSpacing(10)
-        self.st_prefix = QLineEdit(); self.st_prefix.setPlaceholderText("Auto from store name (e.g. RS01, MRS)")
-        self.bill_tpl_cb = QComboBox()
-        for code, lbl in BILL_TEMPLATES:
-            self.bill_tpl_cb.addItem(lbl, code)
-
-        # Optional Top Store Logo Image Picker (monochrome raster printed on thermal bills)
-        logo_row = QHBoxLayout()
-        self.logo_preview = QLabel("No logo")
-        self.logo_preview.setFixedSize(96, 44)
-        self.logo_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.logo_preview.setStyleSheet(
-            "background: #FFFFFF; color: #64748B; border: 1px dashed #64748B; border-radius: 6px; font-size: 10px;"
+        self.tabs.add_section(
+            "whatsapp", "WhatsApp Alerts", "bell", whatsapp_page,
+            "whatsapp meta api token digital bill pay later monthly reminder schedule",
         )
-        self.logo_path_lbl = QLabel("No image selected")
-        self.logo_path_lbl.setStyleSheet("font-size: 11px; color: #94A3B8;")
-        logo_row.addWidget(self.logo_preview)
-        logo_row.addWidget(self.logo_path_lbl, 1)
-        logo_row.addWidget(make_btn("Choose Logo…", "", self._pick_logo))
-        logo_row.addWidget(make_btn("Remove", "", self._clear_logo))
-        self._refresh_logo_preview(load_config().get("receipt_logo_path") or "")
 
-        self.round_off_cb = QCheckBox("Enable Bill Round-Off (round paise to whole ₹)")
-        self.round_off_cb.setChecked(True)
-        self.round_mode_cb = QComboBox()
-        self.round_mode_cb.addItem("Nearest ₹1 (₹19.50 → ₹20, ₹19.49 → ₹19)", "NEAREST")
-        self.round_mode_cb.addItem("Always Down / Floor (₹19.85 → ₹19)", "FLOOR")
-        self.round_mode_cb.addItem("Always Up / Ceil (₹19.15 → ₹20)", "CEIL")
-        self.round_off_cb.toggled.connect(lambda on: self.round_mode_cb.setEnabled(on))
-        self.st_footer = QLineEdit()
-        self.st_policy = QPlainTextEdit()
-        self.st_policy.setFixedHeight(68)
-        f_rc.addRow("Invoice Prefix:", self.st_prefix)
-        f_rc.addRow("Bill Template:", self.bill_tpl_cb)
-        f_rc.addRow("Top Store Logo:", logo_row)
-        f_rc.addRow("Paise Round-Off:", self.round_off_cb)
-        f_rc.addRow("Round-Off Rule:", self.round_mode_cb)
-        f_rc.addRow("Receipt Footer:", self.st_footer)
-        f_rc.addRow("Return Policy Text:", self.st_policy)
-        rc_lay.addWidget(g_rc)
+        self.tabs.add_group("SYSTEM & ACCOUNT")
+        self.tabs.add_section(
+            "backup", "Backup && System", "inbox", backup_page,
+            "cloud daily backup download sqlite offline database server url address",
+        )
+        self.tabs.add_section(
+            "account", "Account && Security", "shield", account_page,
+            "password manager override pin profile login user",
+        )
+        self.tabs.add_section(
+            "billing", "Plan && Billing", "card", billing_page,
+            "subscription trial renew razorpay stripe invoice portal website",
+        )
+        self.tabs.finish_nav()
 
-        g_vis = QGroupBox("Receipt Field Visibility")
-        vg = QGridLayout(g_vis)
-        vg.setHorizontalSpacing(24)
-        vg.setVerticalSpacing(8)
-        for idx, (key, lbl) in enumerate(BILL_CONFIG_FLAGS):
-            cb = QCheckBox(lbl)
-            cb.setChecked(True)
-            self._bill_checks[key] = cb
-            vg.addWidget(cb, idx // 2, idx % 2)
-        rc_lay.addWidget(g_vis)
-
-        # Dedicated Checkout Customer Rules (synced live with Store Profile & POS Billing)
-        g_cust_rules = QGroupBox("Checkout Customer Rules (Cash / UPI / Card / Cheque)")
-        cr_v = QVBoxLayout(g_cust_rules)
-        cr_v.setSpacing(6)
-        self.rc_req_phone_cb = QCheckBox("Require Customer Mobile Number (10 digits) on all bills")
-        self.rc_req_phone_cb.setStyleSheet("font-weight: 600;")
-        self.rc_req_name_cb = QCheckBox("Require Customer Name on all bills")
-        self.rc_req_name_cb.setStyleSheet("font-weight: 600;")
-        cr_note = QLabel("Note: Registered Pay Later account + mobile number is always mandatory for Pay Later / Split Pay Later.")
-        cr_note.setWordWrap(True)
-        cr_note.setStyleSheet("font-size: 11px; color: #94A3B8;")
-        cr_v.addWidget(self.rc_req_phone_cb)
-        cr_v.addWidget(self.rc_req_name_cb)
-        cr_v.addWidget(cr_note)
-        rc_lay.addWidget(g_cust_rules)
-
-        # Keep Store Profile & Bills/Receipts checkboxes bidirectionally in sync
-        if "require_customer_phone" in self._feat_checks:
-            self._feat_checks["require_customer_phone"].toggled.connect(self.rc_req_phone_cb.setChecked)
-            self.rc_req_phone_cb.toggled.connect(self._feat_checks["require_customer_phone"].setChecked)
-        if "require_customer_name" in self._feat_checks:
-            self._feat_checks["require_customer_name"].toggled.connect(self.rc_req_name_cb.setChecked)
-            self.rc_req_name_cb.toggled.connect(self._feat_checks["require_customer_name"].setChecked)
-
-        rc_btns = QHBoxLayout()
-        rc_btns.addStretch()
-        rc_btns.addWidget(make_btn("Save Receipt Settings", "PrimaryBtn", self._save_receipt_settings))
-        rc_lay.addLayout(rc_btns)
-        rc_lay.addStretch()
-        rc_outer.addWidget(rc_sc, 1)
-
-        rc_div = QFrame()
-        rc_div.setObjectName("HairlineV")
-        rc_outer.addWidget(rc_div)
-
-        # Right Column: Live Thermal Receipt Template Preview
-        pv_scroll = QScrollArea()
-        pv_scroll.setWidgetResizable(True)
-        pv_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        pv_scroll.setFixedWidth(346)
-        pv_host = QFrame()
-        pv_host.setObjectName("FlatPaneAlt")
-        pv_lay = QVBoxLayout(pv_host)
-        pv_lay.setContentsMargins(10, 8, 10, 12)
-        pv_lay.setSpacing(10)
-        pv_hdr = QLabel("Live Thermal Bill Preview")
-        pv_hdr.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        pv_hdr.setStyleSheet("font-size: 13px; font-weight: 700; color: #F1F5F9;")
-        pv_sub = QLabel("Updates instantly as you change template, logo or toggles")
-        pv_sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        pv_sub.setWordWrap(True)
-        pv_sub.setStyleSheet("font-size: 10.5px; color: #94A3B8;")
-        pv_lay.addWidget(pv_hdr)
-        pv_lay.addWidget(pv_sub)
-        self.rc_preview = ThermalReceiptPreview()
-        pv_lay.addWidget(self.rc_preview, 0, Qt.AlignmentFlag.AlignHCenter)
-        pv_lay.addWidget(make_btn("Test Print This Template", "SuccessBtn", self._test_receipt_template, icon_name="printer"))
-        pv_lay.addStretch()
-        pv_scroll.setWidget(pv_host)
-        rc_outer.addWidget(pv_scroll)
-
-        # Hook live preview signals
+        # Wire live thermal receipt preview updates now that both Store Profile & Receipts inputs exist
         self.bill_tpl_cb.currentIndexChanged.connect(lambda _: self._update_receipt_preview())
         self.round_off_cb.toggled.connect(lambda _: self._update_receipt_preview())
         for inp in (self.st_name, self.st_brand, self.st_addr, self.st_phone, self.st_gst, self.st_code, self.st_prefix, self.st_footer):
@@ -774,14 +502,583 @@ class SettingsModule(QWidget):
             cb.toggled.connect(lambda _: self._update_receipt_preview())
         self._update_receipt_preview()
 
-        self.tabs.addTab(rc_tab, "Bills && Receipts")
+        self._on_section_changed(0)
 
-        # ── Tab 4: WhatsApp Business API ─────────────────────────────────────
-        wa_sc, wa_lay = _scroll_tab(max_width=1180)
-        g_wa = QGroupBox("Server-Side WhatsApp Business API (Zero Manual Forwarding)")
-        f_wa = QFormLayout(g_wa)
-        f_wa.setSpacing(10)
-        self.wa_enabled_cb = QCheckBox("Enable WhatsApp Business API integration")
+    # ── Navigation Helpers (Supports Named Keys & Legacy Indices Cleanly) ────
+    def open_section(self, key: str):
+        idx = SECTION_INDEX.get(str(key or "").lower().strip(), 0)
+        self.tabs.setCurrentIndex(idx)
+        if idx == SECTION_INDEX["billing"]:
+            self._load_subscription()
+
+    def open_billing_tab(self):
+        self.open_section("billing")
+
+    def _on_section_changed(self, idx: int):
+        title, sub, save_lbl, _cb = self._section_meta.get(idx, ("Settings", "", None, None))
+        self._hdr_title.setText(title)
+        self._hdr_sub.setText(sub)
+        if save_lbl:
+            self._save_btn.setText(save_lbl)
+            self._save_btn.show()
+        else:
+            self._save_btn.hide()
+
+    def _on_context_save(self):
+        idx = self.tabs.currentIndex()
+        meta = self._section_meta.get(idx)
+        if meta and callable(meta[3]):
+            meta[3]()
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # SECTION 0: STORE PROFILE (Clean Identity, Tax, Contact & Regional Setup)
+    # ══════════════════════════════════════════════════════════════════════════
+    def _build_store_profile_page(self) -> QWidget:
+        sc = _SettingsScroll()
+        lay = sc.body_layout
+
+        # Card 1: Shop Identity & Payments
+        c1, b1 = _make_card(
+            "Shop Identity & Payments",
+            "Printed on customer bills, digital invoices, and Dynamic UPI QR codes.",
+        )
+        g1 = QGridLayout()
+        g1.setHorizontalSpacing(14)
+        g1.setVerticalSpacing(12)
+
+        self.st_name = QLineEdit()
+        self.st_name.setPlaceholderText("e.g. Sharma Super Mart")
+        self.st_brand = QLineEdit()
+        self.st_brand.setPlaceholderText("Brand name shown on top of receipts")
+        self.st_code = QLineEdit()
+        self.st_code.setPlaceholderText("e.g. SSM1")
+        self.st_profile_cb = QComboBox()
+        for code, lbl in BUSINESS_PROFILES:
+            self.st_profile_cb.addItem(lbl, code)
+        self.st_gst = QLineEdit()
+        self.st_gst.setPlaceholderText("Optional — leave blank if not GST registered")
+        self.st_upi = QLineEdit()
+        self.st_upi.setPlaceholderText("e.g. yourshop@okicici (used for Dynamic UPI QR)")
+
+        g1.addWidget(_make_field("Store Name *", self.st_name), 0, 0)
+        g1.addWidget(_make_field("Receipt Brand Name", self.st_brand), 0, 1)
+        g1.addWidget(_make_field("Store Business Type", self.st_profile_cb), 1, 0)
+        g1.addWidget(_make_field("Store Short Code", self.st_code), 1, 1)
+        g1.addWidget(_make_field("GSTIN (Optional)", self.st_gst), 2, 0)
+        g1.addWidget(_make_field("Store UPI ID (for POS QR)", self.st_upi), 2, 1)
+        g1.setColumnStretch(0, 1)
+        g1.setColumnStretch(1, 1)
+        b1.addLayout(g1)
+        lay.addWidget(c1)
+
+        # Card 2: Contact, Address & Hours
+        c2, b2 = _make_card(
+            "Contact Details & Store Hours",
+            "Customer helpline and address shown on receipts and PDFs.",
+        )
+        g2 = QGridLayout()
+        g2.setHorizontalSpacing(14)
+        g2.setVerticalSpacing(12)
+
+        self.st_phone = QLineEdit()
+        self.st_phone.setPlaceholderText("Support helpline phone number")
+        self.st_email = QLineEdit()
+        self.st_email.setPlaceholderText("support@yourstore.com")
+        self.st_web = QLineEdit()
+        self.st_web.setPlaceholderText("https://yourstore.com")
+        hrs_row = QHBoxLayout()
+        hrs_row.setSpacing(8)
+        self.st_open = QLineEdit()
+        self.st_open.setPlaceholderText("09:00")
+        self.st_close = QLineEdit()
+        self.st_close.setPlaceholderText("22:00")
+        hrs_row.addWidget(self.st_open, 1)
+        to_lbl = QLabel("to")
+        to_lbl.setStyleSheet("color: #64748B; background: transparent;")
+        hrs_row.addWidget(to_lbl)
+        hrs_row.addWidget(self.st_close, 1)
+        self.st_addr = QLineEdit()
+        self.st_addr.setPlaceholderText("Full shop street address & city")
+
+        g2.addWidget(_make_field("Support Phone", self.st_phone), 0, 0)
+        g2.addWidget(_make_field("Support Email", self.st_email), 0, 1)
+        g2.addWidget(_make_field("Website URL", self.st_web), 1, 0)
+        g2.addWidget(_make_field("Operating Hours", hrs_row), 1, 1)
+        g2.addWidget(_make_field("Shop Address *", self.st_addr), 2, 0, 1, 2)
+        g2.setColumnStretch(0, 1)
+        g2.setColumnStretch(1, 1)
+        b2.addLayout(g2)
+        lay.addWidget(c2)
+
+        # Card 3: Country, Phone Code, Currency & Language
+        c3, b3 = _make_card(
+            "Country, Currency & Regional Format",
+            "Sets default phone dial code, currency symbol, and billing formats across your store.",
+        )
+        g3 = QGridLayout()
+        g3.setHorizontalSpacing(14)
+        g3.setVerticalSpacing(12)
+
+        self.st_country_cb = QComboBox()
+        for iso, lbl, _dial, _sym, _cur, _md in COUNTRY_PRESETS:
+            self.st_country_cb.addItem(lbl, iso)
+        self.st_country_cb.currentIndexChanged.connect(self._on_country_changed)
+
+        self.st_dial_in = QLineEdit("+91")
+        self.st_dial_in.setPlaceholderText("+91 / +971 / +1")
+        self.st_phone_min_spin = QSpinBox()
+        self.st_phone_min_spin.setRange(7, 12)
+        self.st_phone_min_spin.setValue(10)
+        self.st_phone_min_spin.setSuffix(" digits")
+        dial_row = QHBoxLayout()
+        dial_row.setSpacing(8)
+        dial_row.addWidget(self.st_dial_in, 1)
+        dial_row.addWidget(self.st_phone_min_spin, 1)
+
+        self.st_curr_sym_in = QLineEdit("₹")
+        self.st_curr_sym_in.setPlaceholderText("₹ / $ / £ / AED ")
+        self.st_lang_cb = QComboBox()
+        for lcode, llbl in LANGUAGE_OPTIONS:
+            self.st_lang_cb.addItem(llbl, lcode)
+        self.st_lang_cb.setToolTip("English is currently the default language; more languages coming soon.")
+        curr_row = QHBoxLayout()
+        curr_row.setSpacing(8)
+        curr_row.addWidget(self.st_curr_sym_in, 1)
+        curr_row.addWidget(self.st_lang_cb, 2)
+
+        g3.addWidget(_make_field("Country / Region", self.st_country_cb), 0, 0)
+        g3.addWidget(_make_field("Default Phone Dial Code & Min Digits", dial_row), 0, 1)
+        g3.addWidget(_make_field("Currency Symbol & App Language", curr_row), 1, 0, 1, 2)
+        g3.setColumnStretch(0, 1)
+        g3.setColumnStretch(1, 1)
+        b3.addLayout(g3)
+        lay.addWidget(c3)
+
+        lay.addStretch(1)
+        return sc
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # SECTION 1: FEATURES & POS (Grouped Modules, Checkout Rules & QR Display)
+    # ══════════════════════════════════════════════════════════════════════════
+    def _build_features_pos_page(self) -> QWidget:
+        sc = _SettingsScroll()
+        lay = sc.body_layout
+
+        # Top Store-Type Preset Bar
+        preset_bar = QFrame()
+        preset_bar.setObjectName("PresetStrip")
+        preset_bar.setStyleSheet(
+            "QFrame#PresetStrip { background: #10241A; border: 1px solid #1E4D31; border-radius: 10px; }"
+        )
+        pl = QHBoxLayout(preset_bar)
+        pl.setContentsMargins(16, 10, 14, 10)
+        pl.setSpacing(12)
+        self.feat_preset_note = QLabel(
+            "Features automatically match your Store Business Type. Turn any toggle ON or OFF below."
+        )
+        self.feat_preset_note.setWordWrap(True)
+        self.feat_preset_note.setStyleSheet("font-size: 12px; font-weight: 600; color: #86EFAC; background: transparent;")
+        pl.addWidget(self.feat_preset_note, 1)
+        pl.addWidget(make_btn("Reset to Store Defaults", "", self._apply_business_preset))
+        lay.addWidget(preset_bar)
+
+        def _add_feature_grid(body_lay: QVBoxLayout, keys: tuple[str, ...]):
+            grid = QGridLayout()
+            grid.setHorizontalSpacing(22)
+            grid.setVerticalSpacing(10)
+            for idx, fkey in enumerate(keys):
+                if fkey not in _FEAT_MAP:
+                    continue
+                flabel, fdesc = _FEAT_MAP[fkey]
+                row_w, cb = _make_toggle_row(flabel, fdesc)
+                self._feat_checks[fkey] = cb
+                grid.addWidget(row_w, idx // 2, idx % 2)
+            grid.setColumnStretch(0, 1)
+            grid.setColumnStretch(1, 1)
+            body_lay.addLayout(grid)
+
+        # Card 1: Counter & Checkout Rules
+        c_chk, b_chk = _make_card(
+            "Counter & Checkout Rules",
+            "Control mandatory customer info, payment modes, and loyalty rewards during POS billing.",
+        )
+        _add_feature_grid(b_chk, _CHECKOUT_FEAT_KEYS)
+        lay.addWidget(c_chk)
+
+        # Card 2: Customer UPI QR Display (moved here from Printers where it belongs!)
+        open_disp_btn = make_btn("Open Customer Display", "", self._open_customer_display)
+        c_qr, b_qr = _make_card(
+            "Customer UPI QR Display",
+            "Choose where the Dynamic UPI QR code appears so customers can scan exact bill amounts.",
+            right_widget=open_disp_btn,
+        )
+        qr_grid = QGridLayout()
+        qr_grid.setHorizontalSpacing(22)
+        qr_grid.setVerticalSpacing(8)
+        r1, self.qr_pos_popup_cb = _make_toggle_row("Show UPI QR popup on POS screen", "Displays a scannable QR card right on the billing counter screen")
+        r2, self.qr_store_app_cb = _make_toggle_row("Push live bill & QR to paired Store App", "Shows live cart & UPI QR on a customer-facing counter phone/tablet")
+        r3, self.qr_cust_win_cb = _make_toggle_row("Auto-open 2nd-screen Customer Display", "Opens dedicated second-monitor display automatically when POS launches")
+        r4, self.qr_split_auto_cb = _make_toggle_row("Auto-show QR on Split UPI bills", "Pops up Dynamic QR automatically whenever Split payment includes UPI")
+        qr_grid.addWidget(r1, 0, 0)
+        qr_grid.addWidget(r2, 0, 1)
+        qr_grid.addWidget(r3, 1, 0)
+        qr_grid.addWidget(r4, 1, 1)
+        qr_grid.setColumnStretch(0, 1)
+        qr_grid.setColumnStretch(1, 1)
+        b_qr.addLayout(qr_grid)
+        lay.addWidget(c_qr)
+
+        # Card 3: Inventory & Catalog Modules
+        c_mod, b_mod = _make_card(
+            "Inventory & Catalog Modules",
+            "Enable only the inventory tools your shop uses — turning OFF unused modules keeps every screen cleaner.",
+        )
+        _add_feature_grid(b_mod, _CORE_MODULE_FEAT_KEYS)
+        b_mod.addWidget(_hairline())
+
+        self.st_wt_prefix_in = QLineEdit("20")
+        self.st_wt_prefix_in.setMaxLength(2)
+        self.st_wt_prefix_in.setFixedWidth(72)
+        self.st_wt_prefix_in.setPlaceholderText("20")
+        self.st_wt_prefix_in.setToolTip("2-digit prefix printed by your weighing scale (default: 20)")
+        self.st_wt_prefix_in.setEnabled(False)
+        pfx_row = QHBoxLayout()
+        pfx_row.setSpacing(10)
+        pfx_lbl = QLabel("Weighing Scale Barcode Prefix (2 digits):")
+        pfx_lbl.setStyleSheet("font-size: 12px; color: #94A3B8; font-weight: 600; background: transparent;")
+        pfx_row.addWidget(pfx_lbl)
+        pfx_row.addWidget(self.st_wt_prefix_in)
+        pfx_row.addStretch()
+        b_mod.addLayout(pfx_row)
+        lay.addWidget(c_mod)
+
+        # Card 4: Other Store-Type Tools (Collapsible so Grocery shops don't see Apparel/Pharmacy clutter!)
+        self._vert_toggle_btn = make_btn("▸ Show Apparel / Pharmacy / Electronics Tools", "", self._toggle_other_verticals)
+        self._vert_toggle_btn.setStyleSheet(
+            "QPushButton { background: transparent; border: none; color: #94A3B8; font-size: 12px; "
+            "font-weight: 600; text-align: left; padding: 4px 2px; }"
+            "QPushButton:hover { color: #F8FAFC; }"
+        )
+        lay.addWidget(self._vert_toggle_btn)
+
+        self._other_vert_card, b_vert = _make_card(
+            "Specialized Store-Type Tools",
+            "Apparel hang-tags, Pharmacy Rx notes, and Electronics serial/IMEI modes (auto-enabled by Store Type).",
+        )
+        _add_feature_grid(b_vert, _OTHER_VERTICAL_FEAT_KEYS)
+        self._other_vert_card.hide()
+        lay.addWidget(self._other_vert_card)
+
+        # Legacy aliases + signal wiring
+        self.st_bins_cb = self._feat_checks["bin_tracking"]
+        self.st_loose_cb = self._feat_checks["loose_items"]
+        self._feat_checks["weighing_scale_prefix"].toggled.connect(self.st_wt_prefix_in.setEnabled)
+        self.st_loose_cb.toggled.connect(
+            lambda on: self._feat_checks["weighing_scale_prefix"].setChecked(False) if not on else None
+        )
+        self.st_profile_cb.currentIndexChanged.connect(self._on_business_profile_changed)
+
+        lay.addStretch(1)
+        return sc
+
+    def _toggle_other_verticals(self):
+        vis = not self._other_vert_card.isVisible()
+        self._other_vert_card.setVisible(vis)
+        self._vert_toggle_btn.setText(
+            "▾ Hide Apparel / Pharmacy / Electronics Tools"
+            if vis
+            else "▸ Show Apparel / Pharmacy / Electronics Tools"
+        )
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # SECTION 2: BILLS & RECEIPTS (Clean Left Controls + Live Thermal Paper Preview)
+    # ══════════════════════════════════════════════════════════════════════════
+    def _build_receipts_page(self) -> QWidget:
+        rc_tab = QWidget()
+        rc_outer = QHBoxLayout(rc_tab)
+        rc_outer.setContentsMargins(0, 0, 0, 0)
+        rc_outer.setSpacing(0)
+
+        rc_sc = _SettingsScroll()
+        rc_lay = rc_sc.body_layout
+
+        # Card 1: Branding, Template & Round-Off
+        c_tpl, b_tpl = _make_card(
+            "Invoice Numbering, Logo & Layout",
+            "Customize how printed 58mm/80mm receipts and digital bills look.",
+        )
+        g_rc = QGridLayout()
+        g_rc.setHorizontalSpacing(14)
+        g_rc.setVerticalSpacing(12)
+
+        self.st_prefix = QLineEdit()
+        self.st_prefix.setPlaceholderText("Auto from store name (e.g. BRS)")
+        self.bill_tpl_cb = QComboBox()
+        for code, lbl in BILL_TEMPLATES:
+            self.bill_tpl_cb.addItem(lbl, code)
+
+        g_rc.addWidget(_make_field("Invoice Prefix", self.st_prefix), 0, 0)
+        g_rc.addWidget(_make_field("Thermal Receipt Template", self.bill_tpl_cb), 0, 1)
+
+        # Logo picker row
+        logo_row = QHBoxLayout()
+        logo_row.setSpacing(10)
+        self.logo_preview = QLabel("No logo")
+        self.logo_preview.setFixedSize(92, 42)
+        self.logo_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.logo_preview.setStyleSheet(
+            "background: #FFFFFF; color: #64748B; border: 1px dashed #64748B; border-radius: 6px; font-size: 10px;"
+        )
+        self.logo_path_lbl = QLabel("Optional PNG / JPG (auto B&W on thermal)")
+        self.logo_path_lbl.setStyleSheet("font-size: 11.5px; color: #94A3B8; background: transparent;")
+        logo_row.addWidget(self.logo_preview)
+        logo_row.addWidget(self.logo_path_lbl, 1)
+        logo_row.addWidget(make_btn("Choose Logo…", "", self._pick_logo))
+        logo_row.addWidget(make_btn("Remove", "", self._clear_logo))
+        self._refresh_logo_preview(load_config().get("receipt_logo_path") or "")
+        g_rc.addWidget(_make_field("Top Store Logo", logo_row), 1, 0, 1, 2)
+
+        # Round-off rule
+        ro_row = QHBoxLayout()
+        ro_row.setSpacing(10)
+        self.round_off_cb = QCheckBox("Round cash bills to whole ₹")
+        self.round_off_cb.setChecked(True)
+        self.round_off_cb.setStyleSheet("font-weight: 600;")
+        self.round_mode_cb = QComboBox()
+        self.round_mode_cb.addItem("Nearest ₹1 (₹19.50 → ₹20)", "NEAREST")
+        self.round_mode_cb.addItem("Always Down (₹19.85 → ₹19)", "FLOOR")
+        self.round_mode_cb.addItem("Always Up (₹19.15 → ₹20)", "CEIL")
+        self.round_off_cb.toggled.connect(self.round_mode_cb.setEnabled)
+        ro_row.addWidget(self.round_off_cb)
+        ro_row.addWidget(self.round_mode_cb, 1)
+        g_rc.addWidget(_make_field("Cash Paise Round-Off", ro_row), 2, 0, 1, 2)
+
+        self.st_footer = QLineEdit()
+        self.st_footer.setPlaceholderText("Thank you for shopping with us!")
+        self.st_policy = QPlainTextEdit()
+        self.st_policy.setFixedHeight(64)
+        self.st_policy.setPlaceholderText("e.g. 7-day exchange on sealed goods with original receipt.")
+        g_rc.addWidget(_make_field("Receipt Footer Message", self.st_footer), 3, 0, 1, 2)
+        g_rc.addWidget(_make_field("Return / Exchange Policy Text", self.st_policy), 4, 0, 1, 2)
+        g_rc.setColumnStretch(0, 1)
+        g_rc.setColumnStretch(1, 1)
+        b_tpl.addLayout(g_rc)
+        rc_lay.addWidget(c_tpl)
+
+        # Card 2: Receipt Field Visibility
+        c_vis, b_vis = _make_card(
+            "What Appears on Printed Bills",
+            "Toggle fields ON or OFF — see changes live in the white thermal preview on the right.",
+        )
+        vg = QGridLayout()
+        vg.setHorizontalSpacing(22)
+        vg.setVerticalSpacing(8)
+        for idx, (key, lbl) in enumerate(BILL_CONFIG_FLAGS):
+            cb = QCheckBox(lbl)
+            cb.setChecked(True)
+            cb.setStyleSheet("font-size: 12.2px; font-weight: 500;")
+            self._bill_checks[key] = cb
+            vg.addWidget(cb, idx // 2, idx % 2)
+        vg.setColumnStretch(0, 1)
+        vg.setColumnStretch(1, 1)
+        b_vis.addLayout(vg)
+        rc_lay.addWidget(c_vis)
+
+        rc_lay.addStretch(1)
+        rc_outer.addWidget(rc_sc, 1)
+
+        rc_div = QFrame()
+        rc_div.setObjectName("HairlineV")
+        rc_outer.addWidget(rc_div)
+
+        # Right Column: Live Thermal Paper Preview
+        pv_scroll = QScrollArea()
+        pv_scroll.setWidgetResizable(True)
+        pv_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        pv_scroll.setFixedWidth(346)
+        enable_smooth_scroll(pv_scroll, duration_ms=130)
+        pv_host = QFrame()
+        pv_host.setObjectName("FlatPaneAlt")
+        pv_lay = QVBoxLayout(pv_host)
+        pv_lay.setContentsMargins(14, 14, 14, 16)
+        pv_lay.setSpacing(10)
+        pv_hdr = QLabel("Live Thermal Bill Preview")
+        pv_hdr.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        pv_hdr.setStyleSheet("font-size: 13px; font-weight: 700; color: #F1F5F9; background: transparent;")
+        pv_sub = QLabel("Updates instantly as you change template, logo or toggles")
+        pv_sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        pv_sub.setWordWrap(True)
+        pv_sub.setStyleSheet("font-size: 10.5px; color: #94A3B8; background: transparent;")
+        pv_lay.addWidget(pv_hdr)
+        pv_lay.addWidget(pv_sub)
+        self.rc_preview = ThermalReceiptPreview()
+        pv_lay.addWidget(self.rc_preview, 0, Qt.AlignmentFlag.AlignHCenter)
+        pv_lay.addWidget(make_btn("Test Print This Template", "SuccessBtn", self._test_receipt_template, icon_name="printer"))
+        pv_lay.addStretch()
+        pv_scroll.setWidget(pv_host)
+        rc_outer.addWidget(pv_scroll)
+        return rc_tab
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # SECTION 3: PRINTERS & SCANNER (Pure Hardware — Zero Server/Backup Clutter!)
+    # ══════════════════════════════════════════════════════════════════════════
+    def _build_printers_page(self) -> QWidget:
+        sc = _SettingsScroll()
+        lay = sc.body_layout
+
+        def _status_pill() -> QLabel:
+            lbl = QLabel("Not checked")
+            lbl.setStyleSheet(
+                "background: #17253D; color: #94A3B8; border: 1px solid #2A3F63; "
+                "border-radius: 10px; padding: 3px 10px; font-size: 11px; font-weight: 600;"
+            )
+            return lbl
+
+        # Top printer detection strip
+        pr_bar = QHBoxLayout()
+        self.pr_count_lbl = QLabel("Checking connected USB, Office & Network printers…")
+        self.pr_count_lbl.setWordWrap(True)
+        self.pr_count_lbl.setStyleSheet("font-size: 12px; color: #94A3B8; font-weight: 600;")
+        pr_bar.addWidget(self.pr_count_lbl, 1)
+        pr_bar.addWidget(make_btn("Refresh Printers", "", lambda: self._load_printers(force=True), icon_name="refresh"))
+        lay.addLayout(pr_bar)
+
+        # Card 1: Customer Bill / Thermal Printer
+        self.rcp_status_lbl = _status_pill()
+        c_rcp, b_rcp = _make_card(
+            "Customer Bill Printer (58mm / 80mm Thermal)",
+            "Primary receipt printer used at the billing counter and cash drawer kick.",
+            right_widget=self.rcp_status_lbl,
+        )
+        g_rcp = QGridLayout()
+        g_rcp.setHorizontalSpacing(14)
+        g_rcp.setVerticalSpacing(10)
+        self.printer_cb = QComboBox()
+        self.printer_cb.setEditable(True)
+        self.printer_cb.setPlaceholderText("Select USB printer or type tcp://192.168.1.50:9100")
+        self.paper_cb = QComboBox()
+        self.paper_cb.addItems(["58mm", "80mm"])
+        g_rcp.addWidget(_make_field("Bill Printer", self.printer_cb), 0, 0)
+        g_rcp.addWidget(_make_field("Paper Roll Size", self.paper_cb), 0, 1)
+        g_rcp.setColumnStretch(0, 3)
+        g_rcp.setColumnStretch(1, 1)
+        b_rcp.addLayout(g_rcp)
+
+        t_row = QHBoxLayout()
+        t_row.setSpacing(24)
+        self.auto_print_cb = QCheckBox("Print customer bill automatically after every sale")
+        self.sound_cb = QCheckBox("Play a beep sound when a barcode is scanned")
+        t_row.addWidget(self.auto_print_cb)
+        t_row.addWidget(self.sound_cb)
+        t_row.addStretch()
+        b_rcp.addLayout(t_row)
+
+        rcp_btns = QHBoxLayout()
+        rcp_btns.setSpacing(8)
+        rcp_btns.addWidget(make_btn("Print Test Bill", "", self._test_receipt, icon_name="printer"))
+        rcp_btns.addWidget(make_btn("Test Cash Drawer", "", self._test_drawer, icon_name="cash"))
+        rcp_btns.addStretch()
+        b_rcp.addLayout(rcp_btns)
+        lay.addWidget(c_rcp)
+
+        # Card 2: Mobile Barcode Scanner
+        pair_btn = make_btn("Connect Phone Scanner (QR)", "PrimaryBtn", lambda: MobilePairingDialog(self).exec())
+        c_mob, b_mob = _make_card(
+            "Mobile Barcode Scanner (ExiDash Store App)",
+            "Turn any employee Android phone into a live wireless barcode gun — USB/Bluetooth guns work automatically.",
+            right_widget=pair_btn,
+        )
+        self.pair_badge = QLabel(
+            "Open ExiDash Store App on your phone and scan the QR code to pair it with this counter."
+        )
+        self.pair_badge.setWordWrap(True)
+        self.pair_badge.setStyleSheet("font-size: 12px; color: #CBD5E1; background: transparent;")
+        b_mob.addWidget(self.pair_badge)
+        lay.addWidget(c_mob)
+
+        # Card 3: Sticker / Label Printer & A4 Office Printer (Clean 2-column paired hardware card)
+        self.lbl_status_lbl = _status_pill()
+        c_lbl, b_lbl = _make_card(
+            "Barcode Sticker & Garment Hang-Tag Printer",
+            "Optional dedicated sticker printer (leave blank to reuse your Bill Printer).",
+            right_widget=self.lbl_status_lbl,
+        )
+        g_lbl = QGridLayout()
+        g_lbl.setHorizontalSpacing(14)
+        g_lbl.setVerticalSpacing(10)
+        self.label_printer_cb = QComboBox()
+        self.label_printer_cb.setEditable(True)
+        self.label_printer_cb.setPlaceholderText("Blank = use Bill Printer")
+        self.label_proto_cb = QComboBox()
+        self.label_proto_cb.addItem("Auto-detect (Recommended)", "auto")
+        self.label_proto_cb.addItem("TSC / TVS / Xprinter / Godex (TSPL)", "tspl")
+        self.label_proto_cb.addItem("Zebra Label Printer (ZPL)", "zpl")
+        self.label_proto_cb.addItem("Normal Receipt Printer (ESC/POS)", "escpos")
+        g_lbl.addWidget(_make_field("Sticker Printer", self.label_printer_cb), 0, 0)
+        g_lbl.addWidget(_make_field("Printer Language", self.label_proto_cb), 0, 1)
+        g_lbl.setColumnStretch(0, 1)
+        g_lbl.setColumnStretch(1, 1)
+        b_lbl.addLayout(g_lbl)
+        lbl_btns = QHBoxLayout()
+        lbl_btns.addWidget(make_btn("Print Test Sticker", "", self._test_label, icon_name="barcode"))
+        lbl_btns.addStretch()
+        b_lbl.addLayout(lbl_btns)
+        lay.addWidget(c_lbl)
+
+        # Card 4: A4 Office / GST Printer
+        self.a4_status_lbl = _status_pill()
+        c_a4, b_a4 = _make_card(
+            "A4 / GST Tax Invoice Printer (Optional)",
+            "Office printer (HP / Canon / Epson) used when printing full-page A4 GST invoices from Bills & Returns.",
+            right_widget=self.a4_status_lbl,
+        )
+        self.a4_printer_cb = QComboBox()
+        self.a4_printer_cb.setEditable(True)
+        self.a4_printer_cb.setPlaceholderText("Select office A4 printer (optional)")
+        b_a4.addWidget(self.a4_printer_cb)
+        lay.addWidget(c_a4)
+
+        for cb in (self.printer_cb, self.label_printer_cb, self.a4_printer_cb):
+            cb.currentTextChanged.connect(lambda _: self._update_printer_status_pills())
+
+        lay.addStretch(1)
+        return sc
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # SECTION 4: WHATSAPP ALERTS (Clean Master Toggle + Schedule)
+    # ══════════════════════════════════════════════════════════════════════════
+    def _build_whatsapp_page(self) -> QWidget:
+        sc = _SettingsScroll()
+        lay = sc.body_layout
+
+        # Master Enable Bar
+        master_card = QFrame()
+        master_card.setObjectName("WaMaster")
+        master_card.setStyleSheet(
+            "QFrame#WaMaster { background: #131E31; border: 1px solid #24344F; border-radius: 11px; }"
+        )
+        ml = QHBoxLayout(master_card)
+        ml.setContentsMargins(18, 14, 18, 14)
+        self.wa_enabled_cb = QCheckBox("Enable WhatsApp Auto-Bills & Pay Later Reminders")
+        self.wa_enabled_cb.setStyleSheet("font-size: 13.5px; font-weight: 700; color: #F8FAFC; background: transparent;")
+        ml.addWidget(self.wa_enabled_cb, 1)
+        ml.addWidget(make_btn("Send Test Message", "", self._test_whatsapp))
+        lay.addWidget(master_card)
+
+        self._wa_body_wrap = QWidget()
+        self._wa_body_wrap.setStyleSheet("background: transparent;")
+        wb = QVBoxLayout(self._wa_body_wrap)
+        wb.setContentsMargins(0, 0, 0, 0)
+        wb.setSpacing(16)
+
+        # Card 1: API Credentials & Digital Bills
+        c_wa, b_wa = _make_card(
+            "WhatsApp API Credentials & Digital Bills",
+            "Connect Meta Cloud API, Interakt, or custom webhook to auto-send customer bills on checkout.",
+        )
+        g_wa = QGridLayout()
+        g_wa.setHorizontalSpacing(14)
+        g_wa.setVerticalSpacing(10)
         self.wa_provider_cb = QComboBox()
         for code, lbl in WA_PROVIDERS:
             self.wa_provider_cb.addItem(lbl, code)
@@ -793,23 +1090,38 @@ class SettingsModule(QWidget):
         self.wa_tok_in.setEchoMode(QLineEdit.EchoMode.Password)
         self.wa_tok_in.setPlaceholderText("Paste new API token (leave blank to keep existing)")
         self.wa_tok_status = QLabel("Token: Not configured")
-        self.wa_tok_status.setObjectName("MutedLabel")
+        self.wa_tok_status.setStyleSheet("font-size: 11px; color: #64748B; background: transparent;")
         self.wa_bill_cb = QCheckBox("Auto-send digital bill link on POS checkout")
-        self.wa_bill_tpl = QLineEdit(); self.wa_bill_tpl.setPlaceholderText("Approved bill template name (optional)")
-        f_wa.addRow("", self.wa_enabled_cb)
-        f_wa.addRow("Provider:", self.wa_provider_cb)
-        f_wa.addRow("API Base URL:", self.wa_url_in)
-        f_wa.addRow("Phone Number ID:", self.wa_phone_id_in)
-        f_wa.addRow("API Access Token:", self.wa_tok_in)
-        f_wa.addRow("", self.wa_tok_status)
-        f_wa.addRow("", self.wa_bill_cb)
-        f_wa.addRow("Bill Template Name:", self.wa_bill_tpl)
+        self.wa_bill_cb.setStyleSheet("font-weight: 600;")
+        self.wa_bill_tpl = QLineEdit()
+        self.wa_bill_tpl.setPlaceholderText("Approved bill template name (optional)")
 
-        g_pl = QGroupBox("Monthly Pay Later Due Reminder Schedule")
-        f_pl = QFormLayout(g_pl)
-        f_pl.setSpacing(10)
-        self.pl_alert_cb = QCheckBox("Auto-send monthly Pay Later due reminders via WhatsApp API")
+        g_wa.addWidget(_make_field("Provider", self.wa_provider_cb), 0, 0)
+        g_wa.addWidget(_make_field("API Base URL", self.wa_url_in), 0, 1)
+        g_wa.addWidget(_make_field("Phone Number ID", self.wa_phone_id_in), 1, 0)
+        g_wa.addWidget(_make_field("API Access Token", self.wa_tok_in), 1, 1)
+        g_wa.addWidget(self.wa_tok_status, 2, 1)
+        g_wa.addWidget(self.wa_bill_cb, 3, 0)
+        g_wa.addWidget(_make_field("Bill Template Name", self.wa_bill_tpl), 3, 1)
+        g_wa.setColumnStretch(0, 1)
+        g_wa.setColumnStretch(1, 1)
+        b_wa.addLayout(g_wa)
+        wb.addWidget(c_wa)
+
+        # Card 2: Monthly Pay Later Reminder Schedule
+        c_pl, b_pl = _make_card(
+            "Monthly Pay Later Due Reminders",
+            "Automatically remind credit customers of pending dues during your chosen monthly window.",
+        )
+        self.pl_alert_cb = QCheckBox("Auto-send monthly Pay Later reminders via WhatsApp")
+        self.pl_alert_cb.setStyleSheet("font-weight: 600;")
+        b_pl.addWidget(self.pl_alert_cb)
+
+        g_pl = QGridLayout()
+        g_pl.setHorizontalSpacing(14)
+        g_pl.setVerticalSpacing(10)
         day_row = QHBoxLayout()
+        day_row.setSpacing(6)
         self.pl_day_start = QSpinBox(); self.pl_day_start.setRange(1, 31); self.pl_day_start.setValue(25)
         self.pl_day_end = QSpinBox(); self.pl_day_end.setRange(1, 31); self.pl_day_end.setValue(30)
         day_row.addWidget(QLabel("Day"))
@@ -817,73 +1129,167 @@ class SettingsModule(QWidget):
         day_row.addWidget(QLabel("to"))
         day_row.addWidget(self.pl_day_end)
         day_row.addStretch()
+
         time_row = QHBoxLayout()
-        self.pl_time_start = QLineEdit("09:00"); self.pl_time_start.setFixedWidth(90)
-        self.pl_time_end = QLineEdit("20:00"); self.pl_time_end.setFixedWidth(90)
+        time_row.setSpacing(6)
+        self.pl_time_start = QLineEdit("09:00"); self.pl_time_start.setFixedWidth(84)
+        self.pl_time_end = QLineEdit("20:00"); self.pl_time_end.setFixedWidth(84)
         time_row.addWidget(self.pl_time_start)
         time_row.addWidget(QLabel("to"))
         time_row.addWidget(self.pl_time_end)
         time_row.addStretch()
-        self.pl_tpl = QLineEdit(); self.pl_tpl.setPlaceholderText("Approved reminder template name (optional)")
-        f_pl.addRow("", self.pl_alert_cb)
-        f_pl.addRow("Alert Days of Month:", day_row)
-        f_pl.addRow("Daily Time Window (IST):", time_row)
-        f_pl.addRow("Reminder Template:", self.pl_tpl)
-        wa_lay.addWidget(_ResponsiveGrid([(g_wa, False), (g_pl, False)], breakpoint=960, spacing=12))
 
-        wa_btns = QHBoxLayout()
-        wa_btns.addWidget(make_btn("Send Test Message", "", self._test_whatsapp))
-        wa_btns.addStretch()
-        wa_btns.addWidget(make_btn("Save WhatsApp Settings", "PrimaryBtn", self._save_whatsapp))
-        wa_lay.addLayout(wa_btns)
-        wa_lay.addStretch()
-        self.tabs.addTab(wa_sc, "WhatsApp API")
+        self.pl_tpl = QLineEdit()
+        self.pl_tpl.setPlaceholderText("Approved reminder template name (optional)")
+        g_pl.addWidget(_make_field("Alert Days of Month", day_row), 0, 0)
+        g_pl.addWidget(_make_field("Daily Time Window (IST)", time_row), 0, 1)
+        g_pl.addWidget(_make_field("Reminder Template Name", self.pl_tpl), 1, 0, 1, 2)
+        g_pl.setColumnStretch(0, 1)
+        g_pl.setColumnStretch(1, 1)
+        b_pl.addLayout(g_pl)
+        wb.addWidget(c_pl)
 
-        # ── Tab 5: Account & Security ────────────────────────────────────────
-        ac_sc, ac_lay = _scroll_tab(max_width=1080)
+        lay.addWidget(self._wa_body_wrap)
+        self.wa_enabled_cb.toggled.connect(self._wa_body_wrap.setEnabled)
+        self._wa_body_wrap.setEnabled(False)
+
+        lay.addStretch(1)
+        return sc
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # SECTION 5: BACKUP & SYSTEM (Cloud Backups, Local Offline DB & Server URL)
+    # ══════════════════════════════════════════════════════════════════════════
+    def _build_backup_system_page(self) -> QWidget:
+        sc = _SettingsScroll()
+        lay = sc.body_layout
+
+        # Card 1: Automatic Cloud Database Backups
+        c_cb, b_cb = _make_card(
+            "Automatic Cloud Database Backups",
+            "Your entire store database is backed up daily on the server with automatic rolling cleanup.",
+        )
+        self.backup_status_lbl = QLabel("Auto Backup: Daily 2:30 AM IST (checking latest snapshot…)")
+        self.backup_status_lbl.setWordWrap(True)
+        self.backup_status_lbl.setStyleSheet(
+            "background: #0D2219; color: #86EFAC; border: 1px solid #166534; "
+            "border-radius: 8px; padding: 9px 12px; font-size: 12px; font-weight: 600;"
+        )
+        b_cb.addWidget(self.backup_status_lbl)
+
+        cb_btns = QHBoxLayout()
+        cb_btns.setSpacing(10)
+        self.btn_dl_cloud_bkp = make_btn("Download Full Store Backup (.json.gz)", "PrimaryBtn", self._download_cloud_backup)
+        self.btn_run_srv_bkp = make_btn("Run Server Backup Now", "", self._run_server_backup_now)
+        cb_btns.addWidget(self.btn_dl_cloud_bkp)
+        cb_btns.addWidget(self.btn_run_srv_bkp)
+        cb_btns.addStretch()
+        b_cb.addLayout(cb_btns)
+        lay.addWidget(c_cb)
+
+        # Card 2: Local Offline POS Engine (SQLite)
+        c_loc, b_loc = _make_card(
+            "Local Offline Database (This PC)",
+            "Keeps POS billing working even when internet goes down, then auto-syncs pending bills.",
+        )
+        self.off_lbl = QLabel("Checking local cache…")
+        self.off_lbl.setStyleSheet("font-size: 12.5px; font-weight: 600; color: #E2E8F0; background: transparent;")
+        self.db_path_lbl = QLabel(str(get_offline_db_path()))
+        self.db_path_lbl.setWordWrap(True)
+        self.db_path_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.db_path_lbl.setStyleSheet("font-size: 11px; color: #64748B; font-family: monospace; background: transparent;")
+        b_loc.addWidget(self.off_lbl)
+        b_loc.addWidget(self.db_path_lbl)
+        loc_btns = QHBoxLayout()
+        self.btn_save_local_db = make_btn("Export Local Offline DB (.db)", "", self._backup_local_sqlite)
+        loc_btns.addWidget(self.btn_save_local_db)
+        loc_btns.addStretch()
+        b_loc.addLayout(loc_btns)
+        lay.addWidget(c_loc)
+
+        # Card 3: Server Connection
+        c_srv, b_srv = _make_card(
+            "Backend Server Connection",
+            "Cloud or local server address used by this desktop POS counter.",
+        )
+        self.server_in = QLineEdit()
+        self.server_in.setPlaceholderText("https://exidash.feroxtimes.com")
+        b_srv.addWidget(_make_field("Server Address", self.server_in))
+        lay.addWidget(c_srv)
+
+        lay.addStretch(1)
+        return sc
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # SECTION 6: ACCOUNT & SECURITY (Profile, Password & Manager PIN)
+    # ══════════════════════════════════════════════════════════════════════════
+    def _build_account_page(self) -> QWidget:
+        sc = _SettingsScroll()
+        lay = sc.body_layout
+
+        # Logged-in summary banner
         self.acct_card = QFrame()
-        self.acct_card.setObjectName("SurfaceCard")
+        self.acct_card.setObjectName("SetCard")
+        self.acct_card.setStyleSheet(
+            "QFrame#SetCard { background-color: #131E31; border: 1px solid #24344F; border-radius: 11px; }"
+        )
         al = QVBoxLayout(self.acct_card)
-        al.setContentsMargins(16, 14, 16, 14)
+        al.setContentsMargins(18, 14, 18, 14)
         al.setSpacing(4)
         self.acct_title = QLabel("Logged-in Account")
-        self.acct_title.setStyleSheet("font-size: 14px; font-weight: 700;")
+        self.acct_title.setStyleSheet("font-size: 15px; font-weight: 700; color: #F8FAFC; background: transparent;")
         self.acct_meta = QLabel("")
-        self.acct_meta.setObjectName("MutedLabel")
+        self.acct_meta.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.acct_meta.setStyleSheet("font-size: 12px; color: #94A3B8; background: transparent;")
         al.addWidget(self.acct_title)
         al.addWidget(self.acct_meta)
-        ac_lay.addWidget(self.acct_card)
+        lay.addWidget(self.acct_card)
 
-        g_pw = QGroupBox("Change Account Password")
-        f_pw = QFormLayout(g_pw); f_pw.setSpacing(10)
+        cols = QHBoxLayout()
+        cols.setSpacing(16)
+
+        # Change Password Card
+        c_pw, b_pw = _make_card("Change Password", "Update your login password (minimum 8 characters).")
         self.pw_old = QLineEdit(); self.pw_old.setEchoMode(QLineEdit.EchoMode.Password)
         self.pw_new = QLineEdit(); self.pw_new.setEchoMode(QLineEdit.EchoMode.Password)
         self.pw_new2 = QLineEdit(); self.pw_new2.setEchoMode(QLineEdit.EchoMode.Password)
-        f_pw.addRow("Current Password:", self.pw_old)
-        f_pw.addRow("New Password (min 8 chars):", self.pw_new)
-        f_pw.addRow("Confirm New Password:", self.pw_new2)
-        pw_row = QHBoxLayout()
-        pw_row.addStretch()
-        pw_row.addWidget(make_btn("Update Password", "PrimaryBtn", self._change_password))
-        f_pw.addRow("", pw_row)
+        b_pw.addWidget(_make_field("Current Password", self.pw_old))
+        b_pw.addWidget(_make_field("New Password", self.pw_new))
+        b_pw.addWidget(_make_field("Confirm New Password", self.pw_new2))
+        pw_r = QHBoxLayout()
+        pw_r.addStretch()
+        pw_r.addWidget(make_btn("Update Password", "PrimaryBtn", self._change_password))
+        b_pw.addLayout(pw_r)
+        b_pw.addStretch()
+        cols.addWidget(c_pw, 1)
 
-        g_pin = QGroupBox("Manager Override PIN (Refunds, Price && Discount Overrides)")
-        f_pin = QFormLayout(g_pin); f_pin.setSpacing(10)
-        self.pin_in = QLineEdit(); self.pin_in.setEchoMode(QLineEdit.EchoMode.Password)
+        # Manager Override PIN Card
+        c_pin, b_pin = _make_card("Manager Override PIN", "4 to 6 digit PIN used to authorize refunds, discounts & overrides.")
+        self.pin_in = QLineEdit()
+        self.pin_in.setEchoMode(QLineEdit.EchoMode.Password)
         self.pin_in.setPlaceholderText("4 to 6 numeric digits")
-        f_pin.addRow("New Override PIN:", self.pin_in)
-        pin_row = QHBoxLayout()
-        pin_row.addStretch()
-        pin_row.addWidget(make_btn("Save Override PIN", "PrimaryBtn", self._save_pin, icon_name="shield"))
-        f_pin.addRow("", pin_row)
-        ac_lay.addWidget(_ResponsiveGrid([(g_pw, False), (g_pin, False)], breakpoint=900, spacing=12))
-        ac_lay.addStretch()
-        self.tabs.addTab(ac_sc, "Account && Security")
+        b_pin.addWidget(_make_field("New Override PIN", self.pin_in))
+        pin_r = QHBoxLayout()
+        pin_r.addStretch()
+        pin_r.addWidget(make_btn("Save Override PIN", "PrimaryBtn", self._save_pin, icon_name="shield"))
+        b_pin.addLayout(pin_r)
+        b_pin.addStretch()
+        cols.addWidget(c_pin, 1)
 
-        # ── Tab 6: Plan & Monthly Billing ────────────────────────────────────
+        lay.addLayout(cols)
+        lay.addStretch(1)
+        return sc
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # SECTION 7: PLAN & BILLING
+    # ══════════════════════════════════════════════════════════════════════════
+    def _build_billing_page(self) -> QWidget:
         bill_tab = QWidget()
-        b_lay = QVBoxLayout(bill_tab); b_lay.setContentsMargins(16, 16, 16, 16); b_lay.setSpacing(12)
-        kr = QHBoxLayout(); kr.setSpacing(12)
+        b_lay = QVBoxLayout(bill_tab)
+        b_lay.setContentsMargins(24, 18, 24, 20)
+        b_lay.setSpacing(14)
+
+        kr = QHBoxLayout()
+        kr.setSpacing(12)
         c1, self.k_plan, self.k_plan_sub = make_kpi_card("Current Plan", "—", icon_name="shield", icon_bg="#EFF6FF", icon_fg="#2563EB")
         c2, self.k_status, self.k_status_sub = make_kpi_card("Status", "—", icon_name="check", icon_bg="#ECFDF5", icon_fg="#059669")
         c3, self.k_days, self.k_days_sub = make_kpi_card("Days Left", "—", icon_name="card", icon_bg="#FFFBEB", icon_fg="#D97706")
@@ -891,39 +1297,42 @@ class SettingsModule(QWidget):
             kr.addWidget(c, 1)
         b_lay.addLayout(kr)
 
-        pay_card = QFrame(); pay_card.setObjectName("SurfaceCard")
-        pl = QVBoxLayout(pay_card); pl.setContentsMargins(16, 14, 16, 14); pl.setSpacing(10)
-        pt = QLabel("Renew or Upgrade Subscription"); pt.setStyleSheet("font-size: 14px; font-weight: 700;")
-        pl.addWidget(pt)
-        pd = QLabel("Payments open securely in your browser (Razorpay UPI/Cards/Netbanking or Stripe International). Workspaces unlock automatically after payment.")
-        pd.setWordWrap(True); pd.setObjectName("MutedLabel"); pl.addWidget(pd)
-
-        opt = QHBoxLayout(); opt.setSpacing(10)
-        opt.addWidget(QLabel("Cycle:"))
+        c_pay, b_pay = _make_card(
+            "Renew or Manage Subscription",
+            "Payments open securely on your billing website (Razorpay UPI/Cards or Stripe). Access unlocks automatically.",
+        )
+        opt = QHBoxLayout()
+        opt.setSpacing(10)
+        opt.addWidget(QLabel("Billing Cycle:"))
         self.cycle_cb = QComboBox(); self.cycle_cb.addItems(["MONTHLY", "YEARLY"]); opt.addWidget(self.cycle_cb)
+        opt.addSpacing(8)
         opt.addWidget(QLabel("Currency:"))
         self.curr_cb = QComboBox(); self.curr_cb.addItems(["INR", "USD"]); opt.addWidget(self.curr_cb)
-        opt.addStretch(); pl.addLayout(opt)
+        opt.addStretch()
+        b_pay.addLayout(opt)
 
-        br = QHBoxLayout(); br.setSpacing(8)
+        br = QHBoxLayout()
+        br.setSpacing(8)
         br.addWidget(make_btn("Manage && Pay on Website", "PrimaryBtn", self._open_billing_portal, icon_name="card"))
         self.stripe_btn = make_btn("Pay via Stripe", "DarkBtn", self._pay_stripe)
         br.addWidget(self.stripe_btn)
         br.addWidget(make_btn("Refresh Status", "", self._load_subscription, icon_name="refresh"))
-        br.addStretch(); pl.addLayout(br)
-        self.sub_msg = QLabel(""); self.sub_msg.setWordWrap(True); self.sub_msg.setObjectName("MutedLabel")
-        pl.addWidget(self.sub_msg)
-        b_lay.addWidget(pay_card)
+        br.addStretch()
+        b_pay.addLayout(br)
+
+        self.sub_msg = QLabel("")
+        self.sub_msg.setWordWrap(True)
+        self.sub_msg.setStyleSheet("font-size: 11.5px; color: #8B95A6; background: transparent;")
+        b_pay.addWidget(self.sub_msg)
+        b_lay.addWidget(c_pay)
 
         self.inv_tbl = make_table(["Invoice No.", "Date", "Cycle", "Gateway", "Period End", "Amount", "Status"], stretch_cols=[0])
         b_lay.addWidget(self.inv_tbl, 1)
-        self.tabs.addTab(bill_tab, "Plan && Billing")
-        self.tabs.finish_nav()
+        return bill_tab
 
-    def open_billing_tab(self):
-        self.tabs.setCurrentIndex(5)
-        self._load_subscription()
-
+    # ══════════════════════════════════════════════════════════════════════════
+    # LIFECYCLE, DATA LOADING & SAVE HANDLERS (100% API Backwards-Compatible!)
+    # ══════════════════════════════════════════════════════════════════════════
     def _apply_theme_preview(self, theme_name: str):
         app = QApplication.instance()
         if app:
@@ -951,7 +1360,7 @@ class SettingsModule(QWidget):
         self.off_lbl.setText(
             f"Cached items: {int(st.get('cached_items') or 0)}  ·  "
             f"Pending bills: {int(st.get('pending_bills') or 0)}  ·  "
-            f"Synced: {int(st.get('synced_bills') or 0)}"
+            f"Synced bills: {int(st.get('synced_bills') or 0)}"
         )
         u = cfg.get("user") or {}
         self.acct_title.setText(f"{u.get('name') or 'User'} ({u.get('role') or 'ADMIN'})")
@@ -999,7 +1408,16 @@ class SettingsModule(QWidget):
             self.st_wt_prefix_in.setText(wt_pref)
             self.st_wt_prefix_in.setEnabled(bool(feats.get("weighing_scale_prefix", False)))
             self.feat_preset_note.setText(
-                f"Active profile: {get_profile_label(profile_code)}. Override any toggle below and click Save Store Profile."
+                f"Active Store Type: {get_profile_label(profile_code)} — toggle any module below and click Save Features & POS."
+            )
+
+            # Auto-expand specialized vertical tools only if relevant to this store
+            has_specialized = any(bool(feats.get(k, False)) for k in _OTHER_VERTICAL_FEAT_KEYS) or profile_code in ("CLOTHING_APPAREL", "PHARMACY", "ELECTRONICS")
+            self._other_vert_card.setVisible(has_specialized)
+            self._vert_toggle_btn.setText(
+                "▾ Hide Apparel / Pharmacy / Electronics Tools"
+                if has_specialized
+                else "▸ Show Apparel / Pharmacy / Electronics Tools"
             )
 
             qr_cfg = get_qr_display_config(d, cfg=load_config())
@@ -1063,7 +1481,9 @@ class SettingsModule(QWidget):
         })
         persist_store_features_locally(d)
 
-        self.wa_enabled_cb.setChecked(bool(d.get("whatsapp_api_enabled", False)))
+        wa_on = bool(d.get("whatsapp_api_enabled", False))
+        self.wa_enabled_cb.setChecked(wa_on)
+        self._wa_body_wrap.setEnabled(wa_on)
         widx = self.wa_provider_cb.findData(d.get("whatsapp_provider") or "META_CLOUD")
         if widx >= 0:
             self.wa_provider_cb.setCurrentIndex(widx)
@@ -1120,7 +1540,7 @@ class SettingsModule(QWidget):
             cb.blockSignals(False)
         self.st_wt_prefix_in.setEnabled(bool(preset.get("weighing_scale_prefix", False)))
         self.feat_preset_note.setText(
-            f"Preset applied for {get_profile_label(code)}. Customize any toggle below and click Save Store Profile."
+            f"Defaults applied for {get_profile_label(code)} — click Save Features & POS (or Save Store Profile) to apply."
         )
 
     def _open_customer_display(self):
@@ -1130,7 +1550,14 @@ class SettingsModule(QWidget):
             counter_name=self.terminal_in.text().strip() or "Counter 1",
         )
 
-    def _save_qr_display_rules(self):
+    def _save_features_and_qr(self):
+        """Unified save for Features & POS tab (all feature toggles + weighing prefix + UPI QR display rules)."""
+        feats = {fkey: cb.isChecked() for fkey, cb in self._feat_checks.items()}
+        loose_en = bool(feats.get("loose_items", False))
+        loose_mode = "PREPACK_BARCODE" if loose_en else "OFF"
+        wt_pref = "".join(ch for ch in self.st_wt_prefix_in.text().strip() if ch.isdigit())[:2].zfill(2)
+        if wt_pref == "00":
+            wt_pref = "20"
         qr_cfg = {
             "qr_show_pos_popup": self.qr_pos_popup_cb.isChecked(),
             "qr_push_store_app": self.qr_store_app_cb.isChecked(),
@@ -1138,12 +1565,29 @@ class SettingsModule(QWidget):
             "qr_auto_on_split": self.qr_split_auto_cb.isChecked(),
         }
         tcfg = dict((self._store_raw or {}).get("terminal_config") or {})
+        tcfg["features"] = feats
+        tcfg["loose_items_enabled"] = loose_en
+        tcfg["loose_billing_mode"] = loose_mode
+        tcfg["weight_barcode_prefix"] = wt_pref
         tcfg["qr_display"] = qr_cfg
-        save_config(qr_cfg)
+        save_config({
+            "store_features": feats,
+            "loose_items_enabled": loose_en,
+            "loose_billing_mode": loose_mode,
+            "weight_barcode_prefix": wt_pref,
+            **qr_cfg,
+        })
         notify_settings_changed()
         if qr_cfg["qr_show_customer_window"]:
             self._open_customer_display()
-        self._patch_store({"terminal_config": tcfg}, "Dynamic UPI QR display rules saved.")
+        self._patch_store(
+            {
+                "bin_tracking_enabled": bool(feats.get("bin_tracking", False)),
+                "pos_loyalty_enabled": bool(feats.get("loyalty_offers", True)),
+                "terminal_config": tcfg,
+            },
+            "Store features, checkout rules & UPI QR display settings saved.",
+        )
 
     def _save_store(self):
         feats = {fkey: cb.isChecked() for fkey, cb in self._feat_checks.items()}
@@ -1231,7 +1675,6 @@ class SettingsModule(QWidget):
         if not path:
             return
         try:
-            # Copy & optimize logo into app data folder so it never breaks if original file is moved/deleted
             img = Image.open(path)
             if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
                 rgba = img.convert("RGBA")
@@ -1297,8 +1740,11 @@ class SettingsModule(QWidget):
         from ..hardware import print_receipt_direct
         store_name = self.st_brand.text().strip() or self.st_name.text().strip() or "My Retail Store"
         words = ["".join(c for c in w if c.isalnum()) for w in store_name.upper().split() if w]
-        pref = (self.st_prefix.text().strip().upper() or self.st_code.text().strip().upper()
-                or ("".join(w[0] for w in words[:4])[:6] if len(words) >= 2 else (words[0][:4] if words else "STR")))
+        pref = (
+            self.st_prefix.text().strip().upper()
+            or self.st_code.text().strip().upper()
+            or ("".join(w[0] for w in words[:4])[:6] if len(words) >= 2 else (words[0][:4] if words else "STR"))
+        )
         order = {
             "invoice_number": f"{pref}-POS-TEST01",
             "created_at": "2026-12-30T15:25:00+05:30",
@@ -1338,7 +1784,7 @@ class SettingsModule(QWidget):
             pm = QPixmap(path)
             if not pm.isNull():
                 self.logo_preview.setPixmap(
-                    pm.scaled(90, 38, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                    pm.scaled(86, 36, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
                 )
                 self.logo_path_lbl.setText(os.path.basename(path))
                 return
@@ -1354,17 +1800,12 @@ class SettingsModule(QWidget):
         tcfg = dict((self._store_raw or {}).get("terminal_config") or {})
         tcfg["round_off_enabled"] = ro_en
         tcfg["round_off_mode"] = ro_mode
-        feats = dict(tcfg.get("features") or resolve_features(self._store_raw))
-        feats["require_customer_phone"] = self.rc_req_phone_cb.isChecked()
-        feats["require_customer_name"] = self.rc_req_name_cb.isChecked()
-        tcfg["features"] = feats
         tpl_code = str(self.bill_tpl_cb.currentData() or "CLASSIC_THERMAL")
         pol_txt = self.st_policy.toPlainText().strip()
         save_config({
             "receipt_footer": footer,
             "round_off_enabled": ro_en,
             "round_off_mode": ro_mode,
-            "store_features": feats,
             "bill_template": tpl_code,
             "bill_config": bcfg,
             "return_policy_text": pol_txt,
@@ -1378,7 +1819,7 @@ class SettingsModule(QWidget):
                 "bill_config": bcfg,
                 "terminal_config": tcfg,
             },
-            "Receipt template, round-off & checkout customer rules saved.",
+            "Receipt layout, round-off & field settings saved.",
         )
 
     def _save_whatsapp(self):
@@ -1400,7 +1841,7 @@ class SettingsModule(QWidget):
         if tok:
             payload["whatsapp_api_token"] = tok
             self.wa_tok_in.clear()
-        self._patch_store(payload, "WhatsApp Business API settings saved.")
+        self._patch_store(payload, "WhatsApp alert settings saved.")
 
     def _test_whatsapp(self):
         sid = load_config().get("active_store_id")
@@ -1425,7 +1866,12 @@ class SettingsModule(QWidget):
             return
         run_async(
             api.post,
-            on_success=lambda _: (show_info(self, "Password Updated", "Your password has been changed."), self.pw_old.clear(), self.pw_new.clear(), self.pw_new2.clear()),
+            on_success=lambda _: (
+                show_info(self, "Password Updated", "Your password has been changed."),
+                self.pw_old.clear(),
+                self.pw_new.clear(),
+                self.pw_new2.clear(),
+            ),
             on_error=lambda m: show_error(self, "Update Failed", m),
             path="/auth/change-password/",
             json_body={"old_password": old, "current_password": old, "new_password": p1, "confirm_password": p2},
@@ -1445,7 +1891,12 @@ class SettingsModule(QWidget):
         )
 
     def _load_subscription(self):
-        run_async(api.get, on_success=self._on_sub_loaded, on_error=lambda m: self.sub_msg.setText(f"Could not load subscription: {m}"), path="/saas/my-subscription/")
+        run_async(
+            api.get,
+            on_success=self._on_sub_loaded,
+            on_error=lambda m: self.sub_msg.setText(f"Could not load subscription: {m}"),
+            path="/saas/my-subscription/",
+        )
 
     def _on_sub_loaded(self, data):
         if not isinstance(data, dict):
@@ -1464,7 +1915,7 @@ class SettingsModule(QWidget):
         self.k_plan_sub.setText(f"{fmt_inr(mo, 0)}/mo · {fmt_inr(yr, 0)}/yr" if mo else "")
         col = "#DC2626" if locked else ("#D97706" if st_str == "TRIAL" else "#059669")
         self.k_status.setText(st_str)
-        self.k_status.setStyleSheet(f"color: {col}; font-size: 20px; font-weight: 700;")
+        self.k_status.setStyleSheet(f"color: {col}; font-size: 20px; font-weight: 700; border: none; background: transparent;")
         self.k_status_sub.setText("Paused — renew to continue" if locked else "Full access active")
         self.k_days.setText("—" if days is None else str(max(0, int(days))))
         self.k_days_sub.setText(f"Until {pend}" if pend else "")
@@ -1531,7 +1982,6 @@ class SettingsModule(QWidget):
 
     def _update_printer_status_pills(self):
         if not hasattr(self, "_pill_debounce"):
-            from PySide6.QtCore import QTimer
             self._pill_debounce = QTimer(self)
             self._pill_debounce.setSingleShot(True)
             self._pill_debounce.setInterval(350)
@@ -1565,21 +2015,21 @@ class SettingsModule(QWidget):
                     pill.setText("Not Selected")
                     pill.setStyleSheet(
                         "background: #273549; color: #94A3B8; border: 1px solid #334155; "
-                        "border-radius: 10px; padding: 2px 10px; font-size: 11px; font-weight: 500;"
+                        "border-radius: 10px; padding: 3px 10px; font-size: 11px; font-weight: 500;"
                     )
                 elif state == "connected":
-                    pill.setText("Connected")
+                    pill.setText("● Connected")
                     pill.setToolTip(msg)
                     pill.setStyleSheet(
                         "background: #10241A; color: #4ADE80; border: 1px solid #1E4D31; "
-                        "border-radius: 10px; padding: 2px 10px; font-size: 11px; font-weight: 600;"
+                        "border-radius: 10px; padding: 3px 10px; font-size: 11px; font-weight: 600;"
                     )
                 else:
-                    pill.setText("Unplugged / Offline")
+                    pill.setText("● Offline / Unplugged")
                     pill.setToolTip(msg)
                     pill.setStyleSheet(
                         "background: #281D0D; color: #FDE68A; border: 1px solid #593E12; "
-                        "border-radius: 10px; padding: 2px 10px; font-size: 11px; font-weight: 600;"
+                        "border-radius: 10px; padding: 3px 10px; font-size: 11px; font-weight: 600;"
                     )
 
         run_async(_probe, on_success=_apply, on_error=lambda _: None)
@@ -1590,9 +2040,9 @@ class SettingsModule(QWidget):
             cfg = load_config()
             self._detected_printers = list(printers or [])
             self.pr_count_lbl.setText(
-                f"Found {len(self._detected_printers)} connected printer(s) on this PC."
-                if self._detected_printers else
-                "No USB/office printers detected right now. You can also type a LAN printer address like tcp://192.168.1.50:9100"
+                f"Detected {len(self._detected_printers)} printer(s) on this PC."
+                if self._detected_printers
+                else "No USB/office printers detected right now. You can also type a LAN printer like tcp://192.168.1.50:9100"
             )
             for cb, saved in (
                 (self.printer_cb, cfg.get("printer_name") or default_p or ""),
@@ -1634,7 +2084,8 @@ class SettingsModule(QWidget):
         notify_settings_changed()
         self._update_pair_badge()
         self._update_printer_status_pills()
-        show_info(self, "Settings Saved", "Printers, counter name & server settings saved.")
+        label = "Server settings saved." if self.tabs.currentIndex() == SECTION_INDEX["backup"] else "Printer & counter settings saved."
+        show_info(self, "Saved", label)
 
     def _test_receipt(self):
         run_async(
@@ -1673,11 +2124,11 @@ class SettingsModule(QWidget):
                 kb = max(1, int(latest.get("size_bytes") or 0) // 1024)
                 ts = str(latest.get("created_at") or "")[:19].replace("T", " ")
                 self.backup_status_lbl.setText(
-                    f"Auto: {sched} ({ret}d rolling)  ·  Last Server DB: {latest['filename']} ({kb} KB · {ts})"
+                    f"Auto: {sched} ({ret}d rolling)  ·  Last Snapshot: {latest['filename']} ({kb} KB · {ts})"
                 )
             else:
                 self.backup_status_lbl.setText(
-                    f"Auto: {sched} ({ret}d rolling)  ·  No server DB dump yet — click 'Run Server Backup Now' to create one."
+                    f"Auto: {sched} ({ret}d rolling)  ·  No server dump yet — click 'Run Server Backup Now' to create one."
                 )
 
         run_async(fetch, on_success=on_ok, on_error=lambda _: None)
