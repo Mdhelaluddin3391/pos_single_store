@@ -73,8 +73,12 @@ def main() -> int:
 
     init_offline_db()
 
+    active_win = {"ref": None}
+
     def launch_main():
         cfg = load_config()
+        if not cfg.get("onboarding_seen"):
+            save_config({"onboarding_seen": True})
         user = cfg.get("user") or {}
         stores = user.get("registered_stores_details") or []
         if not cfg.get("active_store_id") and stores:
@@ -83,6 +87,7 @@ def main() -> int:
                 save_config({"active_store_id": first_id})
 
         win = MainWindow()
+        active_win["ref"] = win
         win.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         logout_guard = {"active": False}
 
@@ -90,8 +95,10 @@ def main() -> int:
             if logout_guard["active"]:
                 return
             logout_guard["active"] = True
+            active_win["ref"] = None
             win.close()
-            if show_login("welcome"):
+            # Returning users after sign-out go straight to Sign In (no fresh-install tour)
+            if show_login("login"):
                 launch_main()
             else:
                 app.quit()
@@ -100,7 +107,7 @@ def main() -> int:
         win.show()
         return True
 
-    def show_login(start_page: str = "welcome") -> bool:
+    def show_login(start_page: str = "login") -> bool:
         return LoginWindow(start_page=start_page).exec() == QDialog.DialogCode.Accepted
 
     cfg = load_config()
@@ -108,7 +115,9 @@ def main() -> int:
         if not launch_main():
             return 0
     else:
-        if not show_login("welcome"):
+        # Show Welcome tour ONLY on fresh install; returning PCs go straight to Sign In!
+        first_page = "login" if cfg.get("onboarding_seen") else "welcome"
+        if not show_login(first_page):
             return 0
         if not launch_main():
             return 0

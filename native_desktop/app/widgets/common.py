@@ -1,7 +1,7 @@
 """Shared enterprise Qt 6 widgets with guaranteed button contrast, crisp SVG icons & frameless in-app modals."""
 import sys
 from PySide6.QtCore import QPoint, Qt, QTimer
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QMenu,
     QMessageBox,
     QPushButton,
     QTableWidget,
@@ -21,6 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..icons import svg_icon, svg_pixmap
+from .animations import animate_dialog_in, enable_smooth_scroll, stop_dialog_animation
 
 _BTN_INLINE = {
     "PrimaryBtn": (
@@ -183,6 +185,7 @@ class FreeDialog(QDialog):
         self._positioned = False
         self._height_adjusted = False
         self._backdrop_held = False
+        self._anim_shown = False
         self.setWindowModality(Qt.WindowModality.ApplicationModal)
         self.setWindowFlags(
             Qt.WindowType.Dialog
@@ -231,8 +234,13 @@ class FreeDialog(QDialog):
             self._positioned = True
             self._center_on_screen()
             QTimer.singleShot(0, self._center_on_screen)
+        if not self._anim_shown:
+            self._anim_shown = True
+            animate_dialog_in(self, duration_ms=135)
 
     def _release_dim(self):
+        self._anim_shown = False
+        stop_dialog_animation(self)
         if self._backdrop_held:
             self._backdrop_held = False
             _release_backdrop(self._host_win)
@@ -337,6 +345,100 @@ def make_kpi_card(
     return card, lbl_val, lbl_sub
 
 
+def _header_floor_width(label: str) -> int:
+    """Smart default minimum width based on column semantic type so IDs/dates/statuses never clip."""
+    low = str(label or "").strip().lower()
+    if not low or low in ("✓", "sel"):
+        return 42
+    if low == "#":
+        return 46
+    if any(k in low for k in ("invoice", "order", "po no", "po #", "voucher", "debit note", "gtin", "barcode", "sku", "ref", "receipt")):
+        return 170
+    if any(k in low for k in ("timestamp", "created", "updated")):
+        return 160
+    if any(k in low for k in ("date", "expected", "expiry", "period", "time")):
+        return 126
+    if any(k in low for k in ("phone", "mobile", "gstin", "batch", "email", "whatsapp")):
+        return 138
+    if any(k in low for k in ("status", "payment", "method", "channel", "action", "role")):
+        return 126
+    return max(96, min(220, len(low) * 9 + 38))
+
+
+def auto_fit_table_columns(tbl: QTableWidget | None) -> None:
+    """Content-aware auto-fit for all non-stretch (Interactive) columns so no PO#, Invoice#, Date,
+    or Status ever clips into '...' while leaving huge empty stretch space in the middle."""
+    if tbl is None or tbl.columnCount() == 0:
+        return
+    hdr = tbl.horizontalHeader()
+    if hdr is None:
+        return
+    stretch_set = getattr(tbl, "_exidash_stretch_cols", set())
+    user_resized = getattr(tbl, "_exidash_user_resized", set())
+
+    base_font = tbl.font()
+    bold_font = QFont(base_font)
+    bold_font.setBold(True)
+    fm_norm = QFontMetrics(base_font)
+    fm_bold = QFontMetrics(bold_font)
+    fm_hdr = QFontMetrics(hdr.font())
+
+    row_limit = min(tbl.rowCount(), 120)
+    targets: dict[int, int] = {}
+
+    for col in range(tbl.columnCount()):
+        if col in stretch_set or col in user_resized:
+            continue
+        if hdr.sectionResizeMode(col) != QHeaderView.ResizeMode.Interactive:
+            continue
+        hdr_it = tbl.horizontalHeaderItem(col)
+        hdr_txt = hdr_it.text().strip() if hdr_it else ""
+        if not hdr_txt or hdr_txt in ("✓", "#"):
+            continue
+        hdr_w = fm_hdr.horizontalAdvance(hdr_txt) + 40
+        max_cell_w = 0
+        for r in range(row_limit):
+            it = tbl.item(r, col)
+            if it is None:
+                continue
+            txt = it.text().strip()
+            if not txt:
+                continue
+            fm = fm_bold if it.font().bold() else fm_norm
+            cw = fm.horizontalAdvance(txt) + 40
+            if cw > max_cell_w:
+                max_cell_w = cw
+        floor_w = _header_floor_width(hdr_txt)
+        # Fit actual content cleanly up to 340px (prevents runaway single-cell text from starving stretch col)
+        ideal = max(hdr_w, max_cell_w, min(floor_w, max(hdr_w, max_cell_w + 18))) if max_cell_w > 0 else max(hdr_w, floor_w)
+        targets[col] = max(72, min(340, ideal))
+
+    if not targets:
+        return
+
+    # If stretch columns exist, ensure they retain at least 180px of breathing room on narrower windows
+    vp_w = tbl.viewport().width()
+    if stretch_set and vp_w > 480:
+        fixed_total = sum(
+            tbl.columnWidth(c)
+            for c in range(tbl.columnCount())
+            if c not in stretch_set and c not in targets
+        )
+        avail_for_targets = max(260, vp_w - fixed_total - (190 * len(stretch_set)))
+        sum_targets = sum(targets.values())
+        if sum_targets > avail_for_targets and sum_targets > 0:
+            scale = avail_for_targets / float(sum_targets)
+            for c in list(targets.keys()):
+                targets[c] = max(76, int(targets[c] * scale))
+
+    tbl._exidash_auto_fitting = True  # type: ignore[attr-defined]
+    try:
+        for col, width in targets.items():
+            tbl.setColumnWidth(col, width)
+    finally:
+        tbl._exidash_auto_fitting = False  # type: ignore[attr-defined]
+
+
 def make_table(headers: list[str], stretch_cols: list[int] | None = None, row_height: int = 40) -> QTableWidget:
     tbl = QTableWidget(0, len(headers))
     tbl.setHorizontalHeaderLabels(headers)
@@ -350,14 +452,178 @@ def make_table(headers: list[str], stretch_cols: list[int] | None = None, row_he
     tbl.setShowGrid(False)
     hdr = tbl.horizontalHeader()
     hdr.setStretchLastSection(False)
-    hdr.setDefaultSectionSize(108)
-    hdr.setMinimumSectionSize(58)
-    for idx in range(len(headers)):
-        if stretch_cols and idx in stretch_cols:
-            hdr.setSectionResizeMode(idx, QHeaderView.ResizeMode.Stretch)
-        else:
-            hdr.setSectionResizeMode(idx, QHeaderView.ResizeMode.Interactive)
+    hdr.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+    hdr.setDefaultSectionSize(116)
+    hdr.setMinimumSectionSize(42)
+
+    stretch_set = set(stretch_cols or ())
+    tbl._exidash_stretch_cols = stretch_set  # type: ignore[attr-defined]
+    tbl._exidash_user_resized = set()  # type: ignore[attr-defined]
+    tbl._exidash_auto_fitting = True  # type: ignore[attr-defined]
+    try:
+        for idx, label in enumerate(headers):
+            if idx in stretch_set:
+                hdr.setSectionResizeMode(idx, QHeaderView.ResizeMode.Stretch)
+            else:
+                hdr.setSectionResizeMode(idx, QHeaderView.ResizeMode.Interactive)
+                tbl.setColumnWidth(idx, _header_floor_width(label))
+    finally:
+        tbl._exidash_auto_fitting = False  # type: ignore[attr-defined]
+
+    def _on_section_resized(logical_idx: int, _old: int, _new: int):
+        if not getattr(tbl, "_exidash_auto_fitting", False) and tbl.isVisible():
+            tbl._exidash_user_resized.add(logical_idx)  # type: ignore[attr-defined]
+
+    hdr.sectionResized.connect(_on_section_resized)
+
+    fit_tmr = QTimer(tbl)
+    fit_tmr.setSingleShot(True)
+    fit_tmr.setInterval(35)
+    fit_tmr.timeout.connect(lambda t=tbl: auto_fit_table_columns(t))
+    tbl._exidash_fit_timer = fit_tmr  # type: ignore[attr-defined]
+
+    enable_smooth_scroll(tbl, duration_ms=125)
+    install_table_copy(tbl)
     return tbl
+
+
+_ACTIVE_TOASTS: dict[int, QLabel] = {}
+
+
+def copy_to_clipboard(anchor: QWidget | None, text: str, label: str = "") -> bool:
+    """Copy text to OS clipboard and show a sleek non-blocking floating toast pill."""
+    val = str(text or "").strip()
+    if not val:
+        return False
+    cb = QApplication.clipboard()
+    if cb is not None:
+        cb.setText(val)
+
+    host = anchor.window() if (anchor is not None and hasattr(anchor, "window")) else QApplication.activeWindow()
+    if host is None or not host.isVisible():
+        return True
+
+    key = id(host)
+    prev = _ACTIVE_TOASTS.pop(key, None)
+    if prev is not None:
+        try:
+            prev.hide()
+            prev.deleteLater()
+        except RuntimeError:
+            pass
+
+    preview = label if label else (val if len(val) <= 38 else val[:35] + "…")
+    toast = QLabel(f"✓  Copied:  {preview}", host)
+    toast.setObjectName("CopyToast")
+    toast.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+    toast.setStyleSheet(
+        "QLabel#CopyToast { background-color: #0D2E20; color: #86EFAC; border: 1px solid #16A34A; "
+        "border-radius: 9px; padding: 7px 14px; font-size: 12px; font-weight: 600; }"
+    )
+    toast.adjustSize()
+    x = max(16, (host.width() - toast.width()) // 2)
+    y = max(48, host.height() - toast.height() - 62)
+    toast.move(x, y)
+    toast.show()
+    toast.raise_()
+    _ACTIVE_TOASTS[key] = toast
+
+    def _dismiss():
+        if _ACTIVE_TOASTS.get(key) is toast:
+            _ACTIVE_TOASTS.pop(key, None)
+        try:
+            toast.hide()
+            toast.deleteLater()
+        except RuntimeError:
+            pass
+
+    QTimer.singleShot(1600, _dismiss)
+    return True
+
+
+def install_table_copy(tbl: QTableWidget | None) -> None:
+    """Enable instant Ctrl+C cell copy and right-click Copy Cell / Copy Row on any QTableWidget."""
+    if tbl is None or getattr(tbl, "_exidash_copy_wired", False):
+        return
+    tbl._exidash_copy_wired = True  # type: ignore[attr-defined]
+
+    def _cell_text(row: int, col: int) -> str:
+        if row < 0 or col < 0:
+            return ""
+        it = tbl.item(row, col)
+        if it is not None:
+            t = it.text().strip()
+            if t and t != "—":
+                return t
+        w = tbl.cellWidget(row, col)
+        if w is not None:
+            for lbl in w.findChildren(QLabel):
+                t = lbl.text().strip()
+                if t and t != "—":
+                    return t
+        return ""
+
+    def _row_text(row: int) -> str:
+        parts = []
+        for c in range(tbl.columnCount()):
+            txt = _cell_text(row, c)
+            if txt:
+                hdr_it = tbl.horizontalHeaderItem(c)
+                hdr = hdr_it.text().strip() if hdr_it else ""
+                parts.append(f"{hdr}: {txt}" if hdr else txt)
+        return "  |  ".join(parts)
+
+    def _copy_current():
+        row = tbl.currentRow()
+        col = tbl.currentColumn()
+        if row < 0:
+            return
+        txt = _cell_text(row, col) if col >= 0 else ""
+        if not txt:
+            # Fallback to first non-empty cell in the selected row (usually Invoice # / Order ID / Name)
+            for c in range(tbl.columnCount()):
+                txt = _cell_text(row, c)
+                if txt:
+                    break
+        if txt:
+            copy_to_clipboard(tbl, txt)
+
+    sc = QShortcut(QKeySequence.StandardKey.Copy, tbl)
+    sc.setContext(Qt.ShortcutContext.WidgetShortcut)
+    sc.activated.connect(_copy_current)
+    tbl._exidash_copy_shortcut = sc  # type: ignore[attr-defined]
+
+    if tbl.contextMenuPolicy() == Qt.ContextMenuPolicy.DefaultContextMenu:
+        tbl.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+
+        def _show_menu(pt: QPoint):
+            idx = tbl.indexAt(pt)
+            row = idx.row()
+            col = idx.column()
+            if row < 0:
+                return
+            tbl.setCurrentCell(row, max(0, col))
+            cell_val = _cell_text(row, col)
+            col0_val = _cell_text(row, 0)
+            col0_hdr_it = tbl.horizontalHeaderItem(0)
+            col0_hdr = col0_hdr_it.text().strip() if col0_hdr_it else "ID"
+            row_val = _row_text(row)
+            if not cell_val and not col0_val and not row_val:
+                return
+
+            menu = QMenu(tbl)
+            if cell_val:
+                short_c = cell_val if len(cell_val) <= 32 else cell_val[:29] + "…"
+                menu.addAction(f'Copy "{short_c}"  (Ctrl+C)', lambda v=cell_val: copy_to_clipboard(tbl, v))
+            if col != 0 and col0_val and col0_val != cell_val:
+                short_0 = col0_val if len(col0_val) <= 32 else col0_val[:29] + "…"
+                menu.addAction(f'Copy {col0_hdr}: "{short_0}"', lambda v=col0_val: copy_to_clipboard(tbl, v))
+            if row_val:
+                menu.addSeparator()
+                menu.addAction("Copy Entire Row", lambda v=row_val: copy_to_clipboard(tbl, v, "Row copied"))
+            menu.exec(tbl.viewport().mapToGlobal(pt))
+
+        tbl.customContextMenuRequested.connect(_show_menu)
 
 
 def set_cell(
@@ -382,6 +648,9 @@ def set_cell(
     if user_data is not None:
         item.setData(Qt.ItemDataRole.UserRole, user_data)
     tbl.setItem(row, col, item)
+    fit_tmr = getattr(tbl, "_exidash_fit_timer", None)
+    if fit_tmr is not None:
+        fit_tmr.start()
     return item
 
 

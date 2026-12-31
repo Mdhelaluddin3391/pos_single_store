@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 
 from ..config import fmt_inr, load_config
 from ..hardware import open_cash_drawer, print_receipt_direct
-from .common import FreeDialog, make_btn, show_error, show_info
+from .common import FreeDialog, copy_to_clipboard, make_btn, show_error, show_info
 
 
 def _make_qr_pixmap(data: str, size_px: int = 112) -> QPixmap | None:
@@ -145,6 +145,7 @@ class ThermalReceiptPreview(QFrame):
                 l.setAlignment(Qt.AlignmentFlag.AlignCenter)
             if wrap:
                 l.setWordWrap(True)
+            l.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             l.setStyleSheet(f"{mono} font-size: {fs}; color: #0F172A; {css}")
             self._lay.addWidget(l)
             return l
@@ -615,8 +616,13 @@ class ReceiptDialog(FreeDialog):
 
         top_row = QHBoxLayout()
         hdr = QLabel(f"Invoice  {inv}")
+        hdr.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         hdr.setStyleSheet("font-size: 16px; font-weight: 800; color: #F8FAFC;")
         top_row.addWidget(hdr, 1)
+        copy_id_btn = make_btn("Copy ID", "", lambda _c=False, v=str(inv): copy_to_clipboard(self, v))
+        copy_id_btn.setFixedHeight(28)
+        copy_id_btn.setToolTip(f"Copy {inv} to clipboard")
+        top_row.addWidget(copy_id_btn)
         status_pill = QLabel("✓ Auto-Printed" if auto_printed else "Ready to Print")
         status_pill.setStyleSheet(
             "background: #0D2E20; color: #4ADE80; border: 1px solid #166534; "
@@ -711,5 +717,4 @@ class ReceiptDialog(FreeDialog):
         )
 
     def _on_copy(self):
-        QApplication.clipboard().setText(self._plain_text)
-        show_info(self, "Copied", "Receipt text copied to clipboard.")
+        copy_to_clipboard(self, self._plain_text, "Full receipt text")

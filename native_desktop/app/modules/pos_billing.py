@@ -29,8 +29,8 @@ from ..feature_flags import (
 )
 from ..widgets.customer_display import get_customer_display_window, open_customer_display_window
 from ..widgets.mobile_pairing_dialog import MobilePairingDialog
-from PySide6.QtCore import QEvent, QPoint, Qt, QTimer, QUrl
-from PySide6.QtGui import QColor, QImage, QKeySequence, QPixmap, QShortcut
+from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import QColor, QFontMetrics, QImage, QKeySequence, QPixmap, QShortcut
 try:
     from PySide6.QtWebSockets import QWebSocket
 except Exception:
@@ -59,6 +59,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSpinBox,
     QSplitter,
+    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QTextEdit,
@@ -67,7 +68,18 @@ from PySide6.QtWidgets import (
 )
 
 from ..api_client import ApiError, api
-from ..config import check_offline_lease_valid, fmt_inr, get_active_draft_path, get_held_bills_path, load_config, save_config
+from ..config import (
+    check_offline_lease_valid,
+    fmt_inr,
+    get_active_draft_path,
+    get_country_dial_code,
+    get_currency_symbol,
+    get_held_bills_path,
+    get_phone_min_digits,
+    load_config,
+    normalize_phone_local,
+    save_config,
+)
 from ..utils.weight_barcode import (
     format_preset_qty,
     get_presets_for_unit,
@@ -85,11 +97,14 @@ from ..hardware import (
     sync_pending_offline_bills,
 )
 from ..icons import svg_pixmap
+from ..widgets.animations import enable_smooth_scroll
 from ..widgets.common import (
     FreeDialog,
     confirm,
     make_btn,
+    make_table,
     prompt_double,
+    set_cell,
     show_error,
     show_info,
     unwrap_list,
@@ -612,61 +627,438 @@ class UpiQrDialog(FreeDialog):
         self.accept()
 
 
-class HeldBillsDialog(FreeDialog):
-    def __init__(self, parent=None):
+class _ElidedLabel(QLabel):
+    """QLabel that uses all available column width cleanly and adds '...' only when text overflows."""
+
+    def __init__(self, text: str = "", parent=None):
+        super().__init__(text, parent)
+        self._full_text = str(text or "")
+        self.setToolTip(self._full_text)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.setMinimumWidth(60)
+
+    def setText(self, text: str):
+        self._full_text = str(text or "")
+        self.setToolTip(self._full_text)
+        self._update_elide()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._update_elide()
+
+    def _update_elide(self):
+        w = max(40, self.width() - 2)
+        elided = QFontMetrics(self.font()).elidedText(self._full_text, Qt.TextElideMode.ElideRight, w)
+        super().setText(elided)
+
+
+def _next_hold_token(existing_bills: list[dict]) -> str:
+    """Generate sequential readable hold token (#H1, #H2, #H3...) avoiding collisions with open held bills."""
+    used = set()
+    for b in existing_bills:
+        tok = str(b.get("hold_token") or "").strip().upper()
+        if tok.startswith("#H") and tok[2:].isdigit():
+            used.add(int(tok[2:]))
+    n = 1
+    while n in used:
+        n += 1
+    return f"#H{n}"
+
+
+def _format_time_ago(saved_at_iso: str, fallback_hm: str = "") -> str:
+    if saved_at_iso:
+        try:
+            dt = datetime.fromisoformat(saved_at_iso)
+            secs = max(0, int((datetime.now() - dt).total_seconds()))
+            if secs < 60:
+                return "Just now"
+            mins = secs // 60
+            if mins < 60:
+                return f"{mins}m ago"
+            hrs = mins // 60
+            if hrs < 24:
+                return f"{hrs}h {mins % 60}m ago" if (mins % 60) else f"{hrs}h ago"
+            return dt.strftime("%d %b, %H:%M")
+        except Exception:
+            pass
+    return fallback_hm or "—"
+
+
+def _format_cart_qty_parts(cart: list[dict]) -> str:
+    """Return unit-aware quantity string like '5 pcs', '1.25 kg', or '2 pcs + 1.25 kg'."""
+    piece_units = {"pcs", "pc", "piece", "pieces", "pack", "pkt", "box", "btl", "bottle", "unit", "dozen", "tray", "strip", "can", "jar"}
+    pcs_total = 0.0
+    kg_total = 0.0
+    l_total = 0.0
+    other_total = 0.0
+    for it in cart:
+        q = float(it.get("quantity") or 0)
+        u = str(it.get("unit") or "pcs").strip().lower()
+        if u in piece_units:
+            pcs_total += q
+        elif u in ("kg", "kgs", "kilogram"):
+            kg_total += q
+        elif u in ("g", "gm", "gms", "gram", "grams"):
+            kg_total += q / 1000.0
+        elif u in ("l", "ltr", "litre", "liter"):
+            l_total += q
+        elif u == "ml":
+            l_total += q / 1000.0
+        else:
+            other_total += q
+    parts = []
+    if pcs_total > 0:
+        parts.append(f"{int(pcs_total) if pcs_total.is_integer() else round(pcs_total, 2):g} pcs")
+    if kg_total > 0:
+        parts.append(f"{round(kg_total, 3):g} kg")
+    if l_total > 0:
+        parts.append(f"{round(l_total, 3):g} L")
+    if other_total > 0 and not parts:
+        parts.append(f"{round(other_total, 2):g} qty")
+    return " + ".join(parts)
+
+
+def _format_cart_header_summary(cart: list[dict]) -> str:
+    """Smart unit-aware header count (never shows nonsensical '1.25 qty' for mixed/loose items)."""
+    n_items = len(cart)
+    if n_items == 0:
+        return "Current Bill (0 items)"
+    qty_s = _format_cart_qty_parts(cart)
+    item_word = "item" if n_items == 1 else "items"
+    return f"Current Bill ({n_items} {item_word} · {qty_s})" if qty_s else f"Current Bill ({n_items} {item_word})"
+
+
+class _QuickHoldNoteDialog(FreeDialog):
+    """Ultra-fast 1-line optional note popup when holding a Walk-in bill (press Enter immediately to skip)."""
+
+    def __init__(self, parent, token: str, items_preview: str, total_amt: float):
         super().__init__(parent)
-        self.setWindowTitle("Held Bills (Manual & Auto-Saved)")
-        self.setMinimumSize(700, 380)
-        self.resize(720, 420)
-        self.selected_bill = None
-        self.bills = _load_held()
+        self.setWindowTitle(f"Hold Bill {token}")
+        self.setFixedWidth(440)
+        self.note_text = ""
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(10)
+
+        meta = QLabel(f"{token}  ·  {fmt_inr(total_amt)}  ·  {items_preview}")
+        meta.setWordWrap(True)
+        meta.setStyleSheet("font-size: 12px; font-weight: 600; color: #94A3B8;")
+        lay.addWidget(meta)
+
+        lbl = QLabel("Customer / Pehchaan Note (optional):")
+        lbl.setStyleSheet("font-size: 12.5px; font-weight: 600; color: #F1F5F9;")
+        lay.addWidget(lbl)
+
+        self.note_in = QLineEdit()
+        self.note_in.setPlaceholderText("e.g. Blue shirt, Uncle, Phone call — press Enter to skip")
+        self.note_in.setMinimumHeight(38)
+        self.note_in.returnPressed.connect(self._accept_note)
+        lay.addWidget(self.note_in)
+
+        hint = QLabel("Tip: Leave blank and press Enter for instant hold.")
+        hint.setStyleSheet("font-size: 11px; color: #64748B;")
+        lay.addWidget(hint)
+
+        btns = QHBoxLayout()
+        btns.setSpacing(8)
+        btns.addStretch()
+        btns.addWidget(make_btn("Cancel", "", self.reject))
+        ok_b = make_btn("Hold Now (Enter)", "PrimaryBtn", self._accept_note)
+        ok_b.setDefault(True)
+        btns.addWidget(ok_b)
+        lay.addLayout(btns)
+        QTimer.singleShot(0, self.note_in.setFocus)
+
+    def _accept_note(self):
+        self.note_text = self.note_in.text().strip()
+        self.accept()
+
+
+class HeldBillsDialog(FreeDialog):
+    """Spacious split-pane Held Bills browser with instant search, #H1 tokens, time-ago & live items preview."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Held Bills — Select & Preview Before Resuming")
+        scr = QApplication.primaryScreen()
+        max_w = int(scr.availableGeometry().width() * 0.86) if scr else 960
+        max_h = int(scr.availableGeometry().height() * 0.82) if scr else 580
+        self.setMinimumSize(min(820, max_w), min(480, max_h))
+        self.resize(min(960, max_w), min(580, max_h))
+        self.selected_bill = None
+        self.bills = _load_held()
+        self._filtered_indices: list[int] = []
+
+        # Backfill readable hold tokens on any older saved bills
+        changed = False
+        for b in self.bills:
+            if not b.get("hold_token"):
+                b["hold_token"] = _next_hold_token(self.bills)
+                changed = True
+        if changed:
+            _save_held(self.bills)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 14, 18, 16)
         lay.setSpacing(12)
+
+        # Top search bar + count
+        top = QHBoxLayout()
+        top.setSpacing(10)
+        self.search_in = QLineEdit()
+        self.search_in.setPlaceholderText("Search by token (#H1), customer name, phone, note, or item name…")
+        self.search_in.setClearButtonEnabled(True)
+        self.search_in.setMinimumHeight(36)
+        self.search_in.textChanged.connect(lambda _: self._refresh())
+        top.addWidget(self.search_in, 1)
+        self.count_lbl = QLabel("")
+        self.count_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #94A3B8;")
+        top.addWidget(self.count_lbl)
+        lay.addLayout(top)
+
+        # Split pane: Left Held Bills List | Right Live Bill Items Preview
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setChildrenCollapsible(False)
+
+        # LEFT PANE
+        left_w = QWidget()
+        ll = QVBoxLayout(left_w)
+        ll.setContentsMargins(0, 0, 8, 0)
+        ll.setSpacing(6)
+        lh = QLabel("Held Bills (Click to preview · Double-click or Enter to resume)")
+        lh.setStyleSheet("font-size: 11.5px; font-weight: 600; color: #94A3B8;")
+        ll.addWidget(lh)
+
         self.list_w = QListWidget()
-        self.list_w.setWordWrap(True)
         self.list_w.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list_w.setSpacing(4)
         self.list_w.setStyleSheet(
             "QListWidget { background: #0E1828; border: 1px solid #24344F; border-radius: 10px; "
-            "padding: 6px; color: #F1F5F9; font-size: 12.5px; }"
-            "QListWidget::item { padding: 9px 12px; border-radius: 6px; }"
-            "QListWidget::item:hover { background: #17253D; }"
-            "QListWidget::item:selected { background: #1F3354; color: #FFFFFF; }"
+            "padding: 6px; color: #F1F5F9; outline: none; }"
+            "QListWidget::item { border-radius: 8px; border: 1px solid transparent; }"
+            "QListWidget::item:hover { background: #16243A; border-color: #2A3F63; }"
+            "QListWidget::item:selected { background: #143225; border: 1px solid #16A34A; }"
         )
-        self._refresh()
+        enable_smooth_scroll(self.list_w, duration_ms=125)
+        self.list_w.currentRowChanged.connect(self._on_row_selected)
         self.list_w.itemDoubleClicked.connect(lambda _: self._resume())
-        lay.addWidget(self.list_w, 1)
+        ll.addWidget(self.list_w, 1)
+        splitter.addWidget(left_w)
 
+        # RIGHT PANE: Full Itemized Preview
+        right_w = QFrame()
+        right_w.setObjectName("HeldPreviewPane")
+        right_w.setStyleSheet(
+            "QFrame#HeldPreviewPane { background: #111C2E; border: 1px solid #26354D; border-radius: 10px; }"
+        )
+        rl = QVBoxLayout(right_w)
+        rl.setContentsMargins(14, 12, 14, 12)
+        rl.setSpacing(8)
+
+        self.pv_title = QLabel("Select a held bill")
+        self.pv_title.setStyleSheet("font-size: 14.5px; font-weight: 700; color: #F8FAFC; background: transparent;")
+        rl.addWidget(self.pv_title)
+
+        self.pv_meta = QLabel("")
+        self.pv_meta.setWordWrap(True)
+        self.pv_meta.setStyleSheet("font-size: 11.8px; color: #94A3B8; background: transparent;")
+        rl.addWidget(self.pv_meta)
+
+        self.pv_tbl = make_table(["Item Name", "Qty", "Rate", "Total"], stretch_cols=[0], row_height=34)
+        rl.addWidget(self.pv_tbl, 1)
+
+        pv_foot = QHBoxLayout()
+        self.pv_disc_lbl = QLabel("")
+        self.pv_disc_lbl.setStyleSheet("font-size: 11.5px; color: #FBBF24; font-weight: 600; background: transparent;")
+        pv_foot.addWidget(self.pv_disc_lbl)
+        pv_foot.addStretch()
+        self.pv_total_lbl = QLabel("₹0.00")
+        self.pv_total_lbl.setStyleSheet("font-size: 18px; font-weight: 800; color: #4ADE80; background: transparent;")
+        pv_foot.addWidget(self.pv_total_lbl)
+        rl.addLayout(pv_foot)
+        splitter.addWidget(right_w)
+
+        splitter.setSizes([500, 420])
+        lay.addWidget(splitter, 1)
+
+        # Bottom Actions
         row = QHBoxLayout()
-        row.addWidget(make_btn("Delete", "DangerBtn", self._delete))
+        row.setSpacing(8)
+        self.del_btn = make_btn("Delete Bill (Del)", "DangerBtn", self._delete)
+        row.addWidget(self.del_btn)
         row.addStretch()
-        row.addWidget(make_btn("Cancel", "", self.reject))
-        row.addWidget(make_btn("Resume Bill", "PrimaryBtn", self._resume))
+        row.addWidget(make_btn("Close (Esc)", "", self.reject))
+        self.res_btn = make_btn("Resume Selected Bill (Enter)", "PrimaryBtn", self._resume)
+        self.res_btn.setDefault(True)
+        row.addWidget(self.res_btn)
         lay.addLayout(row)
 
-    def _refresh(self):
-        self.list_w.clear()
-        for idx, b in enumerate(self.bills):
-            tag = "[AUTO-SAVED] " if b.get("auto_saved") else ""
-            cust = b.get("customer_name") or "Walk-in"
-            phone = str(b.get("customer_phone") or "").strip()
-            cust_txt = f"{cust} ({phone})" if phone else cust
-            pm = str(b.get("pay_method") or "CASH").replace("MIXED", "SPLIT").replace("PAY_LATER", "PAY LATER")
-            item = QListWidgetItem(
-                f"{tag}{b.get('time', '')}  ·  {cust_txt}  ·  "
-                f"{len(b.get('cart') or [])} items  ·  {pm}  ·  {fmt_inr(b.get('total', 0))}"
+        QShortcut(QKeySequence(Qt.Key.Key_Return), self, activated=self._resume)
+        QShortcut(QKeySequence(Qt.Key.Key_Enter), self, activated=self._resume)
+        QShortcut(QKeySequence(Qt.Key.Key_Delete), self, activated=self._delete)
+
+        self._refresh()
+
+    def _bill_display_title(self, b: dict) -> str:
+        cust = str(b.get("customer_name") or "").strip()
+        phone = str(b.get("customer_phone") or "").strip()
+        note = str(b.get("hold_note") or "").strip()
+        if cust and phone:
+            base = f"{cust} ({phone})"
+        elif cust:
+            base = cust
+        elif phone:
+            base = f"Customer ({phone})"
+        else:
+            base = "Walk-in"
+        if note:
+            return f"{base} · {note}"
+        return base
+
+    def _bill_items_snippet(self, b: dict) -> str:
+        cart = b.get("cart") or []
+        names = []
+        for it in cart[:3]:
+            nm = str(it.get("name") or "").strip()
+            q = float(it.get("quantity") or 0)
+            u = str(it.get("unit") or "pcs").strip().lower()
+            if nm:
+                names.append(f"{nm} ({q:g} {u})")
+        if len(cart) > 3:
+            names.append(f"+{len(cart) - 3} more")
+        return ", ".join(names) if names else "No items"
+
+    def _make_held_row_widget(self, b: dict) -> QWidget:
+        w = QWidget()
+        w.setStyleSheet("background: transparent;")
+        v = QVBoxLayout(w)
+        v.setContentsMargins(10, 8, 10, 8)
+        v.setSpacing(4)
+
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        tok = QLabel(str(b.get("hold_token") or "#H"))
+        tok.setStyleSheet(
+            "background: #17253D; color: #93C5FD; border: 1px solid #2A3F63; "
+            "border-radius: 5px; padding: 1px 6px; font-size: 11px; font-weight: 800;"
+        )
+        top.addWidget(tok)
+
+        if b.get("auto_saved"):
+            atag = QLabel("AUTO")
+            atag.setStyleSheet(
+                "background: #3B2606; color: #FDE68A; border: 1px solid #92400E; "
+                "border-radius: 5px; padding: 1px 5px; font-size: 9.5px; font-weight: 800;"
             )
-            if b.get("auto_saved"):
-                item.setForeground(QColor("#FBBF24"))
-            item.setData(Qt.ItemDataRole.UserRole, idx)
-            self.list_w.addItem(item)
+            top.addWidget(atag)
+
+        who = _ElidedLabel(self._bill_display_title(b))
+        who.setStyleSheet("font-size: 13px; font-weight: 700; color: #F8FAFC; background: transparent;")
+        top.addWidget(who, 1)
+
+        tot = QLabel(fmt_inr(b.get("total", 0)))
+        tot.setStyleSheet("font-size: 13.5px; font-weight: 800; color: #4ADE80; background: transparent;")
+        top.addWidget(tot)
+        v.addLayout(top)
+
+        snip = _ElidedLabel(self._bill_items_snippet(b))
+        snip.setStyleSheet("font-size: 11.3px; color: #CBD5E1; background: transparent;")
+        v.addWidget(snip)
+
+        pm = str(b.get("pay_method") or "CASH").replace("MIXED", "SPLIT").replace("PAY_LATER", "PAY LATER")
+        ago = _format_time_ago(str(b.get("saved_at") or ""), str(b.get("time") or ""))
+        n_it = len(b.get("cart") or [])
+        meta = QLabel(f"{ago}  ·  {b.get('time', '')}  ·  {n_it} {'item' if n_it == 1 else 'items'}  ·  {pm}")
+        meta.setStyleSheet("font-size: 10.5px; color: #64748B; background: transparent;")
+        v.addWidget(meta)
+        return w
+
+    def _refresh(self):
+        q = self.search_in.text().strip().lower() if hasattr(self, "search_in") else ""
+        self.list_w.clear()
+        self._filtered_indices = []
+
+        for idx, b in enumerate(self.bills):
+            if q:
+                hay = " ".join([
+                    str(b.get("hold_token") or ""),
+                    str(b.get("customer_name") or ""),
+                    str(b.get("customer_phone") or ""),
+                    str(b.get("hold_note") or ""),
+                    str(b.get("reason") or ""),
+                    " ".join(str(it.get("name") or "") for it in (b.get("cart") or [])),
+                ]).lower()
+                if q not in hay:
+                    continue
+            self._filtered_indices.append(idx)
+            it = QListWidgetItem()
+            it.setData(Qt.ItemDataRole.UserRole, idx)
+            it.setSizeHint(QSize(0, 74))
+            self.list_w.addItem(it)
+            self.list_w.setItemWidget(it, self._make_held_row_widget(b))
+
+        self.count_lbl.setText(f"{len(self._filtered_indices)} of {len(self.bills)} held")
+        if self.list_w.count() > 0:
+            self.list_w.setCurrentRow(0)
+            self._on_row_selected(0)
+            self.res_btn.setEnabled(True)
+            self.del_btn.setEnabled(True)
+        else:
+            self._clear_preview()
+            self.res_btn.setEnabled(False)
+            self.del_btn.setEnabled(False)
+
+    def _clear_preview(self):
+        self.pv_title.setText("No held bills match")
+        self.pv_meta.setText("")
+        self.pv_tbl.setRowCount(0)
+        self.pv_disc_lbl.setText("")
+        self.pv_total_lbl.setText("₹0.00")
+
+    def _on_row_selected(self, row: int):
+        if row < 0 or row >= self.list_w.count():
+            self._clear_preview()
+            return
+        cur = self.list_w.item(row)
+        if not cur:
+            return
+        idx = cur.data(Qt.ItemDataRole.UserRole)
+        if idx is None or not (0 <= idx < len(self.bills)):
+            return
+        b = self.bills[idx]
+        tok = str(b.get("hold_token") or "#H")
+        self.pv_title.setText(f"{tok}  —  {self._bill_display_title(b)}")
+        pm = str(b.get("pay_method") or "CASH").replace("MIXED", "SPLIT").replace("PAY_LATER", "PAY LATER")
+        ago = _format_time_ago(str(b.get("saved_at") or ""), str(b.get("time") or ""))
+        rsn = str(b.get("reason") or "Manual hold")
+        self.pv_meta.setText(f"Held {ago} ({b.get('time', '—')})  ·  Mode: {pm}  ·  {rsn}")
+
+        cart = b.get("cart") or []
+        self.pv_tbl.setRowCount(len(cart))
+        for r, it in enumerate(cart):
+            qty = float(it.get("quantity") or 0)
+            unit = str(it.get("unit") or "pcs").strip().lower()
+            rate = float(it.get("price") or 0)
+            ud = float(it.get("unit_discount") or 0)
+            lt = max(0.0, (rate - ud) * qty)
+            set_cell(self.pv_tbl, r, 0, str(it.get("name") or "—"), bold=True)
+            set_cell(self.pv_tbl, r, 1, f"{qty:g} {unit}", align_right=True)
+            set_cell(self.pv_tbl, r, 2, fmt_inr(rate), align_right=True)
+            set_cell(self.pv_tbl, r, 3, fmt_inr(lt), align_right=True, bold=True, color="#4ADE80")
+
+        bdisc = float(b.get("bill_disc") or 0)
+        self.pv_disc_lbl.setText(f"Bill Disc: −{fmt_inr(bdisc)}" if bdisc > 0 else f"{len(cart)} line item(s)")
+        self.pv_total_lbl.setText(fmt_inr(b.get("total", 0)))
 
     def _resume(self):
         cur = self.list_w.currentItem()
         if not cur:
             return
-        self.selected_bill = self.bills.pop(cur.data(Qt.ItemDataRole.UserRole))
+        idx = cur.data(Qt.ItemDataRole.UserRole)
+        if idx is None or not (0 <= idx < len(self.bills)):
+            return
+        self.selected_bill = self.bills.pop(idx)
         _save_held(self.bills)
         self.accept()
 
@@ -674,7 +1066,14 @@ class HeldBillsDialog(FreeDialog):
         cur = self.list_w.currentItem()
         if not cur:
             return
-        self.bills.pop(cur.data(Qt.ItemDataRole.UserRole))
+        idx = cur.data(Qt.ItemDataRole.UserRole)
+        if idx is None or not (0 <= idx < len(self.bills)):
+            return
+        b = self.bills[idx]
+        tok = str(b.get("hold_token") or "#H")
+        if not confirm(self, "Delete Held Bill", f"Permanently delete held bill {tok} ({self._bill_display_title(b)})?"):
+            return
+        self.bills.pop(idx)
         _save_held(self.bills)
         self._refresh()
 
@@ -784,7 +1183,13 @@ class PosBillingModule(QWidget):
         self.hint_chip.hide()
         self.last_src_lbl = QLabel("")
         self.last_src_lbl.hide()
-        lh.addWidget(make_btn("Clear Bill", "GhostBtn", self._clear_cart))
+        self.clear_bill_btn = make_btn("Clear Bill", "GhostBtn", self._clear_cart, tooltip="Clear all items from current bill (Ctrl+Del)")
+        self.clear_bill_btn.setStyleSheet(
+            "QPushButton { background: transparent; border: 1px solid transparent; color: #94A3B8; "
+            "border-radius: 7px; font-size: 12px; font-weight: 600; padding: 5px 10px; }"
+            "QPushButton:hover { background: #33141A; color: #FCA5A5; border-color: #7F1D1D; }"
+        )
+        lh.addWidget(self.clear_bill_btn)
         l_lay.addLayout(lh)
 
         # Columns: # | Item Name | MRP | Rate | Qty (−/+) | Disc ₹ | Total | ×
@@ -792,6 +1197,8 @@ class PosBillingModule(QWidget):
         self.bill_tbl.setHorizontalHeaderLabels(
             ["#", "Item Name", "MRP", "Rate", "Qty", "Disc", "Total", ""]
         )
+        self.bill_tbl.setFrameShape(QFrame.Shape.NoFrame)
+        self.bill_tbl.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.bill_tbl.setAlternatingRowColors(False)
         self.bill_tbl.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.bill_tbl.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -799,6 +1206,7 @@ class PosBillingModule(QWidget):
         self.bill_tbl.setShowGrid(False)
         self.bill_tbl.verticalHeader().setVisible(False)
         hdr = self.bill_tbl.horizontalHeader()
+        hdr.setMinimumSectionSize(36)
         hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
         hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
@@ -807,13 +1215,14 @@ class PosBillingModule(QWidget):
         hdr.setSectionResizeMode(5, QHeaderView.ResizeMode.Fixed)
         hdr.setSectionResizeMode(6, QHeaderView.ResizeMode.Fixed)
         hdr.setSectionResizeMode(7, QHeaderView.ResizeMode.Fixed)
-        self.bill_tbl.setColumnWidth(0, 38)
-        self.bill_tbl.setColumnWidth(2, 82)
-        self.bill_tbl.setColumnWidth(3, 90)
-        self.bill_tbl.setColumnWidth(4, 134)
-        self.bill_tbl.setColumnWidth(5, 96)
-        self.bill_tbl.setColumnWidth(6, 104)
-        self.bill_tbl.setColumnWidth(7, 42)
+        self.bill_tbl.setColumnWidth(0, 34)
+        self.bill_tbl.setColumnWidth(2, 68)
+        self.bill_tbl.setColumnWidth(3, 74)
+        self.bill_tbl.setColumnWidth(4, 146)
+        self.bill_tbl.setColumnWidth(5, 80)
+        self.bill_tbl.setColumnWidth(6, 90)
+        self.bill_tbl.setColumnWidth(7, 48)
+        enable_smooth_scroll(self.bill_tbl, duration_ms=120)
         l_lay.addWidget(self.bill_tbl, 1)
 
         # Clean empty state
@@ -857,16 +1266,19 @@ class PosBillingModule(QWidget):
         top_actions = QHBoxLayout()
         top_actions.setSpacing(6)
         self.hold_btn = make_btn("Hold (F4)", "", self._hold_bill)
+        self.hold_btn.setToolTip("Place current bill on hold (F4)")
         self.hold_btn.setFixedHeight(40)
         top_actions.addWidget(self.hold_btn, 1)
-        self.held_btn = make_btn("Held (0)", "", self._open_held)
+        self.held_btn = make_btn("Held (0) · F6", "", self._open_held)
+        self.held_btn.setToolTip("View & resume held bills (F6)")
         self.held_btn.setFixedHeight(40)
         top_actions.addWidget(self.held_btn, 1)
-        self.drawer_btn = make_btn("Drawer", "", self._kick_drawer, icon_name="cash")
+        self.drawer_btn = make_btn("Drawer (F8)", "", self._kick_drawer, icon_name="cash")
         self.drawer_btn.setToolTip("Open Cash Drawer (F8)")
         self.drawer_btn.setFixedHeight(40)
         top_actions.addWidget(self.drawer_btn, 1)
-        self.sync_btn = make_btn("Sync", "", self._sync_offline, icon_name="refresh")
+        self.sync_btn = make_btn("Sync (F9)", "", self._sync_offline, icon_name="refresh")
+        self.sync_btn.setToolTip("Sync offline bills & refresh catalog (F9)")
         self.sync_btn.setFixedHeight(40)
         top_actions.addWidget(self.sync_btn, 1)
         right_col.addLayout(top_actions)
@@ -906,6 +1318,7 @@ class PosBillingModule(QWidget):
         r_lay.setContentsMargins(0, 0, 2, 0)
         r_lay.setSpacing(9)
         chk_scroll.setWidget(chk_body)
+        enable_smooth_scroll(chk_scroll, duration_ms=125)
         r_outer.addWidget(chk_scroll, 1)
 
         # Bill Summary Box (crisp compact spacing so all 3 cards fit cleanly without scrolling on standard screens)
@@ -971,7 +1384,7 @@ class PosBillingModule(QWidget):
         self.cust_phone = QLineEdit()
         self.cust_phone.setMinimumHeight(34)
         self.cust_phone.setClearButtonEnabled(True)
-        self.cust_phone.setPlaceholderText("Mobile (req. for Pay Later)")
+        self.cust_phone.setPlaceholderText(f"Mobile ({get_country_dial_code()} · req. for Pay Later)")
         self.cust_phone.textChanged.connect(lambda _t: self._on_customer_field_changed("phone"))
         self.cust_phone.installEventFilter(self)
         self.cust_name = QLineEdit()
@@ -1096,7 +1509,29 @@ class PosBillingModule(QWidget):
         self.sp_upi = SmartDoubleSpinBox(); self.sp_upi.setFixedHeight(34); self.sp_upi.setRange(0, 9999999); self.sp_upi.setDecimals(2); self.sp_upi.setPrefix("UPI ₹")
         self.sp_card = SmartDoubleSpinBox(); self.sp_card.setFixedHeight(34); self.sp_card.setRange(0, 9999999); self.sp_card.setDecimals(2); self.sp_card.setPrefix("Card ₹")
         self.sp_cheque = SmartDoubleSpinBox(); self.sp_cheque.setFixedHeight(34); self.sp_cheque.setRange(0, 9999999); self.sp_cheque.setDecimals(2); self.sp_cheque.setPrefix("Cheque ₹")
-        self.sp_paylater = SmartDoubleSpinBox(); self.sp_paylater.setFixedHeight(34); self.sp_paylater.setRange(0, 9999999); self.sp_paylater.setDecimals(2); self.sp_paylater.setPrefix("Pay Later ₹")
+        self.sp_paylater = SmartDoubleSpinBox(); self.sp_paylater.setFixedHeight(34); self.sp_paylater.setRange(0, 9999999); self.sp_paylater.setDecimals(2); self.sp_paylater.setPrefix(f"Pay Later {get_currency_symbol()}")
+        self.sp_paylater.setStyleSheet(
+            "QDoubleSpinBox { background: #0C1A15; border: 1.5px solid #166534; border-radius: 8px; "
+            "padding: 5px 10px; color: #F8FAFC; font-weight: 600; }"
+            "QDoubleSpinBox:focus { border: 1.5px solid #4ADE80; }"
+        )
+        # Greyed-out locked placeholder shown in Split mode until a registered customer's phone/name is entered above
+        self.sp_paylater_locked_btn = QPushButton("Pay Later locked — Phone number required above")
+        self.sp_paylater_locked_btn.setFixedHeight(34)
+        self.sp_paylater_locked_btn.setAutoDefault(False)
+        self.sp_paylater_locked_btn.setDefault(False)
+        self.sp_paylater_locked_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.sp_paylater_locked_btn.setToolTip("Enter a registered customer's mobile or name above to auto-unlock Pay Later split")
+        self.sp_paylater_locked_btn.setStyleSheet(
+            "QPushButton { background-color: #111927; color: #64748B; border: 1px dashed #334155; "
+            "border-radius: 8px; font-size: 11.5px; font-weight: 600; text-align: center; padding: 0 10px; }"
+            "QPushButton:hover { background-color: #162033; color: #94A3B8; border-color: #475569; }"
+        )
+        self.sp_paylater_locked_btn.clicked.connect(lambda: (self.cust_phone.setFocus(), self.cust_phone.selectAll()))
+        self.sp_paylater_stack = QStackedWidget()
+        self.sp_paylater_stack.setFixedHeight(34)
+        self.sp_paylater_stack.addWidget(self.sp_paylater_locked_btn)  # index 0: locked grey placeholder
+        self.sp_paylater_stack.addWidget(self.sp_paylater)             # index 1: unlocked editable input
         for w in (self.sp_cash, self.sp_upi, self.sp_card, self.sp_cheque, self.sp_paylater):
             w.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
             w.valueChanged.connect(self._on_split_changed)
@@ -1104,7 +1539,7 @@ class PosBillingModule(QWidget):
         sg.addWidget(self.sp_upi, 0, 1)
         sg.addWidget(self.sp_card, 1, 0)
         sg.addWidget(self.sp_cheque, 1, 1)
-        sg.addWidget(self.sp_paylater, 2, 0, 1, 2)
+        sg.addWidget(self.sp_paylater_stack, 2, 0, 1, 2)
         sf.addLayout(sg)
         self.sp_phone_warn = QLabel("Enter a 10-digit customer mobile number for Pay Later split")
         self.sp_phone_warn.setWordWrap(True)
@@ -1225,7 +1660,9 @@ class PosBillingModule(QWidget):
         QShortcut(QKeySequence("F4"), self, activated=self._hold_bill)
         QShortcut(QKeySequence("F6"), self, activated=self._open_held)
         QShortcut(QKeySequence("F8"), self, activated=self._kick_drawer)
+        QShortcut(QKeySequence("F9"), self, activated=self._sync_offline)
         QShortcut(QKeySequence("F10"), self, activated=self._checkout)
+        QShortcut(QKeySequence("Ctrl+Delete"), self, activated=self._clear_cart)
         QShortcut(QKeySequence("Escape"), self, activated=lambda: (self.suggest_list.hide(), self.pl_suggest_list.hide()))
 
         self._scan_timer = QTimer(self)
@@ -1345,6 +1782,23 @@ class PosBillingModule(QWidget):
         # Bounce cleanly to CASH if currently selected payment mode got turned off
         if (self.pay_method_val == "PAY_LATER" and not pl_on) or (self.pay_method_val == "CHEQUE" and not cq_on):
             self._set_pay_method("CASH")
+
+        # Sync regional country dial code & currency symbol live when Settings change
+        if hasattr(self, "cust_phone"):
+            self.cust_phone.setPlaceholderText(f"Mobile ({get_country_dial_code()} · req. for Pay Later)")
+        sym = get_currency_symbol()
+        if hasattr(self, "sp_cash"):
+            self.sp_cash.setPrefix(f"Cash {sym}")
+            self.sp_upi.setPrefix(f"UPI {sym}")
+            self.sp_card.setPrefix(f"Card {sym}")
+            self.sp_cheque.setPrefix(f"Cheque {sym}")
+            self.sp_paylater.setPrefix(f"Pay Later {sym}")
+        if hasattr(self, "cash_recv"):
+            self.cash_recv.setPrefix(f"Cash {sym}")
+        if hasattr(self, "bill_disc"):
+            self.bill_disc.setPrefix(f"Bill Disc {sym}")
+        if hasattr(self, "bag_fee"):
+            self.bag_fee.setPrefix(f"Bag {sym}")
 
         # Update contextual ref placeholder when vertical needs serial/warranty or Rx notes
         if hasattr(self, "ref_in") and self.pay_method_val in ("UPI", "CARD"):
@@ -1499,9 +1953,10 @@ class PosBillingModule(QWidget):
             self.empty_title.setStyleSheet("font-size: 18px; font-weight: 700; color: #E2E8F0; background: transparent;")
             self.empty_sub.setStyleSheet("font-size: 12.5px; color: #94A3B8; background: transparent;")
             self.bill_tbl.setStyleSheet(
-                "QTableWidget { background: #162033; border: 1px solid #334155; border-radius: 10px; }"
-                "QHeaderView::section { background: #0F172A; color: #94A3B8; font-size: 11px; font-weight: 700; "
-                "border: none; border-bottom: 1px solid #334155; padding: 9px 8px; }"
+                "QTableWidget { background: transparent; border: none; border-radius: 0px; }"
+                "QTableWidget::item { padding: 0px 6px; border-bottom: 1px solid #1E293B; }"
+                "QHeaderView::section { background: #162236; color: #E2E8F0; font-size: 11.5px; font-weight: 600; "
+                "border: none; border-bottom: 1.5px solid #334155; padding: 8px 8px; }"
             )
         else:
             self.hint_chip.setStyleSheet(
@@ -1529,9 +1984,10 @@ class PosBillingModule(QWidget):
             self.empty_title.setStyleSheet("font-size: 18px; font-weight: 700; color: #475569; background: transparent;")
             self.empty_sub.setStyleSheet("font-size: 12.5px; color: #64748B; background: transparent;")
             self.bill_tbl.setStyleSheet(
-                "QTableWidget { background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 10px; }"
-                "QHeaderView::section { background: #F1F5F9; color: #475569; font-size: 11px; font-weight: 700; "
-                "border: none; border-bottom: 1px solid #E2E8F0; padding: 9px 8px; }"
+                "QTableWidget { background: transparent; border: none; border-radius: 0px; }"
+                "QTableWidget::item { padding: 0px 6px; border-bottom: 1px solid #E2E8F0; }"
+                "QHeaderView::section { background: #F1F5F9; color: #475569; font-size: 11.5px; font-weight: 600; "
+                "border: none; border-bottom: 1.5px solid #E2E8F0; padding: 8px 8px; }"
             )
 
         # Style summary row labels dynamically
@@ -1599,7 +2055,7 @@ class PosBillingModule(QWidget):
         self._recalc()
 
     def _phone_digits(self) -> str:
-        return re.sub(r"\D+", "", self.cust_phone.text())
+        return normalize_phone_local(self.cust_phone.text())
 
     def _pay_later_required(self) -> bool:
         if self.pay_method_val == "PAY_LATER":
@@ -1609,14 +2065,15 @@ class PosBillingModule(QWidget):
         return False
 
     def _find_registered_paylater_customer(self) -> dict | None:
-        """Match typed 10-digit mobile against existing registered Pay Later customer accounts ONLY."""
+        """Match typed local mobile digits against existing registered Pay Later customer accounts ONLY."""
         digits = self._phone_digits()
-        if len(digits) < 10:
+        min_d = get_phone_min_digits()
+        if len(digits) < min_d:
             return None
-        tail10 = digits[-10:]
+        tail = digits[-min_d:]
         for c in getattr(self, "_paylater_customers", []):
-            cp = re.sub(r"\D+", "", str(c.get("phone") or ""))
-            if cp and cp[-10:] == tail10:
+            cp = normalize_phone_local(str(c.get("phone") or ""))
+            if cp and (cp == digits or cp[-min_d:] == tail):
                 return c
         return None
 
@@ -1661,7 +2118,7 @@ class PosBillingModule(QWidget):
             self.pl_suggest_list.hide()
             return
         # Hide once an exact registered customer is already matched in the field being edited
-        if source == "phone" and self._selected_paylater_cust is not None and len(q_phone) >= 10:
+        if source == "phone" and self._selected_paylater_cust is not None and len(q_phone) >= get_phone_min_digits():
             self.pl_suggest_list.hide()
             return
         if (
@@ -1721,14 +2178,17 @@ class PosBillingModule(QWidget):
         dark = self._is_dark()
         needs_phone = self._pay_later_required()
         digits = self._phone_digits()
-        valid_digits = len(digits) >= 10
+        valid_digits = len(digits) >= get_phone_min_digits()
         reg_cust = self._find_registered_paylater_customer()
         self._selected_paylater_cust = reg_cust
 
-        # In Split mode: Pay Later spinbox is LOCKED by default until a registered Pay Later customer is entered!
+        # In Split mode: show greyed-out locked box until a registered Pay Later customer is entered above,
+        # then auto-open immediately (zero refresh!) the moment phone/name matches a registered account.
         if hasattr(self, "sp_paylater"):
             pl_allowed = reg_cust is not None
             self.sp_paylater.setEnabled(pl_allowed)
+            if hasattr(self, "sp_paylater_stack"):
+                self.sp_paylater_stack.setCurrentIndex(1 if pl_allowed else 0)
             if not pl_allowed:
                 if self.sp_paylater.value() > 0:
                     self.sp_paylater.blockSignals(True)
@@ -1766,12 +2226,8 @@ class PosBillingModule(QWidget):
                     )
                     self.pl_account_lbl.show()
                 else:
-                    self.pl_account_lbl.setText("Split Pay Later is locked until a registered Pay Later customer mobile is entered above.")
-                    self.pl_account_lbl.setStyleSheet(
-                        "background: #17253D; color: #94A3B8; border: 1px solid #2A3F63; "
-                        "border-radius: 6px; padding: 4px 8px; font-size: 11px; font-weight: 500;"
-                    )
-                    self.pl_account_lbl.show()
+                    # In Split mode, the locked Pay Later box itself clearly displays the greyed-out requirement
+                    self.pl_account_lbl.hide()
             else:
                 self.pl_account_lbl.hide()
 
@@ -1953,7 +2409,7 @@ class PosBillingModule(QWidget):
         self.last_src_lbl.setText(f"Last scan: {source}")
 
     def on_show(self):
-        self.held_btn.setText(f"Held ({len(_load_held())})")
+        self._refresh_held_badge()
         self._refresh_sync_badge()
         self._apply_pos_theme()
         self._apply_feature_flags()
@@ -2558,24 +3014,24 @@ class PosBillingModule(QWidget):
         w = QWidget()
         w.setStyleSheet("background: transparent;")
         v = QVBoxLayout(w)
-        v.setContentsMargins(6, 5, 6, 5)
-        v.setSpacing(1)
+        v.setContentsMargins(6, 5, 8, 5)
+        v.setSpacing(2)
 
         top_r = QHBoxLayout()
-        top_r.setSpacing(6)
-        nm = QLabel(it["name"])
+        top_r.setSpacing(7)
+        nm = _ElidedLabel(it["name"])
         nm.setStyleSheet(
             f"font-size: 13px; font-weight: 700; color: {'#F8FAFC' if dark else '#172B4D'}; background: transparent;"
         )
-        top_r.addWidget(nm)
+        top_r.addWidget(nm, 1)
         if is_latest:
             pill = QLabel("SCANNED")
+            pill.setFixedHeight(17)
             pill.setStyleSheet(
                 "font-size: 8.5px; font-weight: 800; color: #FFFFFF; background: #16A34A; "
-                "border-radius: 4px; padding: 1px 5px;"
+                "border-radius: 4px; padding: 1px 6px;"
             )
-            top_r.addWidget(pill)
-        top_r.addStretch()
+            top_r.addWidget(pill, 0, Qt.AlignmentFlag.AlignVCenter)
         v.addLayout(top_r)
 
         meta = " · ".join(p for p in (it.get("barcode") or "", (it.get("unit") or "pcs").upper()) if p)
@@ -2602,12 +3058,13 @@ class PosBillingModule(QWidget):
         v.addWidget(sub)
         return w
 
-    def _make_qty_stepper(self, idx: int, qty: float, dark: bool) -> QWidget:
+    def _make_qty_stepper(self, idx: int, qty: float, unit: str, dark: bool) -> QWidget:
         w = QWidget()
         w.setStyleSheet("background: transparent;")
         h = QHBoxLayout(w)
-        h.setContentsMargins(4, 6, 4, 6)
+        h.setContentsMargins(4, 0, 4, 0)
         h.setSpacing(4)
+        h.setAlignment(Qt.AlignmentFlag.AlignVCenter)
 
         minus_b = QPushButton("−")
         minus_b.setFixedSize(28, 28)
@@ -2615,18 +3072,20 @@ class PosBillingModule(QWidget):
         minus_b.setStyleSheet(
             f"QPushButton {{ background: {'#17253D' if dark else '#EEF2F6'}; color: {'#F8FAFC' if dark else '#172B4D'}; "
             f"border: 1px solid {'#2A3F63' if dark else '#CBD5E1'}; border-radius: 7px; font-size: 15px; font-weight: 800; padding: 0; }}"
-            "QPushButton:hover { background: #172B4D; color: #FFFFFF; }"
+            "QPushButton:hover { background: #213A63; color: #FFFFFF; }"
         )
         minus_b.clicked.connect(lambda checked=False, i=idx: self._change_qty(i, -1))
 
-        qty_b = QPushButton(f"{qty:g}")
+        u_short = str(unit or "pcs").strip().lower()[:4]
+        qty_b = QPushButton(f"{qty:g} {u_short}")
         qty_b.setFixedHeight(28)
-        qty_b.setMinimumWidth(42)
+        qty_b.setMinimumWidth(62)
         qty_b.setCursor(Qt.CursorShape.PointingHandCursor)
-        qty_b.setToolTip("Click to type exact quantity (e.g. 0.5, 1.25)")
+        qty_b.setToolTip(f"Quantity: {qty:g} {unit} — click to enter exact quantity (e.g. 0.5, 1.25)")
         qty_b.setStyleSheet(
             f"QPushButton {{ background: {'#0E1828' if dark else '#F8FAFC'}; color: {'#F8FAFC' if dark else '#172B4D'}; "
-            f"border: 1px solid {'#2A3F63' if dark else '#CBD5E1'}; border-radius: 7px; font-size: 13px; font-weight: 800; padding: 0 4px; }}"
+            f"border: 1px solid {'#2A3F63' if dark else '#CBD5E1'}; border-radius: 7px; font-size: 12px; font-weight: 800; padding: 0 5px; }}"
+            "QPushButton:hover { border-color: #4ADE80; }"
         )
         qty_b.clicked.connect(lambda checked=False, i=idx: self._edit_qty_dialog(i))
 
@@ -2649,12 +3108,12 @@ class PosBillingModule(QWidget):
         w = QWidget()
         w.setStyleSheet("background: transparent;")
         h = QHBoxLayout(w)
-        h.setContentsMargins(4, 8, 4, 8)
+        h.setContentsMargins(4, 0, 4, 0)
         h.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         btn = QPushButton(f"−₹{udisc * qty:g}" if udisc > 0 else "Disc")
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn.setFixedHeight(26)
+        btn.setFixedHeight(28)
         btn.setMinimumWidth(68)
         btn.setToolTip(
             f"Per-unit: {fmt_inr(udisc)} × {qty:g} = {fmt_inr(udisc * qty)}. Click to edit."
@@ -2664,14 +3123,15 @@ class PosBillingModule(QWidget):
         if udisc > 0:
             btn.setStyleSheet(
                 f"QPushButton {{ background: {'#3B2A0C' if dark else '#FFFBEB'}; color: {'#FCD34D' if dark else '#B45309'}; "
-                f"border: 1px solid {'#D97706' if dark else '#FCD34D'}; border-radius: 6px; "
+                f"border: 1px solid {'#D97706' if dark else '#FCD34D'}; border-radius: 7px; "
                 "font-size: 11px; font-weight: 700; padding: 0 8px; }"
             )
         else:
             btn.setStyleSheet(
                 f"QPushButton {{ background: {'#17253D' if dark else '#F1F5F9'}; color: {'#CBD5E1' if dark else '#475569'}; "
-                f"border: 1px solid {'#2A3F63' if dark else '#CBD5E1'}; border-radius: 6px; "
-                "font-size: 11px; font-weight: 600; padding: 0 8px; }"
+                f"border: 1px solid {'#2A3F63' if dark else '#CBD5E1'}; border-radius: 7px; "
+                "font-size: 11.5px; font-weight: 600; padding: 0 8px; }"
+                "QPushButton:hover { background: #213A63; color: #FFFFFF; }"
             )
         btn.clicked.connect(lambda checked=False, i=idx: self._edit_disc_dialog(i))
         h.addWidget(btn)
@@ -2681,17 +3141,17 @@ class PosBillingModule(QWidget):
         w = QWidget()
         w.setStyleSheet("background: transparent;")
         h = QHBoxLayout(w)
-        h.setContentsMargins(2, 8, 4, 8)
+        h.setContentsMargins(0, 0, 4, 0)
         h.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         btn = QPushButton("×")
-        btn.setFixedSize(26, 26)
+        btn.setFixedSize(28, 28)
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn.setToolTip("Remove item")
+        btn.setToolTip("Remove item from bill")
         btn.setStyleSheet(
-            f"QPushButton {{ background: transparent; border: none; color: {'#64748B' if dark else '#94A3B8'}; "
-            "font-size: 17px; font-weight: 700; padding: 0; border-radius: 13px; }"
-            f"QPushButton:hover {{ background: {'#3B1519' if dark else '#FEE2E2'}; color: {'#F87171' if dark else '#DC2626'}; }}"
+            f"QPushButton {{ background: {'#33141A' if dark else '#FEE2E2'}; border: 1px solid {'#7F1D1D' if dark else '#FCA5A5'}; "
+            f"color: {'#F87171' if dark else '#DC2626'}; font-size: 16px; font-weight: 800; padding: 0; border-radius: 7px; }}"
+            "QPushButton:hover { background: #DC2626; border-color: #DC2626; color: #FFFFFF; }"
         )
         btn.clicked.connect(lambda checked=False, i=idx: self._remove_idx(i))
         h.addWidget(btn)
@@ -2719,9 +3179,10 @@ class PosBillingModule(QWidget):
         total_qty = 0.0
 
         for row, it in enumerate(self.cart):
-            self.bill_tbl.setRowHeight(row, 50)
+            self.bill_tbl.setRowHeight(row, 52)
             is_latest = str(it["id"]) == str(self.last_scanned_id)
             qty = float(it["quantity"])
+            unit = str(it.get("unit") or "pcs")
             total_qty += qty
             mrp = float(it["mrp"])
             rate = float(it["price"])
@@ -2761,9 +3222,9 @@ class PosBillingModule(QWidget):
             rate_item.setForeground(QColor("#CBD5E1" if dark else "#334155"))
             self.bill_tbl.setItem(row, 3, rate_item)
 
-            # Col 4: Inline Qty Stepper (− qty +)
+            # Col 4: Inline Qty Stepper (− qty unit +)
             self.bill_tbl.setItem(row, 4, QTableWidgetItem(""))
-            self.bill_tbl.setCellWidget(row, 4, self._make_qty_stepper(row, qty, dark))
+            self.bill_tbl.setCellWidget(row, 4, self._make_qty_stepper(row, qty, unit, dark))
 
             # Col 5: Manual Discount button
             self.bill_tbl.setItem(row, 5, QTableWidgetItem(""))
@@ -2776,7 +3237,7 @@ class PosBillingModule(QWidget):
             tf = tot_item.font(); tf.setBold(True); tf.setPointSize(tf.pointSize() + 1); tot_item.setFont(tf)
             self.bill_tbl.setItem(row, 6, tot_item)
 
-            # Col 7: Remove ×
+            # Col 7: Red Remove ×
             self.bill_tbl.setItem(row, 7, QTableWidgetItem(""))
             self.bill_tbl.setCellWidget(row, 7, self._make_remove_btn(row, dark))
 
@@ -2785,7 +3246,7 @@ class PosBillingModule(QWidget):
                 if cell is not None:
                     cell.setBackground(row_bg)
 
-        self.bill_hdr.setText(f"Current Bill ({len(self.cart)} items · {total_qty:g} qty)")
+        self.bill_hdr.setText(_format_cart_header_summary(self.cart))
         self._recalc()
         self._persist_active_draft()
         if hasattr(self, "_reward_timer"):
@@ -2879,7 +3340,8 @@ class PosBillingModule(QWidget):
             if gr > 0:
                 line_net = max(0.0, (float(c["price"]) - float(c.get("unit_discount") or 0)) * float(c["quantity"]))
                 gst_incl += line_net * gr / (100.0 + gr)
-        self.sum_items_val.setText(f"{len(self.cart)}  ({total_qty:g} qty)")
+        qty_summary = _format_cart_qty_parts(self.cart)
+        self.sum_items_val.setText(f"{len(self.cart)}  ({qty_summary})" if qty_summary else str(len(self.cart)))
         self.sum_mrp_val.setText(fmt_inr(mrp_tot))
         self.sum_mrp_save_val.setText(f"−{fmt_inr(mrp_save)}" if mrp_save > 0 else "₹0.00")
         self.sum_item_disc_val.setText(f"−{fmt_inr(item_d)}" if item_d > 0 else "₹0.00")
@@ -3036,12 +3498,14 @@ class PosBillingModule(QWidget):
 
         run_async(fetch, on_success=apply_res)
 
-    def _serialize_active_bill(self, auto_saved: bool = False, reason: str = "") -> dict:
+    def _serialize_active_bill(self, auto_saved: bool = False, reason: str = "", hold_token: str = "", hold_note: str = "") -> dict:
         return {
             "time": datetime.now().strftime("%H:%M"),
             "saved_at": datetime.now().isoformat(),
             "auto_saved": bool(auto_saved),
             "reason": reason,
+            "hold_token": hold_token,
+            "hold_note": hold_note,
             "customer_name": self.cust_name.text().strip(),
             "customer_phone": self.cust_phone.text().strip(),
             "cart": list(self.cart),
@@ -3142,16 +3606,21 @@ class PosBillingModule(QWidget):
         else:
             _clear_active_draft()
 
+    def _refresh_held_badge(self, count: int | None = None):
+        n = len(_load_held()) if count is None else int(count)
+        self.held_btn.setText(f"Held ({n}) · F6")
+
     def _recover_pending_draft(self):
         draft = _load_active_draft()
         if draft and draft.get("cart"):
             bills = _load_held()
             draft["auto_saved"] = True
             draft["reason"] = "Recovered after unexpected close"
+            draft["hold_token"] = draft.get("hold_token") or _next_hold_token(bills)
             bills.insert(0, draft)
             _save_held(bills)
             _clear_active_draft()
-            self.held_btn.setText(f"Held ({len(bills)})")
+            self._refresh_held_badge(len(bills))
             self._set_status("Recovered interrupted bill into Held (F6) — click Held to resume.")
 
     def auto_hold_if_needed(self, reason: str = "Auto-saved on close") -> bool:
@@ -3164,11 +3633,12 @@ class PosBillingModule(QWidget):
         if hasattr(self, "_draft_save_timer"):
             self._draft_save_timer.stop()
         bills = _load_held()
-        bills.insert(0, self._serialize_active_bill(auto_saved=True, reason=reason))
+        tok = _next_hold_token(bills)
+        bills.insert(0, self._serialize_active_bill(auto_saved=True, reason=reason, hold_token=tok))
         _save_held(bills)
         _clear_active_draft()
         self._reset_bill_state(clear_draft=False)
-        self.held_btn.setText(f"Held ({len(bills)})")
+        self._refresh_held_badge(len(bills))
         return True
 
     def _reset_bill_state(self, clear_draft: bool = True):
@@ -3244,25 +3714,41 @@ class PosBillingModule(QWidget):
         if not self.cart:
             return
         bills = _load_held()
-        bills.insert(0, self._serialize_active_bill(auto_saved=False, reason="Manual hold"))
+        tok = _next_hold_token(bills)
+        has_cust = bool(self.cust_name.text().strip() or self.cust_phone.text().strip())
+        hold_note = ""
+        if not has_cust:
+            preview = ", ".join(str(it.get("name") or "") for it in self.cart[:2])
+            if len(self.cart) > 2:
+                preview += f" +{len(self.cart) - 2} more"
+            dlg = _QuickHoldNoteDialog(self, tok, preview, self._total())
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return
+            hold_note = dlg.note_text
+        bills.insert(0, self._serialize_active_bill(auto_saved=False, reason="Manual hold", hold_token=tok, hold_note=hold_note))
         _save_held(bills)
         self._reset_bill_state(clear_draft=True)
-        self.held_btn.setText(f"Held ({len(bills)})")
-        self._set_status("Bill placed on hold (all items, customer & payment saved).")
+        self._refresh_held_badge(len(bills))
+        tag_s = f" · {hold_note}" if hold_note else ""
+        self._set_status(f"Bill {tok}{tag_s} placed on hold (press F6 anytime to resume).")
 
     def _open_held(self):
         if not _load_held():
             show_info(self, "Held Bills", "No held bills.")
             return
         dlg = HeldBillsDialog(self)
-        if dlg.exec() and dlg.selected_bill:
+        res = dlg.exec()
+        self._refresh_held_badge()
+        if res and dlg.selected_bill:
             # Auto-hold current active bill before switching so nothing is ever lost!
             if self.cart:
                 self.auto_hold_if_needed("Auto-saved before resuming held bill")
             self._restore_bill_snapshot(dlg.selected_bill)
-            self.held_btn.setText(f"Held ({len(_load_held())})")
-            ph = dlg.selected_bill.get("customer_phone") or ""
-            self._set_status(f"Resumed bill{' · ' + ph if ph else ''} ({len(self.cart)} items).")
+            self._refresh_held_badge()
+            tok = dlg.selected_bill.get("hold_token") or ""
+            note = dlg.selected_bill.get("hold_note") or dlg.selected_bill.get("customer_phone") or ""
+            extra = f" · {note}" if note else ""
+            self._set_status(f"Resumed {tok}{extra} ({len(self.cart)} items).")
 
     def _kick_drawer(self):
         self._set_status("Opening cash drawer…")
@@ -3274,7 +3760,7 @@ class PosBillingModule(QWidget):
 
     def _refresh_sync_badge(self):
         pend = int(get_offline_stats().get("pending_bills") or 0)
-        self.sync_btn.setText(f"Sync ({pend})" if pend else "Sync")
+        self.sync_btn.setText(f"Sync ({pend}) · F9" if pend else "Sync (F9)")
 
     def _set_status(self, msg: str, is_error: bool = False):
         self.status_lbl.setText(msg)
@@ -3300,11 +3786,12 @@ class PosBillingModule(QWidget):
         req_name_all = bool(feats.get("require_customer_name", False))
         raw_name_in = self.cust_name.text().strip()
 
+        min_digits = get_phone_min_digits()
         if self._pay_later_required():
-            if len(phone_digits) < 10:
+            if len(phone_digits) < min_digits:
                 self._update_phone_validation()
                 self.cust_phone.setFocus()
-                show_error(self, "Mobile Number Required", "Enter a valid 10-digit registered customer mobile number (or search by customer name) for Pay Later billing.")
+                show_error(self, "Mobile Number Required", f"Enter a valid {min_digits}-digit registered customer mobile number (or search by customer name) for Pay Later billing.")
                 return
             reg_pl = self._find_registered_paylater_customer()
             if reg_pl is None:
@@ -3330,13 +3817,13 @@ class PosBillingModule(QWidget):
                     self.cust_name.setFocus()
                     show_error(self, "Customer Name Required", "Customer name is required for Pay Later billing.")
                     return
-        if req_phone_all and len(phone_digits) < 10:
+        if req_phone_all and len(phone_digits) < min_digits:
             self._update_phone_validation()
             self.cust_phone.setFocus()
             show_error(
                 self,
                 "Customer Mobile Required",
-                "Store Admin has enabled mandatory customer mobile number for all bills.\nEnter a 10-digit mobile number to continue.",
+                f"Store Admin has enabled mandatory customer mobile number for all bills.\nEnter a valid {min_digits}-digit mobile number ({get_country_dial_code()}) to continue.",
             )
             return
         if req_name_all and not raw_name_in:

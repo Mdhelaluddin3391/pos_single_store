@@ -3,10 +3,32 @@ import hashlib
 import json
 import os
 import platform
+import re
 import sys
 import threading
 import uuid
 from pathlib import Path
+
+COUNTRY_PRESETS: tuple[tuple[str, str, str, str, str, int], ...] = (
+    # (iso_code, display_label, dial_code, currency_symbol, currency_code, min_phone_digits)
+    ("IN", "India (+91 · ₹ INR)", "+91", "₹", "INR", 10),
+    ("AE", "United Arab Emirates (+971 · AED)", "+971", "AED ", "AED", 9),
+    ("SA", "Saudi Arabia (+966 · SAR)", "+966", "SAR ", "SAR", 9),
+    ("US", "United States (+1 · $ USD)", "+1", "$", "USD", 10),
+    ("GB", "United Kingdom (+44 · £ GBP)", "+44", "£", "GBP", 10),
+    ("CA", "Canada (+1 · CA$ CAD)", "+1", "CA$", "CAD", 10),
+    ("AU", "Australia (+61 · A$ AUD)", "+61", "A$", "AUD", 9),
+    ("SG", "Singapore (+65 · S$ SGD)", "+65", "S$", "SGD", 8),
+    ("BD", "Bangladesh (+880 · ৳ BDT)", "+880", "৳", "BDT", 10),
+    ("NP", "Nepal (+977 · Rs NPR)", "+977", "Rs ", "NPR", 10),
+    ("PK", "Pakistan (+92 · Rs PKR)", "+92", "Rs ", "PKR", 10),
+    ("MY", "Malaysia (+60 · RM MYR)", "+60", "RM ", "MYR", 9),
+    ("OTHER", "Other / Custom Country", "+91", "₹", "INR", 7),
+)
+
+LANGUAGE_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("en", "English (Default)"),
+)
 
 _cfg_lock = threading.Lock()
 _cfg_cache: dict | None = None
@@ -85,6 +107,13 @@ def _default_config() -> dict:
         "qr_push_store_app": True,
         "qr_show_customer_window": False,
         "qr_auto_on_split": True,
+        "country_code": "IN",
+        "phone_dial_code": "+91",
+        "phone_min_digits": 10,
+        "currency_symbol": "₹",
+        "currency_code": "INR",
+        "language": "en",
+        "onboarding_seen": False,
     }
 
 
@@ -225,11 +254,46 @@ def check_offline_lease_valid() -> tuple[bool, str]:
     return True, ""
 
 
+def get_country_dial_code() -> str:
+    raw = str(load_config().get("phone_dial_code") or "+91").strip()
+    if not raw:
+        return "+91"
+    return raw if raw.startswith("+") else f"+{raw}"
+
+
+def get_phone_min_digits() -> int:
+    try:
+        v = int(load_config().get("phone_min_digits") or 10)
+        return max(7, min(12, v))
+    except (TypeError, ValueError):
+        return 10
+
+
+def get_currency_symbol() -> str:
+    sym = str(load_config().get("currency_symbol") or "₹")
+    return sym if sym.strip() else "₹"
+
+
+def normalize_phone_local(raw: str) -> str:
+    """Return local subscriber digits (stripping formatting and optional leading country dial code)."""
+    digits = re.sub(r"\D+", "", str(raw or ""))
+    if not digits:
+        return ""
+    min_d = get_phone_min_digits()
+    cc_digits = re.sub(r"\D+", "", get_country_dial_code())
+    if cc_digits and digits.startswith(cc_digits) and (len(digits) - len(cc_digits)) >= min_d:
+        digits = digits[len(cc_digits):]
+    if digits.startswith("0") and len(digits) > min_d:
+        digits = digits.lstrip("0")
+    return digits
+
+
 def fmt_inr(value, decimals: int = 2) -> str:
     try:
         num = float(value or 0)
     except (TypeError, ValueError):
         num = 0.0
+    sym = get_currency_symbol()
     if decimals == 0:
-        return f"₹{num:,.0f}"
-    return f"₹{num:,.{decimals}f}"
+        return f"{sym}{num:,.0f}"
+    return f"{sym}{num:,.{decimals}f}"

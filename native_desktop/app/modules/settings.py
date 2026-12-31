@@ -34,7 +34,15 @@ from PySide6.QtWidgets import (
 )
 
 from ..api_client import api
-from ..config import fmt_inr, get_offline_db_path, load_config, save_config
+from ..config import (
+    COUNTRY_PRESETS,
+    LANGUAGE_OPTIONS,
+    fmt_inr,
+    get_country_dial_code,
+    get_offline_db_path,
+    load_config,
+    save_config,
+)
 from ..feature_flags import (
     BUSINESS_PROFILES,
     FEATURE_DEFS,
@@ -47,6 +55,7 @@ from ..feature_flags import (
 )
 from ..hardware import get_offline_stats, get_printer_connection_status, list_printers, open_cash_drawer, print_test_label, print_test_receipt
 from ..theme import build_qss
+from ..widgets.animations import attach_smooth_stack, enable_smooth_scroll
 from ..widgets.common import make_btn, make_kpi_card, make_page_header, make_table, prompt_text, set_cell, show_error, show_info
 from ..widgets.customer_display import open_customer_display_window
 from ..widgets.mobile_pairing_dialog import MobilePairingDialog
@@ -92,6 +101,7 @@ class _CenteredScroll(QScrollArea):
         self.body_layout.setContentsMargins(20, 14, 20, 18)
         self.body_layout.setSpacing(14)
         self.setWidget(self._body)
+        enable_smooth_scroll(self, duration_ms=135)
 
     def _fit_viewport(self):
         vw = self.viewport().width()
@@ -225,6 +235,7 @@ class _SettingsSidebarTabs(QWidget):
 
         self._stack = QStackedWidget()
         self._stack.setStyleSheet("QStackedWidget { background-color: #0F172A; border: none; }")
+        attach_smooth_stack(self._stack, duration_ms=130)
         root.addWidget(self._stack, 1)
 
     def addTab(self, widget: QWidget, label: str) -> int:
@@ -496,6 +507,32 @@ class SettingsModule(QWidget):
         hrs_row.addWidget(self.st_open, 1)
         hrs_row.addWidget(QLabel("to"))
         hrs_row.addWidget(self.st_close, 1)
+
+        # Country / Region, Phone Dial Code, Currency & Language (Multi-Country Ready!)
+        self.st_country_cb = QComboBox()
+        for iso, lbl, _dial, _sym, _cur, _md in COUNTRY_PRESETS:
+            self.st_country_cb.addItem(lbl, iso)
+        self.st_country_cb.currentIndexChanged.connect(self._on_country_changed)
+        self.st_dial_in = QLineEdit("+91")
+        self.st_dial_in.setPlaceholderText("+91 / +971 / +1 / +44")
+        self.st_curr_sym_in = QLineEdit("₹")
+        self.st_curr_sym_in.setPlaceholderText("₹ / $ / £ / AED ")
+        self.st_phone_min_spin = QSpinBox()
+        self.st_phone_min_spin.setRange(7, 12)
+        self.st_phone_min_spin.setValue(10)
+        self.st_phone_min_spin.setSuffix(" digits")
+        self.st_lang_cb = QComboBox()
+        for lcode, llbl in LANGUAGE_OPTIONS:
+            self.st_lang_cb.addItem(llbl, lcode)
+        self.st_lang_cb.setToolTip("Currently English only; more languages will be added in future updates.")
+        reg_dial_row = QHBoxLayout()
+        reg_dial_row.setSpacing(6)
+        reg_dial_row.addWidget(self.st_dial_in, 1)
+        reg_dial_row.addWidget(self.st_phone_min_spin, 1)
+        reg_curr_row = QHBoxLayout()
+        reg_curr_row.setSpacing(6)
+        reg_curr_row.addWidget(self.st_curr_sym_in, 1)
+        reg_curr_row.addWidget(self.st_lang_cb, 2)
         self.st_wt_prefix_in = QLineEdit("20")
         self.st_wt_prefix_in.setMaxLength(2)
         self.st_wt_prefix_in.setFixedWidth(72)
@@ -529,7 +566,10 @@ class SettingsModule(QWidget):
         f_st_grid.addWidget(_field_box("Support Email", self.st_email), 3, 1)
         f_st_grid.addWidget(_field_box("Website URL", self.st_web), 4, 0)
         f_st_grid.addWidget(_field_box("Operating Hours", hrs_row), 4, 1)
-        f_st_grid.addWidget(_field_box("Address *", self.st_addr), 5, 0, 1, 2)
+        f_st_grid.addWidget(_field_box("Country / Region", self.st_country_cb), 5, 0)
+        f_st_grid.addWidget(_field_box("Default Phone Dial Code && Min Digits", reg_dial_row), 5, 1)
+        f_st_grid.addWidget(_field_box("Currency Symbol && App Language", reg_curr_row), 6, 0)
+        f_st_grid.addWidget(_field_box("Address *", self.st_addr), 6, 1)
         f_st_grid.setColumnStretch(0, 1)
         f_st_grid.setColumnStretch(1, 1)
         st_lay.addWidget(g_st)
@@ -981,8 +1021,29 @@ class SettingsModule(QWidget):
             cb.setChecked(bool(bcfg.get(k, True)))
 
         tcfg = d.get("terminal_config") or {}
-        ro_en = bool(tcfg.get("round_off_enabled", load_config().get("round_off_enabled", True)))
-        ro_mode = str(tcfg.get("round_off_mode") or load_config().get("round_off_mode") or "NEAREST").upper()
+        reg = tcfg.get("regional") if isinstance(tcfg.get("regional"), dict) else {}
+        cfg_now = load_config()
+        c_iso = str(reg.get("country_code") or cfg_now.get("country_code") or "IN").upper()
+        c_dial = str(reg.get("phone_dial_code") or cfg_now.get("phone_dial_code") or "+91")
+        c_sym = str(reg.get("currency_symbol") or cfg_now.get("currency_symbol") or "₹")
+        c_min = int(reg.get("phone_min_digits") or cfg_now.get("phone_min_digits") or 10)
+        c_lang = str(reg.get("language") or cfg_now.get("language") or "en")
+        self._loading_store_profile = True
+        try:
+            ci = self.st_country_cb.findData(c_iso)
+            if ci >= 0:
+                self.st_country_cb.setCurrentIndex(ci)
+            self.st_dial_in.setText(c_dial)
+            self.st_curr_sym_in.setText(c_sym)
+            self.st_phone_min_spin.setValue(max(7, min(12, c_min)))
+            li = self.st_lang_cb.findData(c_lang)
+            if li >= 0:
+                self.st_lang_cb.setCurrentIndex(li)
+        finally:
+            self._loading_store_profile = False
+
+        ro_en = bool(tcfg.get("round_off_enabled", cfg_now.get("round_off_enabled", True)))
+        ro_mode = str(tcfg.get("round_off_mode") or cfg_now.get("round_off_mode") or "NEAREST").upper()
         self.round_off_cb.setChecked(ro_en)
         self.round_mode_cb.setEnabled(ro_en)
         rm_idx = self.round_mode_cb.findData(ro_mode)
@@ -994,6 +1055,11 @@ class SettingsModule(QWidget):
             "bill_template": str(d.get("bill_template") or "CLASSIC_THERMAL"),
             "bill_config": bcfg,
             "return_policy_text": str(d.get("return_policy_text") or ""),
+            "country_code": c_iso,
+            "phone_dial_code": c_dial,
+            "phone_min_digits": c_min,
+            "currency_symbol": c_sym,
+            "language": c_lang,
         })
         persist_store_features_locally(d)
 
@@ -1028,6 +1094,17 @@ class SettingsModule(QWidget):
             path=f"/admin/stores/{sid}/",
             json_body=payload,
         )
+
+    def _on_country_changed(self, _idx: int):
+        if self._loading_store_profile:
+            return
+        iso = str(self.st_country_cb.currentData() or "IN").upper()
+        for code, _lbl, dial, sym, _cur, min_d in COUNTRY_PRESETS:
+            if code == iso and code != "OTHER":
+                self.st_dial_in.setText(dial)
+                self.st_curr_sym_in.setText(sym)
+                self.st_phone_min_spin.setValue(min_d)
+                break
 
     def _on_business_profile_changed(self, _idx: int):
         if self._loading_store_profile:
@@ -1081,6 +1158,23 @@ class SettingsModule(QWidget):
         tcfg["loose_items_enabled"] = loose_en
         tcfg["loose_billing_mode"] = loose_mode
         tcfg["weight_barcode_prefix"] = wt_pref
+        c_iso = str(self.st_country_cb.currentData() or "IN").upper()
+        c_dial = self.st_dial_in.text().strip() or "+91"
+        if not c_dial.startswith("+"):
+            c_dial = "+" + c_dial
+        c_sym = self.st_curr_sym_in.text() or "₹"
+        c_min = int(self.st_phone_min_spin.value())
+        c_lang = str(self.st_lang_cb.currentData() or "en")
+        c_code = next((cur for iso, _l, _d, _s, cur, _m in COUNTRY_PRESETS if iso == c_iso), "INR")
+
+        tcfg["regional"] = {
+            "country_code": c_iso,
+            "phone_dial_code": c_dial,
+            "phone_min_digits": c_min,
+            "currency_symbol": c_sym,
+            "currency_code": c_code,
+            "language": c_lang,
+        }
         tcfg["qr_display"] = {
             "qr_show_pos_popup": self.qr_pos_popup_cb.isChecked(),
             "qr_push_store_app": self.qr_store_app_cb.isChecked(),
@@ -1112,6 +1206,12 @@ class SettingsModule(QWidget):
             "loose_items_enabled": loose_en,
             "loose_billing_mode": loose_mode,
             "weight_barcode_prefix": wt_pref,
+            "country_code": c_iso,
+            "phone_dial_code": c_dial,
+            "phone_min_digits": c_min,
+            "currency_symbol": c_sym,
+            "currency_code": c_code,
+            "language": c_lang,
             **tcfg["qr_display"],
         })
         self._patch_store(payload, f"Store profile saved ({get_profile_label(profile_code)}). All open modules updated.")
@@ -1306,7 +1406,8 @@ class SettingsModule(QWidget):
         sid = load_config().get("active_store_id")
         if not sid:
             return
-        phone, ok = prompt_text(self, "Send Test WhatsApp", "Enter 10-digit mobile number (with or without +91):")
+        dial = get_country_dial_code()
+        phone, ok = prompt_text(self, "Send Test WhatsApp", f"Enter mobile number (with or without {dial}):")
         if not ok or not phone.strip():
             return
         run_async(

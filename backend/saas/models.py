@@ -354,6 +354,41 @@ class PlatformNotification(models.Model):
         return f"[{self.severity}] {self.title} ({self.status})"
 
 
+def default_onboarding_config():
+    return {
+        'welcome_badge': 'SINGLE-STORE RETAIL OS',
+        'welcome_greeting': 'Welcome to ExiDash Store POS',
+        'welcome_subtitle': (
+            'Fast, offline-ready retail billing, stock control, barcode stickers, '
+            'Pay Later credit ledger & daily P&L — built for Windows, Linux & Android.'
+        ),
+        'video_setup_headline': 'Need Help? Free Live Video-Call Setup!',
+        'video_setup_message': (
+            'Not sure how to configure your store settings, 58/80mm thermal printer, or barcode scanner? '
+            'Contact our team anytime — we will personally set up your entire store over a live video call.'
+        ),
+        'setup_guide_label': 'Open Full Setup Guide on Website',
+        'quick_steps': [
+            {
+                'title': '1. Store Profile & Business Type',
+                'desc': 'Open Settings → Store Profile to set Store Name, Business Type (Grocery, Supermarket, Apparel, Pharmacy, Electronics), Country/Currency, GSTIN & UPI ID.',
+            },
+            {
+                'title': '2. Thermal Printer & Barcode Scanner',
+                'desc': 'Open Settings → Printers & Counter to pick your 58/80mm USB or LAN printer and pair your Android Store App scanner via QR.',
+            },
+            {
+                'title': '3. Add Products & Opening Stock',
+                'desc': 'Scan product barcodes in Products or Inventory → GRN Receive to add MRP, selling price, cost & loose-weight items.',
+            },
+            {
+                'title': '4. Start Counter Billing & Shift Close',
+                'desc': 'Open POS Billing to scan items, accept Cash/UPI/Split/Pay Later, print receipts, and close cash shift at night.',
+            },
+        ],
+    }
+
+
 class PlatformWebsiteConfig(models.Model):
     """Singleton dynamic website CMS & offline payment bank details managed from /platform."""
     key = models.CharField(max_length=24, unique=True, default='primary')
@@ -406,7 +441,9 @@ class PlatformWebsiteConfig(models.Model):
         default='After completing a UPI or bank transfer, enter your UTR / transaction reference below. Our team verifies and activates your plan promptly.',
     )
 
-    # Dynamic website sections
+    # Dynamic website sections & Desktop Onboarding / Setup Guide
+    setup_guide_url = models.CharField(max_length=320, blank=True, default='')
+    onboarding_config = models.JSONField(default=default_onboarding_config, blank=True)
     modules = models.JSONField(default=default_website_modules, blank=True)
     faqs = models.JSONField(default=default_website_faqs, blank=True)
     updated_at = models.DateTimeField(auto_now=True)

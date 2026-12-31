@@ -63,6 +63,7 @@ class ReturnExchangeDialog(FreeDialog):
 
         self.info_lbl = QLabel("Search an invoice number to load eligible line items.")
         self.info_lbl.setWordWrap(True)
+        self.info_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.info_lbl.setObjectName("MutedLabel")
         lay.addWidget(self.info_lbl)
 

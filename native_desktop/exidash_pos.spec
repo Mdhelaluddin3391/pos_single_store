@@ -17,6 +17,7 @@ datas = [
     (str(BRIDGE_DIR / "pos_thermal_service.py"), "hardware_bridge"),
     (str(SPEC_DIR / "assets" / "app_icon.png"), "assets"),
     (str(SPEC_DIR / "assets" / "app_icon.ico"), "assets"),
+    (str(SPEC_DIR / "assets" / "welcome_hero.jpg"), "assets"),
 ]
 try:
     datas += collect_data_files("certifi")

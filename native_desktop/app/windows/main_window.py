@@ -10,8 +10,8 @@ ZERO web-admin sidebar! Feels like a real installed Desktop OS / Retail Suite:
 from datetime import datetime
 import socket
 import time
-from PySide6.QtCore import QPointF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QCursor, QKeySequence, QLinearGradient, QPainter, QPen, QRadialGradient
+from PySide6.QtCore import QEvent, QPoint, QPointF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QColor, QCursor, QKeySequence, QLinearGradient, QPainter, QPen, QPixmap, QRadialGradient
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import APP_NAME, __version__
+from .. import APP_NAME, __version__, get_app_icon_path
 from ..api_client import api
 from ..config import clear_session, load_config, save_config, update_offline_lease
 from ..hardware import get_offline_stats, get_printer_connection_status, list_printers
@@ -49,6 +49,14 @@ from ..modules.settings import SettingsModule
 from ..modules.staff import StaffModule
 from ..modules.suppliers import SuppliersModule
 from ..theme import build_qss
+from ..widgets.animations import (
+    animate_subwindow_close,
+    animate_subwindow_open,
+    fade_in_widget,
+    install_smooth_transitions,
+    is_valid_widget,
+    prime_hidden_fade,
+)
 from ..widgets.common import FreeDialog, make_btn
 from ..workers import run_async
 
@@ -496,12 +504,154 @@ class _SystemHealthDialog(FreeDialog):
         self.ts_lbl.setText(f"Last checked: {rep.get('checked_at', '—')}  ·  Auto-checks every 20s")
 
 
+class _MainWindowTitleBar(QFrame):
+    """Sleek 36px frameless Midnight Slate titlebar matching the Welcome/Login screen.
+    Supports native OS drag (startSystemMove on Windows/X11/Wayland), double-click maximize/restore,
+    and clean Minimize / Maximize / Close controls.
+    """
+
+    def __init__(self, win: QMainWindow):
+        super().__init__(win)
+        self._win = win
+        self._drag_offset: QPoint | None = None
+        self.setObjectName("MainTitleBar")
+        self.setFixedHeight(36)
+        self.setStyleSheet(
+            "QFrame#MainTitleBar { background-color: #09101C; border-bottom: 1px solid rgba(255, 255, 255, 16); }"
+        )
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(14, 0, 8, 0)
+        lay.setSpacing(8)
+
+        ico = QLabel()
+        ico.setFixedSize(18, 18)
+        icon_path = get_app_icon_path()
+        if icon_path:
+            ico.setPixmap(
+                QPixmap(str(icon_path)).scaled(
+                    18, 18, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+                )
+            )
+            ico.setStyleSheet("background: transparent; border: none;")
+        else:
+            ico.setText("E")
+            ico.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            ico.setStyleSheet("background: #16A34A; color: #FFF; border-radius: 4px; font-size: 11px; font-weight: 700;")
+        lay.addWidget(ico)
+
+        brand_lbl = QLabel(APP_NAME)
+        brand_lbl.setStyleSheet("color: #F1F5F9; font-size: 12.2px; font-weight: 600; background: transparent; border: none;")
+        lay.addWidget(brand_lbl)
+
+        self._store_lbl = QLabel("")
+        self._store_lbl.setStyleSheet("color: #64748B; font-size: 11.8px; font-weight: 500; background: transparent; border: none;")
+        lay.addWidget(self._store_lbl)
+
+        lay.addStretch(1)
+
+        ctrl_css = (
+            "QPushButton { background: transparent; color: #94A3B8; border: none; border-radius: 6px; "
+            "font-size: 13px; font-weight: 600; padding: 0; }"
+            "QPushButton:hover { background: #1E293B; color: #F8FAFC; }"
+        )
+
+        min_btn = QPushButton("—")
+        min_btn.setToolTip("Minimize")
+        min_btn.setFixedSize(30, 26)
+        min_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        min_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        min_btn.setStyleSheet(ctrl_css)
+        min_btn.clicked.connect(win.showMinimized)
+        lay.addWidget(min_btn)
+
+        self.max_btn = QPushButton()
+        self.max_btn.setToolTip("Maximize / Restore")
+        self.max_btn.setFixedSize(30, 26)
+        self.max_btn.setIcon(svg_icon("maximize", "#94A3B8", 12))
+        self.max_btn.setIconSize(QSize(12, 12))
+        self.max_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.max_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.max_btn.setStyleSheet(ctrl_css)
+        self.max_btn.clicked.connect(self.toggle_maximize)
+        lay.addWidget(self.max_btn)
+
+        close_btn = QPushButton("×")
+        close_btn.setToolTip("Close ExiDash")
+        close_btn.setFixedSize(30, 26)
+        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        close_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        close_btn.setStyleSheet(
+            "QPushButton { background: transparent; color: #94A3B8; border: none; border-radius: 6px; "
+            "font-size: 16px; font-weight: 600; padding: 0; }"
+            "QPushButton:hover { background: #DC2626; color: #FFFFFF; }"
+        )
+        close_btn.clicked.connect(win.close)
+        lay.addWidget(close_btn)
+
+    def set_store_name(self, name: str):
+        clean = str(name or "").strip()
+        self._store_lbl.setText(f"·  {clean}" if clean else "")
+
+    def sync_max_icon(self):
+        is_max = self._win.isMaximized() or self._win.isFullScreen()
+        self.max_btn.setIcon(svg_icon("restore" if is_max else "maximize", "#94A3B8", 12))
+
+    def toggle_maximize(self):
+        if self._win.isFullScreen():
+            self._win.showNormal()
+        elif self._win.isMaximized():
+            self._win.showNormal()
+        else:
+            self._win.showMaximized()
+        self.sync_max_icon()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            wh = self._win.windowHandle()
+            if wh is not None and wh.startSystemMove():
+                event.accept()
+                return
+            if not self._win.isMaximized() and not self._win.isFullScreen():
+                self._drag_offset = event.globalPosition().toPoint() - self._win.frameGeometry().topLeft()
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._drag_offset is not None and (event.buttons() & Qt.MouseButton.LeftButton):
+            self._win.move(event.globalPosition().toPoint() - self._drag_offset)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self._drag_offset = None
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.toggle_maximize()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+
 class MainWindow(QMainWindow):
     logout_requested = Signal()
+    _RESIZE_MARGIN = 6
 
     def __init__(self):
         super().__init__()
         self.setWindowTitle(f"{APP_NAME}")
+        # Frameless native desktop window with matching Midnight Slate custom titlebar
+        self.setWindowFlags(
+            Qt.WindowType.Window
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowMinimizeButtonHint
+            | Qt.WindowType.WindowMaximizeButtonHint
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         scr = QApplication.primaryScreen()
         if scr is not None:
             ag = scr.availableGeometry()
@@ -523,10 +673,18 @@ class MainWindow(QMainWindow):
         api.set_subscription_locked_handler(lambda msg, _data: self._handle_subscription_locked(msg))
 
         central = QWidget()
+        central.setObjectName("MainWindowFrame")
+        central.setStyleSheet("QWidget#MainWindowFrame { background-color: #09101C; border: 1px solid #2A3B55; }")
+        self._central_frame = central
         self.setCentralWidget(central)
         root = QVBoxLayout(central)
-        root.setContentsMargins(0, 0, 0, 0)
+        root.setContentsMargins(1, 1, 1, 1)
         root.setSpacing(0)
+        self._root_lay = root
+
+        # Sleek 36px Midnight Slate Custom Titlebar (matches Welcome/Login screen!)
+        self._main_titlebar = _MainWindowTitleBar(self)
+        root.addWidget(self._main_titlebar)
 
         # Subscription alert strip (only when expiring soon / locked)
         self.sub_banner = QFrame()
@@ -678,6 +836,102 @@ class MainWindow(QMainWindow):
         self._heartbeat_timer.start(45000)
         QTimer.singleShot(1800, self._send_terminal_heartbeat)
 
+        if load_config().get("show_quick_setup_guide"):
+            QTimer.singleShot(900, self._open_quick_setup_guide)
+
+    def _open_quick_setup_guide(self):
+        import re as _re
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        save_config({"show_quick_setup_guide": False})
+        cfg = load_config()
+        guide_url = str(cfg.get("setup_guide_url") or f"{api.server_root().rstrip('/')}/setup-guide")
+        wa_raw = str(cfg.get("support_whatsapp") or cfg.get("support_phone") or "")
+        phone_raw = str(cfg.get("support_phone") or "")
+        email_raw = str(cfg.get("support_email") or "")
+        hours_raw = str(cfg.get("support_hours") or "Mon–Sat, 9:00 AM – 8:00 PM IST")
+
+        dlg = FreeDialog(self)
+        dlg.setWindowTitle("Quick Store Setup Guide & Live Video-Call Help")
+        dlg.setFixedWidth(560)
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(12)
+
+        intro = QLabel(
+            "Welcome aboard! Follow these quick steps to get your counter ready in under 5 minutes, "
+            "or contact our team for a free live video-call setup."
+        )
+        intro.setWordWrap(True)
+        intro.setStyleSheet("font-size: 12.5px; color: #CBD5E1;")
+        lay.addWidget(intro)
+
+        def _jump(app_id: str, tab_idx: int | None = None):
+            dlg.accept()
+            self.open_app(app_id, settings_tab=tab_idx)
+
+        steps_data = [
+            ("1. Store Profile, Business Type & Country", "Set Store Name, Type, Country/Dial Code, Currency, GSTIN & UPI ID", "Open Store Profile", lambda: _jump("settings", 1)),
+            ("2. Bill Printer & Mobile Barcode Scanner", "Pick 58/80mm printer & pair Android Store App wireless scanner via QR", "Open Printers", lambda: _jump("settings", 0)),
+            ("3. Add Products & Opening Stock", "Scan barcodes or add loose items with MRP, cost & stock", "Open Products", lambda: _jump("products")),
+        ]
+        for st_title, st_desc, btn_txt, cb in steps_data:
+            row_f = QFrame()
+            row_f.setStyleSheet("QFrame { background: #162033; border: 1px solid #2A3B57; border-radius: 10px; }")
+            rl = QHBoxLayout(row_f)
+            rl.setContentsMargins(14, 10, 12, 10)
+            vl = QVBoxLayout()
+            vl.setSpacing(2)
+            t = QLabel(st_title); t.setStyleSheet("font-size: 12.5px; font-weight: 700; color: #F8FAFC; background: transparent; border: none;")
+            d = QLabel(st_desc); d.setWordWrap(True); d.setStyleSheet("font-size: 11.5px; color: #94A3B8; background: transparent; border: none;")
+            vl.addWidget(t); vl.addWidget(d)
+            rl.addLayout(vl, 1)
+            rl.addWidget(make_btn(btn_txt, "DarkBtn", cb))
+            lay.addWidget(row_f)
+
+        help_box = QFrame()
+        help_box.setStyleSheet("QFrame { background: #0D261E; border: 1px solid #166534; border-radius: 10px; }")
+        hl = QVBoxLayout(help_box)
+        hl.setContentsMargins(14, 12, 14, 12)
+        hl.setSpacing(6)
+        ht = QLabel("Need Help? Free Live Video-Call Setup!")
+        ht.setStyleSheet("font-size: 13px; font-weight: 700; color: #86EFAC; background: transparent; border: none;")
+        hm = QLabel(
+            "Unable to configure Settings or printers yourself? Reach out and our team will set up your entire shop live on video call."
+        )
+        hm.setWordWrap(True)
+        hm.setStyleSheet("font-size: 11.5px; color: #D1FAE5; background: transparent; border: none;")
+        c_parts = [p for p in (
+            f"Phone: {phone_raw}" if phone_raw else "",
+            f"WhatsApp: {wa_raw}" if wa_raw else "",
+            f"Email: {email_raw}" if email_raw else "",
+            f"Hours: {hours_raw}",
+        ) if p]
+        hc = QLabel("  ·  ".join(c_parts))
+        hc.setWordWrap(True)
+        hc.setStyleSheet("font-size: 11.5px; font-weight: 600; color: #E2E8F0; background: transparent; border: none;")
+        hl.addWidget(ht); hl.addWidget(hm); hl.addWidget(hc)
+
+        hb = QHBoxLayout(); hb.setSpacing(8)
+        hb.addWidget(make_btn("Open Website Setup Guide ↗", "DarkBtn", lambda: QDesktopServices.openUrl(QUrl(guide_url))))
+
+        def _open_wa():
+            digits = _re.sub(r"\D+", "", wa_raw)
+            if digits:
+                QDesktopServices.openUrl(QUrl(f"https://wa.me/{digits}?text=Hi%20ExiDash%20Team%2C%20please%20help%20me%20with%20live%20video-call%20setup."))
+            else:
+                QDesktopServices.openUrl(QUrl(guide_url))
+
+        hb.addWidget(make_btn("Contact for Video Setup ↗", "PrimaryBtn", _open_wa))
+        hl.addLayout(hb)
+        lay.addWidget(help_box)
+
+        foot = QHBoxLayout()
+        foot.addStretch()
+        foot.addWidget(make_btn("Got it — Go to Desktop", "DarkBtn", dlg.accept))
+        lay.addLayout(foot)
+        dlg.exec()
+
     def _handle_subscription_locked(self, message: str):
         self.sub_banner_lbl.setText(f"⚠ {message or 'Subscription expired or suspended. Renew to continue billing.'}")
         self.sub_banner.setStyleSheet("QFrame { background: #7F1D1D; color: #FEE2E2; }")
@@ -753,6 +1007,62 @@ class MainWindow(QMainWindow):
                     run_async(sync_pending_offline_bills, on_success=lambda _r: self._update_printer_tray(), on_error=lambda _e: None, api_base_url=api.base_url(), jwt_token=tok)
 
         run_async(ping, on_success=on_ok, on_error=lambda _e: None)
+
+    def _resize_edges_at(self, pos: QPoint) -> Qt.Edge:
+        if self.isMaximized() or self.isFullScreen():
+            return Qt.Edge(0)
+        m = self._RESIZE_MARGIN
+        edges = Qt.Edge(0)
+        if pos.x() <= m:
+            edges |= Qt.Edge.LeftEdge
+        elif pos.x() >= self.width() - m:
+            edges |= Qt.Edge.RightEdge
+        if pos.y() <= m:
+            edges |= Qt.Edge.TopEdge
+        elif pos.y() >= self.height() - m:
+            edges |= Qt.Edge.BottomEdge
+        return edges
+
+    def _update_resize_cursor(self, edges: Qt.Edge):
+        if edges in (Qt.Edge.LeftEdge | Qt.Edge.TopEdge, Qt.Edge.RightEdge | Qt.Edge.BottomEdge):
+            self.setCursor(Qt.CursorShape.SizeFDiagCursor)
+        elif edges in (Qt.Edge.RightEdge | Qt.Edge.TopEdge, Qt.Edge.LeftEdge | Qt.Edge.BottomEdge):
+            self.setCursor(Qt.CursorShape.SizeBDiagCursor)
+        elif edges in (Qt.Edge.LeftEdge, Qt.Edge.RightEdge):
+            self.setCursor(Qt.CursorShape.SizeHorCursor)
+        elif edges in (Qt.Edge.TopEdge, Qt.Edge.BottomEdge):
+            self.setCursor(Qt.CursorShape.SizeVerCursor)
+        else:
+            self.unsetCursor()
+
+    def event(self, ev):
+        et = ev.type()
+        if et == QEvent.Type.HoverMove:
+            self._update_resize_cursor(self._resize_edges_at(ev.position().toPoint()))
+        elif et == QEvent.Type.MouseButtonPress and ev.button() == Qt.MouseButton.LeftButton:
+            edges = self._resize_edges_at(ev.position().toPoint())
+            if edges:
+                wh = self.windowHandle()
+                if wh is not None and wh.startSystemResize(edges):
+                    ev.accept()
+                    return True
+        return super().event(ev)
+
+    def changeEvent(self, event):
+        if event.type() == QEvent.Type.WindowStateChange:
+            is_edge = self.isMaximized() or self.isFullScreen()
+            if hasattr(self, "_root_lay"):
+                m = 0 if is_edge else 1
+                self._root_lay.setContentsMargins(m, m, m, m)
+            if hasattr(self, "_central_frame"):
+                self._central_frame.setStyleSheet(
+                    "QWidget#MainWindowFrame { background-color: #09101C; border: none; }"
+                    if is_edge
+                    else "QWidget#MainWindowFrame { background-color: #09101C; border: 1px solid #2A3B55; }"
+                )
+            if hasattr(self, "_main_titlebar"):
+                self._main_titlebar.sync_max_icon()
+        super().changeEvent(event)
 
     def eventFilter(self, obj, event):
         if obj is self.mdi_area.viewport() and event.type() == event.Type.Resize:
@@ -847,6 +1157,8 @@ class MainWindow(QMainWindow):
         active = next((s for s in stores if str(s.get("id")) == str(sid)), None)
         st_name = active.get("name") if active else "My Retail Store"
         self.desktop_canvas.store_title.setText(st_name)
+        if hasattr(self, "_main_titlebar"):
+            self._main_titlebar.set_store_name(st_name)
         self.desktop_canvas.store_sub.setText(f"{user.get('name') or 'Owner'} · {user.get('role') or 'ADMIN'}  ·  Click any app icon to open")
         self.user_btn.setText(f"  {(user.get('name') or 'Account').split()[0]}")
         self.user_btn.setIcon(svg_icon("users", "#CBD5E1", 14))
@@ -1041,6 +1353,11 @@ class MainWindow(QMainWindow):
 
         _id, label, icon_name, c1, _c2, _sc, cls, start_max = APP_MAP[app_id]
         inner_widget = cls()
+        install_smooth_transitions(inner_widget)
+
+        # Pre-select requested Settings tab before showing so it never flashes Tab 0 first
+        if settings_tab is not None and isinstance(inner_widget, SettingsModule):
+            inner_widget.open_billing_tab() if settings_tab == 5 else inner_widget.tabs.setCurrentIndex(settings_tab)
 
         # Frameless modern subwindow (removes ugly legacy Qt _/□/× titlebar buttons!)
         sub = QMdiSubWindow()
@@ -1067,9 +1384,9 @@ class MainWindow(QMainWindow):
             icon_name,
             c1,
             self._theme_name == "dark",
-            on_back=lambda: self._show_desktop(),
-            on_minimize=lambda s=sub: self._minimize_window(s),
-            on_close=lambda a=app_id, s=sub: self._close_taskbar_window(a, s),
+            on_back=lambda _checked=False: self._show_desktop(),
+            on_minimize=lambda _checked=False, s=sub: self._minimize_window(s),
+            on_close=lambda _checked=False, a=app_id, s=sub: self._close_taskbar_window(a, s),
         )
         sw_lay.addWidget(win_bar)
         sw_lay.addWidget(inner_widget, 1)
@@ -1092,6 +1409,8 @@ class MainWindow(QMainWindow):
         self._add_taskbar_pill(app_id, label, icon_name, sub)
 
         sub.destroyed.connect(lambda _obj=None, a=app_id, s=sub: self._cleanup_window(a, s))
+        # Prime opacity=0 BEFORE show() so newly opening windows NEVER blink bright on frame 1!
+        prime_hidden_fade(shell_w)
         if start_max:
             sub.showMaximized()
             sub.setProperty("_was_maximized", True)
@@ -1100,11 +1419,14 @@ class MainWindow(QMainWindow):
             sub.show()
             sub.setProperty("_was_maximized", False)
         self.mdi_area.setActiveSubWindow(sub)
+        animate_subwindow_open(sub, duration_ms=220, slide_px=18)
 
+        # Defer heavy on_show() slightly so the open glide starts smoothly at 60 FPS
         if hasattr(inner_widget, "on_show"):
-            inner_widget.on_show()
-        if settings_tab is not None and isinstance(inner_widget, SettingsModule):
-            inner_widget.open_billing_tab() if settings_tab == 5 else inner_widget.tabs.setCurrentIndex(settings_tab)
+            def _run_on_show(w=inner_widget):
+                if is_valid_widget(w):
+                    w.on_show()
+            QTimer.singleShot(45, _run_on_show)
 
     # Keep backwards-compatible alias used elsewhere
     def switch_module(self, mod_id: str):
@@ -1161,44 +1483,62 @@ class MainWindow(QMainWindow):
     def _close_taskbar_window(self, app_id: str, sub: QMdiSubWindow):
         if app_id == "pos":
             self._auto_hold_pos_bill("Auto-saved when POS closed")
-        try:
-            sub.close()
-        except RuntimeError:
-            pass
-        self._cleanup_window(app_id, sub)
+
+        def _finish_close():
+            try:
+                if is_valid_widget(sub):
+                    sub.close()
+            except RuntimeError:
+                pass
+            self._cleanup_window(app_id, sub)
+
+        animate_subwindow_close(sub, duration_ms=165, slide_px=14, on_done=_finish_close)
 
     def _minimize_window(self, sub: QMdiSubWindow):
-        """Cleanly hide MDI window to taskbar (avoids broken frameless minimized stubs in QMdiArea)."""
+        """Smoothly fade-minimize MDI window to taskbar (avoids broken frameless minimized stubs in QMdiArea)."""
         try:
             sub.setProperty("_was_maximized", bool(sub.isMaximized()))
-            sub.hide()
         except RuntimeError:
-            pass
-        # Activate next visible window if any, else clear highlight
-        next_active = None
-        for aid, sw in self._open_windows.items():
+            return
+
+        def _finish_min():
             try:
-                if sw is not sub and sw.isVisible():
-                    next_active = (aid, sw)
-                    break
+                if is_valid_widget(sub):
+                    sub.hide()
             except RuntimeError:
-                continue
-        if next_active:
-            self.mdi_area.setActiveSubWindow(next_active[1])
-            self._style_task_pills(next_active[0])
-        else:
-            self.mdi_area.setActiveSubWindow(None)
-            self._style_task_pills(None)
+                pass
+            # Activate next visible window if any, else clear highlight
+            next_active = None
+            for aid, sw in self._open_windows.items():
+                try:
+                    if sw is not sub and is_valid_widget(sw) and sw.isVisible():
+                        next_active = (aid, sw)
+                        break
+                except RuntimeError:
+                    continue
+            if next_active:
+                self.mdi_area.setActiveSubWindow(next_active[1])
+                self._style_task_pills(next_active[0])
+            else:
+                self.mdi_area.setActiveSubWindow(None)
+                self._style_task_pills(None)
+
+        animate_subwindow_close(sub, duration_ms=155, slide_px=16, on_done=_finish_min)
 
     def _restore_window(self, sub: QMdiSubWindow):
         try:
+            was_hidden = not sub.isVisible()
             was_max = bool(sub.property("_was_maximized"))
+            if was_hidden and sub.widget() is not None:
+                prime_hidden_fade(sub.widget())
             if was_max:
                 sub.showMaximized()
             else:
                 sub.showNormal()
             sub.raise_()
             self.mdi_area.setActiveSubWindow(sub)
+            if was_hidden:
+                animate_subwindow_open(sub, duration_ms=200, slide_px=16)
         except RuntimeError:
             pass
 
@@ -1252,15 +1592,42 @@ class MainWindow(QMainWindow):
         self.mdi_area.closeAllSubWindows()
 
     def _show_desktop(self):
+        visible_subs = []
         for sw in self._open_windows.values():
             try:
-                if sw.isVisible():
+                if is_valid_widget(sw) and sw.isVisible():
                     sw.setProperty("_was_maximized", bool(sw.isMaximized()))
-                    sw.hide()
+                    visible_subs.append(sw)
             except RuntimeError:
                 pass
-        self.mdi_area.setActiveSubWindow(None)
-        self._style_task_pills(None)
+        if not visible_subs:
+            self.mdi_area.setActiveSubWindow(None)
+            self._style_task_pills(None)
+            return
+
+        # Animate the top active window fading smoothly out, hide background ones cleanly
+        top_sub = self.mdi_area.activeSubWindow()
+        if top_sub not in visible_subs:
+            top_sub = visible_subs[-1]
+        for sw in visible_subs:
+            if sw is not top_sub:
+                try:
+                    sw.hide()
+                except RuntimeError:
+                    pass
+
+        def _after_hide():
+            try:
+                if is_valid_widget(top_sub):
+                    top_sub.hide()
+            except RuntimeError:
+                pass
+            self.mdi_area.setActiveSubWindow(None)
+            self._style_task_pills(None)
+            if hasattr(self, "desktop_canvas"):
+                fade_in_widget(self.desktop_canvas, duration_ms=180, start_opacity=0.25)
+
+        animate_subwindow_close(top_sub, duration_ms=155, slide_px=14, on_done=_after_hide)
 
     def _show_start_menu(self):
         menu = QMenu(self)
@@ -1270,6 +1637,7 @@ class MainWindow(QMainWindow):
         menu.addSeparator()
         menu.addAction("Billing Counters (Multi-POS)", self._open_terminal_manager)
         menu.addAction("Pair Mobile Scanner (QR)", lambda: MobilePairingDialog(self).exec())
+        menu.addAction("Quick Setup Guide && Video Support", self._open_quick_setup_guide)
         menu.addSeparator()
         menu.addAction("Tile Open Windows", self.mdi_area.tileSubWindows)
         menu.addAction("Show Desktop", self._show_desktop)
@@ -1283,6 +1651,7 @@ class MainWindow(QMainWindow):
 
     def _show_user_menu(self):
         menu = QMenu(self)
+        menu.addAction("Quick Setup Guide && Video Support", self._open_quick_setup_guide)
         menu.addAction("Account && Security", lambda: self.open_app("settings", settings_tab=4))
         menu.addAction("Plan && Billing", lambda: self.open_app("settings", settings_tab=5))
         menu.addSeparator()

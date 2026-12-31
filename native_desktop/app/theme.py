@@ -472,14 +472,27 @@ QTableWidget::item:selected, QTableView::item:selected {{
     background-color: {t["table_sel"]};
     color: #FFFFFF;
 }}
-QHeaderView::section {{
-    background-color: transparent;
-    color: {t["text_muted"]};
-    font-size: 11.5px;
-    font-weight: 500;
+QHeaderView {{
+    background-color: #162236;
     border: none;
-    border-bottom: 1px solid {t["border_strong"]};
-    padding: 10px 12px;
+}}
+QHeaderView::section {{
+    background-color: #162236;
+    color: #E2E8F0;
+    font-size: 12px;
+    font-weight: 600;
+    border: none;
+    border-bottom: 1.5px solid {t["border"]};
+    padding: 9px 12px;
+}}
+QHeaderView::section:hover {{
+    background-color: #1E2E47;
+    color: #FFFFFF;
+}}
+QTableCornerButton::section {{
+    background-color: #162236;
+    border: none;
+    border-bottom: 1.5px solid {t["border"]};
 }}
 
 /* Tabs — modern underline bar, zero boxed pane! */
