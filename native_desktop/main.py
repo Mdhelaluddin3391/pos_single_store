@@ -5,9 +5,10 @@ import threading
 import traceback
 from datetime import datetime
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QDialog
 
-from app import APP_NAME
+from app import APP_NAME, get_app_icon_path
 from app.config import get_app_data_dir, load_config, save_config
 from app.hardware import init_offline_db
 from app.theme import build_qss
@@ -44,12 +45,22 @@ def _install_crash_guard():
 
 def main() -> int:
     _install_crash_guard()
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ExiDash.StorePOS.Desktop")
+        except Exception:
+            pass
     QApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
     )
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setOrganizationName("ExiDash")
+    app.setDesktopFileName("exidash-store-pos")
+    icon_path = get_app_icon_path()
+    if icon_path:
+        app.setWindowIcon(QIcon(str(icon_path)))
     app.setStyle("Fusion")
     save_config({"theme": "dark"})
     app.setStyleSheet(build_qss("dark"))

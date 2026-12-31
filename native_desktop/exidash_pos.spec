@@ -15,6 +15,8 @@ datas = [
     (str(BRIDGE_DIR / "offline_store.py"), "hardware_bridge"),
     (str(BRIDGE_DIR / "barcode_labels.py"), "hardware_bridge"),
     (str(BRIDGE_DIR / "pos_thermal_service.py"), "hardware_bridge"),
+    (str(SPEC_DIR / "assets" / "app_icon.png"), "assets"),
+    (str(SPEC_DIR / "assets" / "app_icon.ico"), "assets"),
 ]
 try:
     datas += collect_data_files("certifi")
@@ -59,6 +61,8 @@ a = Analysis(
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 
+_APP_ICON = SPEC_DIR / "assets" / ("app_icon.ico" if sys.platform == "win32" else "app_icon.png")
+
 # Single-file portable binary (NO installer wizard needed!)
 exe = EXE(
     pyz,
@@ -68,6 +72,7 @@ exe = EXE(
     a.datas,
     [],
     name="ExiDash-Store-POS-Portable",
+    icon=str(_APP_ICON) if _APP_ICON.exists() else None,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

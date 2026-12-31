@@ -2,6 +2,7 @@
 Welcome Screen · Sign In · Sign Up (with Email OTP) · Forgot Password (OTP Reset) · Server Settings.
 """
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -17,7 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import __version__
+from .. import __version__, get_app_icon_path
 from ..api_client import api
 from ..config import load_config, save_config
 from ..widgets.common import make_btn, show_info
@@ -181,12 +182,23 @@ class LoginWindow(QDialog):
         l_lay.setContentsMargins(38, 42, 38, 34)
         l_lay.setSpacing(0)
 
-        badge = QLabel("E")
-        badge.setFixedSize(48, 48)
+        badge = QLabel()
+        badge.setFixedSize(56, 56)
         badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        badge.setStyleSheet(
-            "background-color: #16A34A; color: #FFFFFF; border-radius: 12px; font-size: 24px; font-weight: 800;"
-        )
+        icon_path = get_app_icon_path()
+        if icon_path:
+            pm = QPixmap(str(icon_path)).scaled(
+                56, 56,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            badge.setPixmap(pm)
+            badge.setStyleSheet("background: transparent; border: none;")
+        else:
+            badge.setText("E")
+            badge.setStyleSheet(
+                "background-color: #16A34A; color: #FFFFFF; border-radius: 12px; font-size: 24px; font-weight: 800;"
+            )
         l_lay.addWidget(badge)
         l_lay.addSpacing(18)
 
