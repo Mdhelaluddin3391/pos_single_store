@@ -89,6 +89,7 @@ from ..widgets.common import (
     FreeDialog,
     confirm,
     make_btn,
+    prompt_double,
     show_error,
     show_info,
     unwrap_list,
@@ -2497,7 +2498,7 @@ class PosBillingModule(QWidget):
         if not (0 <= idx < len(self.cart)):
             return
         it = self.cart[idx]
-        val, ok = QInputDialog.getDouble(
+        val, ok = prompt_double(
             self, "Set Quantity", f"{it['name']} ({it['unit']}):",
             float(it["quantity"]), 0.01, 9999.0, 3,
         )
@@ -2512,7 +2513,7 @@ class PosBillingModule(QWidget):
         rate = float(it["price"])
         cost = float(it.get("cost") or 0)
         max_disc = max(0.0, rate - cost) if cost > 0 else rate
-        val, ok = QInputDialog.getDouble(
+        val, ok = prompt_double(
             self,
             "Item Discount (₹ / unit)",
             f"{it['name']}\nSelling Rate: {fmt_inr(rate)}" + (f"  ·  Min allowed (Cost): {fmt_inr(cost)}" if cost > 0 else ""),

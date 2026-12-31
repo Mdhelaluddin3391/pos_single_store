@@ -17,10 +17,12 @@ from ..api_client import api
 from ..config import load_config
 from ..widgets.common import (
     FreeDialog,
+    confirm,
     make_btn,
     make_kpi_card,
     make_page_header,
     make_table,
+    prompt_text,
     set_cell,
     show_error,
     show_info,
@@ -332,11 +334,11 @@ class StaffModule(QWidget):
         if not u:
             show_info(self, "Select Staff", "Select a team member row to reset password.")
             return
-        pwd, ok = QInputDialog.getText(
+        pwd, ok = prompt_text(
             self,
             "Reset Password",
             f"Enter new password (min 6 chars) for {u.get('name') or u.get('phone')}:",
-            QLineEdit.EchoMode.Password,
+            echo_mode=QLineEdit.EchoMode.Password,
         )
         if not ok or not pwd:
             return
@@ -358,11 +360,11 @@ class StaffModule(QWidget):
             return
         new_active = not u.get("is_active", True)
         verb = "Reactivate" if new_active else "Suspend"
-        if QMessageBox.question(
+        if not confirm(
             self,
             f"{verb} Account",
             f"{verb} {u.get('name') or u.get('phone')} ({u.get('role')})?",
-        ) != QMessageBox.StandardButton.Yes:
+        ):
             return
         run_async(
             api.post,
@@ -377,13 +379,13 @@ class StaffModule(QWidget):
         if not u:
             show_info(self, "Select Staff", "Select a team member row to delete.")
             return
-        if QMessageBox.question(
+        if not confirm(
             self,
             "Delete / Deactivate Staff",
             f"Remove {u.get('name') or u.get('phone')}?\n\n"
             "If this staff member has past bills/orders, their account will be safely suspended "
             "instead of deleted to preserve financial audit trails.",
-        ) != QMessageBox.StandardButton.Yes:
+        ):
             return
         run_async(
             api.delete,
@@ -395,11 +397,11 @@ class StaffModule(QWidget):
     def _set_pin(self):
         u = self._selected_user()
         target_label = f"{u.get('name') or u.get('phone')} ({u.get('role')})" if u else "your own account"
-        pin, ok = QInputDialog.getText(
+        pin, ok = prompt_text(
             self,
             "Set Manager Override PIN",
             f"Enter 4–6 digit PIN for {target_label}:",
-            QLineEdit.EchoMode.Password,
+            echo_mode=QLineEdit.EchoMode.Password,
         )
         if not ok or not pin.strip():
             return

@@ -26,11 +26,13 @@ from ..hardware import open_cash_drawer, print_shift_report_direct
 from ..theme import get_tokens
 from ..widgets.common import (
     FreeDialog,
+    confirm,
     make_btn,
     make_kpi_card,
     make_page_header,
     make_table,
     make_table_search,
+    prompt_text,
     set_cell,
     show_error,
     show_info,
@@ -1210,7 +1212,7 @@ class FinanceModule(QWidget):
             set_cell(self.exp_tbl, i, 9, r.get("notes") or "")
 
     def _add_expense_category(self):
-        name, ok = QInputDialog.getText(self, "Add Expense Category", "Category name (e.g. Shop Rent, Staff Tea, Transport):")
+        name, ok = prompt_text(self, "Add Expense Category", "Category name (e.g. Shop Rent, Staff Tea, Transport):")
         if not ok or not name.strip():
             return
         run_async(
@@ -1235,7 +1237,7 @@ class FinanceModule(QWidget):
             show_info(self, "Select Expense", "Select an expense row to delete.")
             return
         exp = self._vis_expenses[r]
-        if QMessageBox.question(self, "Delete Expense", f"Delete '{exp.get('title')}' ({fmt_inr(exp.get('amount') or 0)})?") != QMessageBox.StandardButton.Yes:
+        if not confirm(self, "Delete Expense", f"Delete '{exp.get('title')}' ({fmt_inr(exp.get('amount') or 0)})?"):
             return
         run_async(
             api.delete,

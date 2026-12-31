@@ -818,13 +818,13 @@ class MainWindow(QMainWindow):
         hm = mb.addMenu("Help")
         a_ab = QAction(f"About {APP_NAME}", self)
         a_ab.triggered.connect(
-            lambda: QMessageBox.about(
+            lambda: show_info(
                 self,
-                APP_NAME,
-                f"<b>{APP_NAME} v{__version__}</b><br><br>"
+                f"About {APP_NAME}",
+                f"{APP_NAME} v{__version__}\n\n"
                 "Standalone Desktop Retail Software — click any desktop icon to launch "
                 "POS Billing, Inventory & GRN, Products, Barcode Labels, Suppliers, "
-                "Customers & Pay Later, Cash & Accounts, Reports, Team, and Billing.<br><br>"
+                "Customers & Pay Later, Cash & Accounts, Reports, Team, and Billing.\n\n"
                 f"Server: {load_config().get('server_url', '')}",
             )
         )
@@ -1024,7 +1024,7 @@ class MainWindow(QMainWindow):
             return
         allowed_ids = {a[0] for a in get_allowed_apps_for_user(load_config().get("user"))}
         if app_id not in allowed_ids:
-            QMessageBox.warning(self, "Access Restricted", "Your role does not have permission to open this application.")
+            show_error(self, "Access Restricted", "Your role does not have permission to open this application.")
             return
         # If already open, restore & focus!
         existing = self._open_windows.get(app_id)

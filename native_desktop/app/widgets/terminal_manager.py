@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 
 from ..api_client import api
 from ..config import fmt_inr, load_config, save_config, update_offline_lease
-from ..widgets.common import FreeDialog, confirm, make_btn, make_table, set_cell, show_error, show_info
+from ..widgets.common import FreeDialog, confirm, make_btn, make_table, prompt_text, set_cell, show_error, show_info
 from ..workers import run_async
 
 
@@ -191,7 +191,7 @@ class TerminalManagerDialog(FreeDialog):
 
     def _add_counter(self):
         next_num = len(self._terminals) + 1
-        name, ok = QInputDialog.getText(self, "Add Billing Counter", "Counter Name (e.g. Counter 2, Express Counter):", text=f"Counter {next_num}")
+        name, ok = prompt_text(self, "Add Billing Counter", "Counter Name (e.g. Counter 2, Express Counter):", text=f"Counter {next_num}")
         if not ok or not name.strip():
             return
         self.add_btn.setEnabled(False)

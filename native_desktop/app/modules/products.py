@@ -49,6 +49,7 @@ from ..widgets.common import (
     make_btn,
     make_page_header,
     make_table,
+    prompt_text,
     set_cell,
     show_error,
     show_info,
@@ -1082,7 +1083,7 @@ class ProductsModule(QWidget):
         run_async(api.delete, on_success=lambda _: self.on_show(force=True), on_error=lambda m: show_error(self, "Delete Blocked", m), path=f"/admin/categories/{cat['id']}/")
 
     def _add_brand(self):
-        name, ok = QInputDialog.getText(self, "Add Brand", "Brand name:")
+        name, ok = prompt_text(self, "Add Brand", "Brand name:")
         if ok and name.strip():
             run_async(api.post, on_success=lambda _: self.on_show(force=True), on_error=lambda m: show_error(self, "Error", m), path="/admin/brands/", json_body={"name": name.strip()})
 

@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 from .. import __version__, get_app_icon_path
 from ..api_client import api
 from ..config import load_config, save_config
-from ..widgets.common import make_btn, show_info
+from ..widgets.common import FreeDialog, make_btn, show_info
 from ..workers import run_async
 
 
@@ -89,7 +89,7 @@ def _field_lbl(text: str) -> QLabel:
     return l
 
 
-class ServerConfigDialog(QDialog):
+class ServerConfigDialog(FreeDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Server Connection Settings")

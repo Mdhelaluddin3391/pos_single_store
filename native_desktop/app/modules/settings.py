@@ -47,7 +47,7 @@ from ..feature_flags import (
 )
 from ..hardware import get_offline_stats, get_printer_connection_status, list_printers, open_cash_drawer, print_test_label, print_test_receipt
 from ..theme import build_qss
-from ..widgets.common import make_btn, make_kpi_card, make_page_header, make_table, set_cell, show_error, show_info
+from ..widgets.common import make_btn, make_kpi_card, make_page_header, make_table, prompt_text, set_cell, show_error, show_info
 from ..widgets.customer_display import open_customer_display_window
 from ..widgets.mobile_pairing_dialog import MobilePairingDialog
 from ..widgets.receipt_dialog import ThermalReceiptPreview
@@ -1306,7 +1306,7 @@ class SettingsModule(QWidget):
         sid = load_config().get("active_store_id")
         if not sid:
             return
-        phone, ok = QInputDialog.getText(self, "Send Test WhatsApp", "Enter 10-digit mobile number (with or without +91):")
+        phone, ok = prompt_text(self, "Send Test WhatsApp", "Enter 10-digit mobile number (with or without +91):")
         if not ok or not phone.strip():
             return
         run_async(
