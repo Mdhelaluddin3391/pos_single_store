@@ -969,10 +969,12 @@ class PosBillingModule(QWidget):
         self.cust_phone.setMinimumHeight(34)
         self.cust_phone.setPlaceholderText("Mobile (req. for Pay Later)")
         self.cust_phone.textChanged.connect(lambda _t: self._on_customer_field_changed("phone"))
+        self.cust_phone.installEventFilter(self)
         self.cust_name = QLineEdit()
         self.cust_name.setMinimumHeight(34)
         self.cust_name.setPlaceholderText("Customer name (Walk-in)")
         self.cust_name.textChanged.connect(lambda _t: self._on_customer_field_changed("name"))
+        self.cust_name.installEventFilter(self)
         cust_row.addWidget(self.cust_phone, 1)
         cust_row.addWidget(self.cust_name, 1)
         cc_lay.addLayout(cust_row)
@@ -1614,7 +1616,15 @@ class PosBillingModule(QWidget):
         return None
 
     def _on_customer_field_changed(self, source: str = ""):
-        self._selected_paylater_cust = self._find_registered_paylater_customer()
+        reg = self._find_registered_paylater_customer()
+        self._selected_paylater_cust = reg
+        # If cashier typed a registered 10-digit mobile and name is blank, auto-fill the saved name
+        if source == "phone" and reg is not None and not self.cust_name.text().strip():
+            cname = str(reg.get("name") or "").strip()
+            if cname:
+                self.cust_name.blockSignals(True)
+                self.cust_name.setText(cname)
+                self.cust_name.blockSignals(False)
         self._update_phone_validation()
         self._update_paylater_suggestions(source)
 
@@ -1645,8 +1655,15 @@ class PosBillingModule(QWidget):
         if source == "name" and not q_name:
             self.pl_suggest_list.hide()
             return
-        # Hide once an exact registered customer is already matched on phone
-        if self._selected_paylater_cust is not None and len(q_phone) >= 10:
+        # Hide once an exact registered customer is already matched in the field being edited
+        if source == "phone" and self._selected_paylater_cust is not None and len(q_phone) >= 10:
+            self.pl_suggest_list.hide()
+            return
+        if (
+            source == "name"
+            and self._selected_paylater_cust is not None
+            and q_name == str(self._selected_paylater_cust.get("name") or "").strip().lower()
+        ):
             self.pl_suggest_list.hide()
             return
         matches = []
@@ -1672,6 +1689,7 @@ class PosBillingModule(QWidget):
             li = QListWidgetItem(f"{c.get('name') or 'Customer'}  ·  {c.get('phone') or ''}  (Due {fmt_inr(due, 0)}{lim_txt})")
             li.setData(Qt.ItemDataRole.UserRole, c)
             self.pl_suggest_list.addItem(li)
+        self.pl_suggest_list.setCurrentRow(0)
         pos = self.cust_phone.mapTo(self, QPoint(0, self.cust_phone.height() + 3))
         total_w = max(320, self.cust_phone.width() + self.cust_name.width() + 8)
         row_h = min(220, len(matches) * 34 + 12)
@@ -1760,14 +1778,15 @@ class PosBillingModule(QWidget):
             f"border: 1.5px solid #4ADE80; border-radius: 8px; padding: 7px 10px; "
             f"color: {'#F1F5F9' if dark else '#14532D'}; }}"
         )
+        red_req_css = (
+            f"QLineEdit {{ background: {'#2B1418' if dark else '#FEF2F2'}; "
+            f"border: 1.5px solid #DC2626; border-radius: 8px; padding: 7px 10px; "
+            f"color: {'#FCA5A5' if dark else '#991B1B'}; }}"
+        )
 
         if needs_phone and (not valid_digits or reg_cust is None):
-            self.cust_phone.setStyleSheet(
-                f"QLineEdit {{ background: {'#2B1418' if dark else '#FEF2F2'}; "
-                f"border: 1.5px solid #DC2626; border-radius: 8px; padding: 7px 10px; "
-                f"color: {'#FCA5A5' if dark else '#991B1B'}; }}"
-            )
-            self.cust_phone.setToolTip("Registered Pay Later customer account is required.")
+            self.cust_phone.setStyleSheet(red_req_css)
+            self.cust_phone.setToolTip("Registered Pay Later customer mobile number is required.")
         elif req_phone_all:
             self.cust_phone.setStyleSheet(green_req_css)
             self.cust_phone.setToolTip("Customer mobile number is required by Store Admin.")
@@ -1776,7 +1795,14 @@ class PosBillingModule(QWidget):
             self.cust_phone.setToolTip("")
 
         if hasattr(self, "cust_name"):
-            if req_name_all:
+            name_filled = bool(self.cust_name.text().strip())
+            self.cust_name.setPlaceholderText(
+                "Name (req. for Pay Later — search)" if self.pay_method_val in ("PAY_LATER", "MIXED") else "Customer name (Walk-in)"
+            )
+            if needs_phone and (reg_cust is None or not name_filled):
+                self.cust_name.setStyleSheet(red_req_css)
+                self.cust_name.setToolTip("Registered Pay Later customer name is required (type to search & auto-fill).")
+            elif req_name_all:
                 self.cust_name.setStyleSheet(green_req_css)
                 self.cust_name.setToolTip("Customer name is required by Store Admin.")
             else:
@@ -2231,6 +2257,25 @@ class PosBillingModule(QWidget):
                     return True
                 if key == Qt.Key.Key_Escape:
                     self.suggest_list.hide()
+                    return True
+        if obj in (getattr(self, "cust_phone", None), getattr(self, "cust_name", None)) and event.type() == QEvent.Type.KeyPress:
+            key = event.key()
+            if hasattr(self, "pl_suggest_list") and self.pl_suggest_list.isVisible() and self.pl_suggest_list.count() > 0:
+                if key == Qt.Key.Key_Down:
+                    cur = self.pl_suggest_list.currentRow()
+                    self.pl_suggest_list.setCurrentRow(min(self.pl_suggest_list.count() - 1, cur + 1))
+                    return True
+                if key == Qt.Key.Key_Up:
+                    cur = self.pl_suggest_list.currentRow()
+                    self.pl_suggest_list.setCurrentRow(max(0, cur - 1))
+                    return True
+                if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                    cur_item = self.pl_suggest_list.currentItem() or self.pl_suggest_list.item(0)
+                    if cur_item is not None:
+                        self._on_paylater_cust_picked(cur_item)
+                        return True
+                if key == Qt.Key.Key_Escape:
+                    self.pl_suggest_list.hide()
                     return True
         return super().eventFilter(obj, event)
 
@@ -3254,9 +3299,10 @@ class PosBillingModule(QWidget):
             if len(phone_digits) < 10:
                 self._update_phone_validation()
                 self.cust_phone.setFocus()
-                show_error(self, "Mobile Number Required", "Enter a valid 10-digit registered customer mobile number for Pay Later billing.")
+                show_error(self, "Mobile Number Required", "Enter a valid 10-digit registered customer mobile number (or search by customer name) for Pay Later billing.")
                 return
-            if self._find_registered_paylater_customer() is None:
+            reg_pl = self._find_registered_paylater_customer()
+            if reg_pl is None:
                 self._update_phone_validation()
                 self.cust_phone.setFocus()
                 show_error(
@@ -3266,6 +3312,19 @@ class PosBillingModule(QWidget):
                     "New Pay Later accounts cannot be auto-created from POS — please register the customer with full details & credit limit in 'Customers & Pay Later' first.",
                 )
                 return
+            if not raw_name_in:
+                saved_nm = str(reg_pl.get("name") or "").strip()
+                if saved_nm:
+                    self.cust_name.blockSignals(True)
+                    self.cust_name.setText(saved_nm)
+                    self.cust_name.blockSignals(False)
+                    raw_name_in = saved_nm
+                    name = saved_nm
+                else:
+                    self._update_phone_validation()
+                    self.cust_name.setFocus()
+                    show_error(self, "Customer Name Required", "Customer name is required for Pay Later billing.")
+                    return
         if req_phone_all and len(phone_digits) < 10:
             self._update_phone_validation()
             self.cust_phone.setFocus()
