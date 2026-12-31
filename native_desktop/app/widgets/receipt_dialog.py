@@ -408,7 +408,7 @@ class ThermalReceiptPreview(QFrame):
             if mrp > unit_price:
                 mrp_savings += (mrp - unit_price) * qty
 
-            qty_str = str(int(qty)) if qty.is_integer() else f"{qty:.2f}"
+            qty_str = str(int(qty)) if qty.is_integer() else f"{round(qty, 3):g}"
             nm_lbl = QLabel(name)
             nm_lbl.setWordWrap(True)
             nm_lbl.setStyleSheet(f"{sans} font-size: {body_fs}px; font-weight: 600; color: #0F172A;")
@@ -452,7 +452,7 @@ class ThermalReceiptPreview(QFrame):
         tax_amt = float(order.get("tax_amount") or order.get("tax") or 0)
         round_off = float(order.get("round_off") or 0)
         total = float(order.get("total_amount") or (subtotal - disc + bag))
-        tot_qty_s = str(int(total_qty)) if total_qty.is_integer() else f"{total_qty:.2f}"
+        tot_qty_s = str(int(total_qty)) if total_qty.is_integer() else f"{round(total_qty, 3):g}"
 
         _kv(f"Items ({len(items)}) · Qty ({tot_qty_s})", fmt_inr(subtotal), color="#334155", size=10.5)
         if disc > 0:

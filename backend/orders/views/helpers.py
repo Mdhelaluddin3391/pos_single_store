@@ -35,6 +35,17 @@ def _parse_pos_int(val, default=None):
         return default
 
 
+def _parse_pos_qty(val, default=None):
+    """Parse integer or fractional loose-item quantity (e.g. 0.02 kg = 20g, 0.25 kg, 2) into Decimal(3dp)."""
+    d = _to_finite_decimal(val, default=None)
+    if d is None or d <= Decimal('0'):
+        return default
+    q = d.quantize(Decimal('0.001'))
+    if q <= Decimal('0'):
+        return default
+    return q
+
+
 def _finalize_item_mrp_and_commission(product, price, qty, cost_price, item_vendor, comm_rate, comm_amt, v_payout, batch_mrp):
     """Clamp selling price to printed batch/product MRP and keep consignment commission in sync."""
     effective_mrp = batch_mrp or (Decimal(str(product.mrp)) if product.mrp and product.mrp > Decimal('0.00') else price)

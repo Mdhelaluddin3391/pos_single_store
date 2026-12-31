@@ -177,8 +177,8 @@ class OrderItem(models.Model):
     cost_price = models.DecimalField(max_digits=10, decimal_places=2, default=0.00, help_text="Purchase/cost price per unit frozen at time of sale. Used for accurate profit calculation.")
     gst_rate = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True, help_text="GST % frozen at time of sale so future slab changes never alter historical invoices.")
     hsn_code = models.CharField(max_length=20, blank=True, default='', help_text="HSN code frozen at time of sale.")
-    quantity = models.PositiveIntegerField(default=1)
-    picked_quantity = models.PositiveIntegerField(null=True, blank=True)
+    quantity = models.DecimalField(max_digits=10, decimal_places=3, default=Decimal('1.000'))
+    picked_quantity = models.DecimalField(max_digits=10, decimal_places=3, null=True, blank=True)
     is_exchangeable = models.BooleanField(default=False)
     is_cancelled = models.BooleanField(default=False)
     is_free_gift = models.BooleanField(default=False, db_index=True, help_text="True if this line item was given FREE under a PromotionalGiftCampaign")
@@ -216,7 +216,9 @@ class OrderItem(models.Model):
         super().save(*args, **kwargs)
 
     def __str__(self):
-        return f"{self.quantity}x {self.product_name}"
+        q = float(self.quantity or 0)
+        q_str = str(int(q)) if q.is_integer() else f"{q:g}"
+        return f"{q_str}x {self.product_name}"
 
 class PickTask(models.Model):
     order = models.OneToOneField(Order, on_delete=models.CASCADE, related_name='pick_task')

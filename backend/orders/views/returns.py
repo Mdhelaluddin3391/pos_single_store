@@ -68,7 +68,7 @@ class STORECustomerReturnLookupView(APIView):
         # Calculate proportional coupon discount (if any) against non-cancelled picked/delivered subtotal.
         order_items = list(order.items.filter(is_cancelled=False))
         subtotal = sum([
-            float(i.price) * (i.picked_quantity if i.picked_quantity is not None else i.quantity)
+            float(i.price) * float(i.picked_quantity if i.picked_quantity is not None else i.quantity)
             for i in order_items
         ])
         coupon_factor = min(1.0, float(order.discount_amount or 0) / subtotal) if subtotal > 0 else 0
@@ -212,7 +212,7 @@ class STORECustomerReturnProcessView(APIView):
             return Response({"error": f"Only {remaining_qty} unit(s) remaining eligible for return or exchange."}, status=400)
 
         subtotal = sum([
-            float(i.price) * (i.picked_quantity if i.picked_quantity is not None else i.quantity)
+            float(i.price) * float(i.picked_quantity if i.picked_quantity is not None else i.quantity)
             for i in order.items.filter(is_cancelled=False)
         ])
         coupon_factor = min(1.0, float(order.discount_amount or 0) / subtotal) if subtotal > 0 else 0

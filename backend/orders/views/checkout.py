@@ -45,6 +45,7 @@ from .helpers import (
     _finalize_item_mrp_and_commission,
     _find_pos_customer,
     _parse_pos_int,
+    _parse_pos_qty,
     _resolve_coupon_discount,
     _to_finite_decimal,
 )
@@ -643,7 +644,7 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.Li
             for item in items_data:
                 if not isinstance(item, dict):
                     continue
-                qty = _parse_pos_int(item.get('quantity'))
+                qty = _parse_pos_qty(item.get('quantity'))
                 if not qty or qty <= 0:
                     continue
                 raw_ud = item.get('unit_discount')
@@ -1035,10 +1036,10 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.Li
                     if not pos_item_obj:
                         transaction.set_rollback(True)
                         return Response({'error': f"POS Item ID {pos_item_id} not found for this store."}, status=status.HTTP_404_NOT_FOUND)
-                    qty = _parse_pos_int(item.get('quantity'))
+                    qty = _parse_pos_qty(item.get('quantity'))
                     if qty is None or qty <= 0:
                         transaction.set_rollback(True)
-                        return Response({'error': f'Invalid quantity for {pos_item_obj.name}. Quantity must be a positive integer.'}, status=status.HTTP_400_BAD_REQUEST)
+                        return Response({'error': f'Invalid quantity for {pos_item_obj.name}. Quantity must be greater than zero.'}, status=status.HTTP_400_BAD_REQUEST)
                     try:
                         cost_price, item_vendor = deduct_pos_item_stock(pos_item_obj, qty)
                     except ValueError as stock_err:
@@ -1076,8 +1077,8 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.Li
                         price = (price - unit_disc).quantize(Decimal('0.01'))
 
                     if effective_mrp > price:
-                        savings_amount += (effective_mrp - price) * qty
-                    total_amount += (price * qty)
+                        savings_amount += ((effective_mrp - price) * qty).quantize(Decimal('0.01'))
+                    total_amount += (price * qty).quantize(Decimal('0.01'))
 
                     comm_rate = Decimal('0.00')
                     comm_amt = Decimal('0.00')
@@ -1123,10 +1124,10 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.Li
                     transaction.set_rollback(True)
                     return Response({'error': f"Product ID {item.get('product_id')} no longer exists."}, status=status.HTTP_400_BAD_REQUEST)
 
-                qty = _parse_pos_int(item.get('quantity'))
+                qty = _parse_pos_qty(item.get('quantity'))
                 if qty is None or qty <= 0:
                     transaction.set_rollback(True)
-                    return Response({'error': f'Invalid quantity for {product.name}. Quantity must be a positive integer.'}, status=status.HTTP_400_BAD_REQUEST)
+                    return Response({'error': f'Invalid quantity for {product.name}. Quantity must be greater than zero.'}, status=status.HTTP_400_BAD_REQUEST)
 
                 if product.sku_status not in ('LIVE', 'POS_ONLY') or not product.is_active:
                     transaction.set_rollback(True)
@@ -1192,9 +1193,9 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.Li
                         v_payout = line_sub - comm_amt
 
                 if effective_mrp > price:
-                    savings_amount += (effective_mrp - price) * qty
+                    savings_amount += ((effective_mrp - price) * qty).quantize(Decimal('0.01'))
                     
-                total_amount += (price * qty)
+                total_amount += (price * qty).quantize(Decimal('0.01'))
                 is_item_exchangeable = bool(
                     product.is_exchangeable
                     or (product.policy_type and product.policy_type != 'NON_RETURNABLE')

@@ -345,8 +345,10 @@ def format_item_row(name, qty, price, line_total, is_58, is_gift=False):
     lines = []
     qty_val = parse_qty(qty)
     qty_disp = f"{qty_val:g}" if isinstance(qty_val, float) else str(qty_val)
+    if len(qty_disp) > 5:
+        qty_disp = f"{float(qty_val):.2f}".rstrip("0").rstrip(".")[:5]
     if is_58:
-        qty_str = qty_disp.center(5)
+        qty_str = qty_disp.rjust(5)
         tot_str = ("FREE" if is_gift else f"{line_total:.2f}").rjust(9)
         words = name.split()
         first_line_words = []
