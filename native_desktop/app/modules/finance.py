@@ -30,6 +30,7 @@ from ..widgets.common import (
     confirm,
     make_btn,
     make_kpi_card,
+    make_menu_btn,
     make_page_header,
     make_table,
     make_table_search,
@@ -169,6 +170,8 @@ class ExpenseDialog(FreeDialog):
         self.cat_cb = QComboBox()
         for c in (categories or []):
             self.cat_cb.addItem(str(c.get("name") or f"Cat #{c.get('id')}"), c.get("id"))
+        if not is_edit:
+            self.cat_cb.addItem("Inbound Freight / Transport", "__FREIGHT__")
         if is_edit and expense.get("category"):
             idx = self.cat_cb.findData(expense["category"])
             if idx >= 0:
@@ -256,9 +259,30 @@ class ExpenseDialog(FreeDialog):
             show_error(self, "Validation", "Create/select an Expense Category first.")
             return
         amt = float(self.amt_in.value())
+        dt = self.date_in.text().strip() or date.today().isoformat()
+        if cat_id == "__FREIGHT__":
+            raw_mode = str(self.mode_cb.currentData() or "CASH_DRAWER")
+            f_mode = "STORE_SAFE" if raw_mode == "STORE_SAFE" else ("UPI" if raw_mode == "UPI" else ("BANK" if raw_mode in ("BANK_TRANSFER", "CHEQUE") else "CASH"))
+            self.save_btn.setEnabled(False)
+            run_async(
+                api.post,
+                on_success=lambda _: (show_info(self, "Saved", "Inbound freight expense recorded."), self.accept()),
+                on_error=lambda m: (self.save_btn.setEnabled(True), show_error(self, "Save Failed", m)),
+                path="/admin/transport-expenses/",
+                json_body={
+                    "store": load_config().get("active_store_id"),
+                    "trip_date": dt,
+                    "route_description": t,
+                    "vehicle_type": self.payee_in.text().strip() or "Tempo / Carrier",
+                    "amount": round(amt, 2),
+                    "payment_mode": f_mode,
+                    "notes": self.note_in.text().strip(),
+                },
+            )
+            return
+
         st = self.status_cb.currentData()
         paid = amt if st == "PAID" else (0.0 if st == "PENDING" else float(self.paid_in.value()))
-        dt = self.date_in.text().strip() or date.today().isoformat()
         payload = {
             "title": t,
             "category": cat_id,
@@ -846,35 +870,64 @@ class FinanceModule(QWidget):
         actions.addWidget(self.hdr_exp_btn)
         actions.addWidget(self.hdr_tx_btn)
         actions.addWidget(self.hdr_pay_btn)
-        actions.addWidget(make_btn("Print Statement", "", self._print_statement, icon_name="printer"))
-        actions.addWidget(make_btn("Drawer", "", self._drawer, icon_name="cash"))
+        actions.addWidget(make_menu_btn("More ▾", [
+            ("Print Active Statement", self._print_statement),
+            ("Open Cash Drawer", self._drawer),
+        ]))
         actions.addWidget(make_btn("Refresh", "", self.on_show, icon_name="refresh"))
         root.addLayout(hdr)
 
         self._kpi_wrap = QWidget()
-        kr = QHBoxLayout(self._kpi_wrap)
+        kw_v = QVBoxLayout(self._kpi_wrap)
+        kw_v.setContentsMargins(0, 0, 0, 0)
+        kw_v.setSpacing(8)
+        kr = QHBoxLayout()
         kr.setContentsMargins(0, 0, 0, 0)
         kr.setSpacing(10)
         c1, self.k_rev, _ = make_kpi_card("Monthly Revenue", "—", icon_name="cash", icon_bg="#EFF6FF", icon_fg="#172B4D")
         c2, self.k_prof, _ = make_kpi_card("Net Profit", "—", value_color="#15803D", icon_name="chart", icon_bg="#ECFDF5", icon_fg="#16A34A")
         c3, self.k_exp, _ = make_kpi_card("Store Expenses", "—", value_color="#DC2626", icon_name="receipt", icon_bg="#FEF2F2", icon_fg="#DC2626")
         c4, self.k_pay, _ = make_kpi_card("Payroll Paid", "—", icon_name="users", icon_bg="#F1F5F9", icon_fg="#334155")
-        c5, self.k_drawer, _ = make_kpi_card("Cash Drawer (1000)", "—", icon_name="cash", icon_bg="#ECFDF5", icon_fg="#15803D")
-        c6, self.k_safe, _ = make_kpi_card("Store Safe (1005)", "—", icon_name="shield", icon_bg="#FEF3C7", icon_fg="#D97706")
-        c7, self.k_bank, _ = make_kpi_card("Bank / UPI (1010)", "—", icon_name="chart", icon_bg="#EFF6FF", icon_fg="#2563EB")
-        for c in (c1, c2, c3, c4, c5, c6, c7):
+        for c in (c1, c2, c3, c4):
             kr.addWidget(c, 1)
+        kw_v.addLayout(kr)
+
+        # Compact 3-Tier Treasury Bar (clean hairline divider strip instead of 3 extra squished cards)
+        t_strip = QFrame()
+        t_strip.setStyleSheet("QFrame { background: transparent; border: none; border-bottom: 1px solid #334155; }")
+        ts_l = QHBoxLayout(t_strip)
+        ts_l.setContentsMargins(4, 2, 4, 8)
+        ts_l.setSpacing(20)
+        lbl_tr = QLabel("3-Tier Treasury:")
+        lbl_tr.setStyleSheet("font-size: 11.5px; font-weight: 600; color: #64748B; border: none;")
+        ts_l.addWidget(lbl_tr)
+        self.k_drawer = QLabel("—")
+        self.k_safe = QLabel("—")
+        self.k_bank = QLabel("—")
+        for cap, val_lbl, col in (
+            ("Cash Drawer (1000):", self.k_drawer, "#4ADE80"),
+            ("Store Safe (1005):", self.k_safe, "#FBBF24"),
+            ("Bank / UPI (1010):", self.k_bank, "#60A5FA"),
+        ):
+            cl = QLabel(cap)
+            cl.setStyleSheet("font-size: 12px; color: #94A3B8; border: none;")
+            val_lbl.setStyleSheet(f"font-size: 13px; font-weight: 700; color: {col}; border: none;")
+            ts_l.addWidget(cl)
+            ts_l.addWidget(val_lbl)
+        ts_l.addStretch()
+        kw_v.addWidget(t_strip)
         root.addWidget(self._kpi_wrap)
 
         self.tabs = QTabWidget()
         root.addWidget(self.tabs, 1)
 
-        # Tab 1: Operating Expenses (OpEx)
+        # Tab 1: Operating Expenses (incl. Inbound Freight via Category dropdown)
         t1 = QWidget()
         l1 = QVBoxLayout(t1)
         l1.setContentsMargins(12, 12, 12, 12)
         l1.setSpacing(8)
         self._all_expenses: list[dict] = []
+        self._all_freight: list[dict] = []
         self._vis_expenses: list[dict] = []
 
         ebar = QHBoxLayout()
@@ -1142,10 +1195,10 @@ class FinanceModule(QWidget):
         l5.addWidget(ver_card)
         self.tabs.addTab(t5_scroll, "Monthly Close")
 
-        # Tab 6: Day Book / 3-Tier Passbook (Drawer ↔ Safe ↔ Bank)
+        # Tab 6: Accounting & Books (Day Book & Passbook + COA + Journals + P&L + Balance Sheet)
         t_pb = QWidget()
         l_pb = QVBoxLayout(t_pb)
-        l_pb.setContentsMargins(12, 12, 12, 12)
+        l_pb.setContentsMargins(10, 10, 10, 10)
         l_pb.setSpacing(8)
         pb_bar = QHBoxLayout()
         pb_bar.addWidget(QLabel("Month:"))
@@ -1169,9 +1222,7 @@ class FinanceModule(QWidget):
         )
         pb_bar.addWidget(make_table_search(self.pb_tbl, "Filter passbook…"))
         l_pb.addWidget(self.pb_tbl, 1)
-        self.tabs.addTab(t_pb, "Day Book && Passbook")
 
-        # Tab 7: Double-Entry Accounting (COA, Journal, Trial Balance, P&L, Balance Sheet)
         t6 = QWidget()
         l6 = QVBoxLayout(t6)
         l6.setContentsMargins(12, 12, 12, 12)
@@ -1187,6 +1238,7 @@ class FinanceModule(QWidget):
         l6.addLayout(ab)
 
         self.acc_subtabs = QTabWidget()
+        self.acc_subtabs.addTab(t_pb, "Day Book && Passbook")
         self.tb_tbl = make_table(["Code", "Account Name", "Type", "Debit", "Credit", "Bal Dr", "Bal Cr"], stretch_cols=[1], row_height=32)
         self.tb_tbl.doubleClicked.connect(lambda _: self._open_account_ledger())
         self.acc_subtabs.addTab(self.tb_tbl, "Trial Balance && COA (Double-Click Ledger)")
@@ -1198,25 +1250,7 @@ class FinanceModule(QWidget):
         self.acc_subtabs.addTab(self.bs_tbl, "Balance Sheet")
         ab.addWidget(make_table_search([self.tb_tbl, self.jv_tbl, self.pl_tbl, self.bs_tbl], "Search accounts / vouchers…"))
         l6.addWidget(self.acc_subtabs, 1)
-        self.tabs.addTab(t6, "Double-Entry Books")
-
-        # Tab 8: Inbound Transport / Freight Expenses (wired to /admin/transport-expenses/)
-        t7 = QWidget()
-        l7 = QVBoxLayout(t7)
-        l7.setContentsMargins(12, 12, 12, 12)
-        l7.setSpacing(8)
-        f_bar = QHBoxLayout()
-        f_bar.addWidget(QLabel("Inbound purchase freight, tempo/auto delivery & loading/unloading charges:"))
-        f_bar.addStretch()
-        f_bar.addWidget(make_btn("+ Log Freight", "PrimaryBtn", self._add_freight_expense, icon_name="plus"))
-        l7.addLayout(f_bar)
-        self.freight_tbl = make_table(
-            ["Date", "Vehicle / Carrier", "Route / Description", "Payment Mode", "Amount", "Notes"],
-            stretch_cols=[2, 5],
-            row_height=32,
-        )
-        l7.addWidget(self.freight_tbl, 1)
-        self.tabs.addTab(t7, "Inbound Freight")
+        self.tabs.addTab(t6, "Accounting && Books")
 
         self._coa_list: list[dict] = []
         self._journals_list: list[dict] = []
@@ -1508,6 +1542,7 @@ class FinanceModule(QWidget):
         self.exp_cat_flt.addItem("All Categories", "")
         for c in self._categories:
             self.exp_cat_flt.addItem(str(c.get("name") or f"Cat #{c.get('id')}"), c.get("id"))
+        self.exp_cat_flt.addItem("Inbound Freight / Transport", "__FREIGHT__")
         if cur:
             idx = self.exp_cat_flt.findData(cur)
             if idx >= 0:
@@ -1516,15 +1551,49 @@ class FinanceModule(QWidget):
 
     def _on_expenses(self, data):
         self._all_expenses = unwrap_list(data)
-        self.k_exp.setText(fmt_inr(sum(float(r.get("amount") or 0) for r in self._all_expenses), 0))
+        self._update_total_expenses_kpi()
         self._render_expenses()
+
+    def _on_freight(self, data):
+        raw = unwrap_list(data)
+        self._all_freight = [
+            {
+                "id": r.get("id"),
+                "_is_freight": True,
+                "expense_date": str(r.get("trip_date") or r.get("created_at") or "")[:10],
+                "title": r.get("route_description") or r.get("description") or "Inbound Freight",
+                "category": "__FREIGHT__",
+                "category_name": "Inbound Freight",
+                "payee_name": r.get("vehicle_type") or r.get("carrier_name") or "Tempo / Carrier",
+                "payment_mode_display": str(r.get("payment_mode") or "CASH").upper(),
+                "amount": float(r.get("amount") or 0),
+                "paid_amount": float(r.get("amount") or 0),
+                "bill_number": "FREIGHT",
+                "payment_status": "PAID",
+                "notes": r.get("notes") or "",
+            }
+            for r in raw
+        ]
+        self._update_total_expenses_kpi()
+        self._render_expenses()
+
+    def _update_total_expenses_kpi(self):
+        tot = sum(float(r.get("amount") or 0) for r in self._all_expenses) + sum(
+            float(r.get("amount") or 0) for r in self._all_freight
+        )
+        self.k_exp.setText(fmt_inr(tot, 0))
 
     def _render_expenses(self):
         q = self.exp_search.text().strip().lower()
         cf = self.exp_cat_flt.currentData()
         sf = self.exp_st_flt.currentData() or ""
+        combined = sorted(
+            list(self._all_expenses) + list(self._all_freight),
+            key=lambda x: str(x.get("expense_date") or x.get("created_at") or ""),
+            reverse=True,
+        )
         rows = []
-        for r in self._all_expenses:
+        for r in combined:
             if cf and r.get("category") != cf:
                 continue
             if sf and str(r.get("payment_status") or "").upper() != sf:
@@ -1532,6 +1601,7 @@ class FinanceModule(QWidget):
             if q and not (
                 q in str(r.get("title") or "").lower()
                 or q in str(r.get("payee_name") or "").lower()
+                or q in str(r.get("category_name") or "").lower()
                 or q in str(r.get("bill_number") or "").lower()
                 or q in str(r.get("notes") or "").lower()
             ):
@@ -1572,7 +1642,11 @@ class FinanceModule(QWidget):
         if r < 0 or r >= len(self._vis_expenses):
             show_info(self, "Select Expense", "Select an expense row to edit.")
             return
-        if ExpenseDialog(self, self._categories, expense=self._vis_expenses[r]).exec():
+        exp = self._vis_expenses[r]
+        if exp.get("_is_freight"):
+            show_info(self, "Inbound Freight Entry", "To modify an Inbound Freight entry, delete it and log a new entry under Category → Inbound Freight / Transport.")
+            return
+        if ExpenseDialog(self, self._categories, expense=exp).exec():
             self.on_show()
 
     def _delete_expense(self):
@@ -1583,11 +1657,12 @@ class FinanceModule(QWidget):
         exp = self._vis_expenses[r]
         if not confirm(self, "Delete Expense", f"Delete '{exp.get('title')}' ({fmt_inr(exp.get('amount') or 0)})?"):
             return
+        del_path = f"/admin/transport-expenses/{exp['id']}/" if exp.get("_is_freight") else f"/admin/expenses/{exp['id']}/"
         run_async(
             api.delete,
-            on_success=lambda _: (show_info(self, "Deleted", "Operating expense removed."), self.on_show()),
+            on_success=lambda _: (show_info(self, "Deleted", "Expense removed."), self.on_show()),
             on_error=lambda m: show_error(self, "Delete Failed", m),
-            path=f"/admin/expenses/{exp['id']}/",
+            path=del_path,
         )
 
     def _on_transfers(self, data):
@@ -2094,69 +2169,6 @@ class FinanceModule(QWidget):
     def _add_payroll(self):
         if PayrollDialog(self, self._staff).exec():
             self.on_show()
-
-    def _on_freight(self, data):
-        rows = unwrap_list(data)
-        self.freight_tbl.setRowCount(len(rows))
-        for i, r in enumerate(rows):
-            set_cell(self.freight_tbl, i, 0, str(r.get("trip_date") or r.get("created_at") or "")[:10])
-            set_cell(self.freight_tbl, i, 1, r.get("vehicle_type") or r.get("carrier_name") or "Tempo / Van", bold=True)
-            set_cell(self.freight_tbl, i, 2, r.get("route_description") or r.get("description") or "Inbound Goods")
-            set_cell(self.freight_tbl, i, 3, str(r.get("payment_mode") or "CASH").upper())
-            set_cell(self.freight_tbl, i, 4, fmt_inr(r.get("amount") or 0), align_right=True, bold=True)
-            set_cell(self.freight_tbl, i, 5, r.get("notes") or "")
-
-    def _add_freight_expense(self):
-        from datetime import date as _d
-        dlg = FreeDialog(self)
-        dlg.setWindowTitle("Log Inbound Freight / Transport Expense")
-        dlg.setFixedWidth(440)
-        lay = QVBoxLayout(dlg)
-        lay.setContentsMargins(18, 16, 18, 16)
-        lay.setSpacing(10)
-        form = QFormLayout()
-        desc_in = QLineEdit(); desc_in.setPlaceholderText("e.g. Wholesale market tempo delivery")
-        veh_in = QLineEdit("Tempo / Auto")
-        amt_in = QDoubleSpinBox(); amt_in.setRange(1.0, 999999.0); amt_in.setPrefix("₹ "); amt_in.setValue(250.0)
-        mode_cb = QComboBox()
-        for code, lbl in (("CASH", "Cash (Drawer)"), ("STORE_SAFE", "Store Safe"), ("UPI", "UPI"), ("BANK", "Bank Transfer")):
-            mode_cb.addItem(lbl, code)
-        notes_in = QLineEdit()
-        form.addRow("Route / Description *:", desc_in)
-        form.addRow("Vehicle / Carrier:", veh_in)
-        form.addRow("Amount *:", amt_in)
-        form.addRow("Paid From:", mode_cb)
-        form.addRow("Notes:", notes_in)
-        lay.addLayout(form)
-        br = QHBoxLayout(); br.addStretch()
-        br.addWidget(make_btn("Cancel", "", dlg.reject))
-        sb = make_btn("Save Freight", "PrimaryBtn", lambda: _save_f())
-        br.addWidget(sb)
-        lay.addLayout(br)
-
-        def _save_f():
-            if not desc_in.text().strip():
-                show_error(dlg, "Validation", "Description is required.")
-                return
-            sb.setEnabled(False)
-            payload = {
-                "store": load_config().get("active_store_id"),
-                "trip_date": _d.today().isoformat(),
-                "route_description": desc_in.text().strip(),
-                "vehicle_type": veh_in.text().strip() or "Tempo",
-                "amount": round(amt_in.value(), 2),
-                "payment_mode": mode_cb.currentData(),
-                "notes": notes_in.text().strip(),
-            }
-            run_async(
-                api.post,
-                on_success=lambda _: (show_info(dlg, "Saved", "Inbound freight expense recorded."), dlg.accept(), self.on_show()),
-                on_error=lambda m: (sb.setEnabled(True), show_error(dlg, "Save Failed", m)),
-                path="/admin/transport-expenses/",
-                json_body=payload,
-            )
-
-        dlg.exec()
 
     def _print_shift_a4(self):
         from ..document_printer import open_shift_report_dialog

@@ -25,6 +25,7 @@ from ..widgets.common import (
     FreeDialog,
     make_btn,
     make_kpi_card,
+    make_menu_btn,
     make_page_header,
     make_table,
     make_table_search,
@@ -283,7 +284,7 @@ class PartnerSettleDialog(FreeDialog):
         row = QHBoxLayout()
         row.addStretch()
         row.addWidget(make_btn("Cancel", "", self.reject))
-        self.pay_btn = make_btn("Confirm & Settle Payout", "SuccessBtn", self._submit, icon_name="cash")
+        self.pay_btn = make_btn("Confirm && Settle Payout", "SuccessBtn", self._submit, icon_name="cash")
         self.pay_btn.setEnabled(False)
         row.addWidget(self.pay_btn)
         lay.addLayout(row)
@@ -671,7 +672,7 @@ class SuppliersModule(QWidget):
         l1.addWidget(self.v_tbl, 1)
         self.tabs.addTab(t1, "Suppliers")
 
-        # Tab 2: Purchase Orders + QR + Scan Verify
+        # Tab 2: Purchase Orders + QR + Scan Verify (+ Auto-Reorder modal)
         t2 = QWidget(); l2 = QVBoxLayout(t2); l2.setContentsMargins(14, 14, 14, 14); l2.setSpacing(10)
         scan_row = QHBoxLayout()
         self.po_scan_in = QLineEdit()
@@ -679,27 +680,21 @@ class SuppliersModule(QWidget):
         self.po_scan_in.returnPressed.connect(self._scan_verify_po)
         scan_row.addWidget(self.po_scan_in, 1)
         scan_row.addWidget(make_btn("Verify PO", "PrimaryBtn", self._scan_verify_po))
-        scan_row.addWidget(make_btn("Send WhatsApp", "SuccessBtn", self._send_po_whatsapp))
-        scan_row.addWidget(make_btn("Cancel PO", "DangerBtn", self._cancel_selected_po))
-        scan_row.addWidget(make_btn("Show PO QR Code", "", self._show_po_qr, icon_name="barcode"))
-        scan_row.addWidget(make_btn("Open PO PDF", "", self._open_po_pdf))
+        self._auto_reorder_btn = make_btn("Auto-Reorder", "", self._open_auto_reorder_dialog)
+        scan_row.addWidget(self._auto_reorder_btn)
+        scan_row.addWidget(make_menu_btn("PO Actions ▾", [
+            ("Show PO QR Code", self._show_po_qr),
+            ("Open / Print PO PDF", self._open_po_pdf),
+            ("Send PO on WhatsApp", self._send_po_whatsapp),
+            None,
+            ("Cancel Selected PO", self._cancel_selected_po),
+        ]))
         l2.addLayout(scan_row)
         self.po_tbl = make_table(["PO No.", "Date", "Vendor", "Expected", "Status", "Total Amount"], stretch_cols=[2])
         self.po_tbl.doubleClicked.connect(lambda _: self._show_po_qr())
         l2.addWidget(self.po_tbl, 1)
         self.tabs.addTab(t2, "Purchase Orders && QR")
-
-        # Tab 3: Auto-Reorder Suggestions (Low Stock by Vendor)
-        t_auto = QWidget(); self._auto_reorder_tab = t_auto; la = QVBoxLayout(t_auto); la.setContentsMargins(14, 14, 14, 14); la.setSpacing(8)
-        ab = QHBoxLayout()
-        ab.addWidget(QLabel("Low-stock and out-of-stock SKUs grouped by supplier for 1-click PO generation."))
-        ab.addStretch()
-        ab.addWidget(make_btn("Generate Auto POs", "PrimaryBtn", self._run_auto_po))
-        la.addLayout(ab)
-        self.auto_tbl = make_table(["Supplier", "Low Stock Items", "Out of Stock", "Suggested Action"], stretch_cols=[0, 3])
-        ab.addWidget(make_table_search(self.auto_tbl, "Search supplier…"))
-        la.addWidget(self.auto_tbl, 1)
-        self.tabs.addTab(t_auto, "Auto-Reorder")
+        self._auto_vendors: list[dict] = []
 
         # Tab 4: Distributor Invoices & Payables
         t3 = QWidget(); l3 = QVBoxLayout(t3); l3.setContentsMargins(14, 14, 14, 14); l3.setSpacing(10)
@@ -741,7 +736,7 @@ class SuppliersModule(QWidget):
         cp_bar.addWidget(make_btn("Category Slabs", "", lambda: CommissionSlabsDialog(self).exec()))
         cp_bar.addWidget(make_btn("Sold Ledger", "", self._open_partner_ledger))
         cp_bar.addWidget(make_btn("Print Payout Advice", "", self._print_partner_settlement, icon_name="receipt"))
-        cp_bar.addWidget(make_btn("Settle & Pay", "SuccessBtn", self._settle_partner, icon_name="cash"))
+        cp_bar.addWidget(make_btn("Settle && Pay", "SuccessBtn", self._settle_partner, icon_name="cash"))
         lcp.addLayout(cp_bar)
         self.cp_tbl = make_table(
             ["Partner Name", "Phone", "Commission %", "UPI ID", "Pending Payout", "Total Paid", "Status"],
@@ -756,9 +751,8 @@ class SuppliersModule(QWidget):
 
     def _apply_feature_flags(self):
         feats = resolve_features()
-        idx = self.tabs.indexOf(self._auto_reorder_tab)
-        if idx >= 0:
-            self.tabs.setTabVisible(idx, bool(feats.get("auto_reorder", True)))
+        if hasattr(self, "_auto_reorder_btn"):
+            self._auto_reorder_btn.setVisible(bool(feats.get("auto_reorder", True)))
         p_idx = self.tabs.indexOf(self._partner_tab)
         if p_idx >= 0:
             self.tabs.setTabVisible(p_idx, bool(feats.get("consignment_partners", False)))
@@ -838,24 +832,49 @@ class SuppliersModule(QWidget):
     def _on_auto_vendors(self, data):
         rows = (data or {}).get("vendors") if isinstance(data, dict) else []
         self._auto_vendors = list(rows or [])
-        self.auto_tbl.setUpdatesEnabled(False)
-        try:
-            self.auto_tbl.setRowCount(len(self._auto_vendors))
-            for i, v in enumerate(self._auto_vendors):
-                set_cell(self.auto_tbl, i, 0, v.get("vendor_name") or v.get("name") or "—", bold=True, user_data=v)
-                set_cell(self.auto_tbl, i, 1, str(v.get("low_stock_count") or len(v.get("items") or [])), align_right=True)
-                set_cell(self.auto_tbl, i, 2, str(v.get("oos_count") or 0), align_right=True, color="#DC2626")
-                set_cell(self.auto_tbl, i, 3, "Ready for Auto PO")
-        finally:
-            self.auto_tbl.setUpdatesEnabled(True)
+        if hasattr(self, "_auto_reorder_btn"):
+            n = len(self._auto_vendors)
+            self._auto_reorder_btn.setText(f"Auto-Reorder ({n})" if n else "Auto-Reorder")
 
-    def _run_auto_po(self):
+    def _open_auto_reorder_dialog(self):
+        dlg = FreeDialog(self)
+        dlg.setWindowTitle("Suggested Low-Stock Reorders by Supplier")
+        dlg.resize(700, 460)
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(10)
+        top = QHBoxLayout()
+        top.addWidget(QLabel("Select a supplier below to auto-generate a Draft PO from low-stock items."))
+        top.addStretch()
+        tbl = make_table(["Supplier", "Low Stock Items", "Out of Stock", "Suggested Action"], stretch_cols=[0, 3])
+        top.addWidget(make_table_search(tbl, "Search supplier…"))
+        lay.addLayout(top)
+        tbl.setRowCount(len(self._auto_vendors))
+        for i, v in enumerate(self._auto_vendors):
+            set_cell(tbl, i, 0, v.get("vendor_name") or v.get("name") or "—", bold=True, user_data=v)
+            set_cell(tbl, i, 1, str(v.get("low_stock_count") or len(v.get("items") or [])), align_right=True)
+            set_cell(tbl, i, 2, str(v.get("oos_count") or 0), align_right=True, color="#DC2626")
+            set_cell(tbl, i, 3, "Ready for Auto PO")
+        lay.addWidget(tbl, 1)
+        br = QHBoxLayout()
+        br.addStretch()
+        br.addWidget(make_btn("Close", "", dlg.reject))
+
+        def _trigger():
+            vid = None
+            r = tbl.currentRow()
+            if r >= 0 and tbl.item(r, 0):
+                v = tbl.item(r, 0).data(Qt.ItemDataRole.UserRole) or {}
+                vid = v.get("vendor_id") or v.get("id")
+            dlg.accept()
+            self._run_auto_po(vendor_id=vid)
+
+        br.addWidget(make_btn("Generate Auto PO", "PrimaryBtn", _trigger))
+        lay.addLayout(br)
+        dlg.exec()
+
+    def _run_auto_po(self, vendor_id=None):
         sid = load_config().get("active_store_id")
-        vendor_id = None
-        row = self.auto_tbl.currentRow()
-        if row >= 0 and self.auto_tbl.item(row, 0):
-            v = self.auto_tbl.item(row, 0).data(Qt.ItemDataRole.UserRole) or {}
-            vendor_id = v.get("vendor_id") or v.get("id")
         if not vendor_id and getattr(self, "_auto_vendors", None):
             v0 = self._auto_vendors[0]
             vendor_id = v0.get("vendor_id") or v0.get("id")

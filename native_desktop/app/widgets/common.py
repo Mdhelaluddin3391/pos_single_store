@@ -796,6 +796,28 @@ def make_btn(text: str, object_name: str = "", on_click=None, tooltip: str = "",
     return btn
 
 
+def make_menu_btn(text: str, items: list, object_name: str = "", tooltip: str = "", icon_name: str = "") -> QPushButton:
+    """Clean dropdown action button (e.g. 'More ▾' / 'Tools ▾') to eliminate crowded header toolbars."""
+    btn = make_btn(text, object_name, tooltip=tooltip, icon_name=icon_name)
+    menu = QMenu(btn)
+    menu.setStyleSheet(
+        "QMenu { background: #1E293B; color: #EEF2F6; border: 1px solid #334155; border-radius: 8px; padding: 5px; }"
+        "QMenu::item { padding: 7px 16px; border-radius: 5px; font-size: 12.5px; }"
+        "QMenu::item:selected { background: #334155; color: #FFFFFF; }"
+        "QMenu::separator { height: 1px; background: #334155; margin: 4px 8px; }"
+    )
+    for entry in items:
+        if entry is None:
+            menu.addSeparator()
+            continue
+        lbl, cb = entry[0], entry[1]
+        act = menu.addAction(lbl)
+        if cb:
+            act.triggered.connect(lambda _checked=False, f=cb: f())
+    btn.setMenu(menu)
+    return btn
+
+
 class _UiAlertDialog(FreeDialog):
     """Sleek frameless in-app alert/confirm modal replacing native OS QMessageBox."""
     def __init__(self, anchor, icon, title: str, msg: str, buttons, default_btn=None):

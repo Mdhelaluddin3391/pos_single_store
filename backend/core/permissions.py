@@ -376,12 +376,23 @@ def can_user_edit_selling_price(user, store=None):
     return True
 
 
-def can_user_view_cost(user):
-    """Allows viewing purchase cost, profit, and margin only for ADMIN, CEO, MANAGER, ACCOUNTANT, or superuser."""
+def can_user_view_cost(user, store=None):
+    """Allows viewing purchase cost, profit, and margin for ADMIN, CEO, MANAGER, ACCOUNTANT, or superuser.
+    If store policy explicitly disables hide_cost_from_cashier, cashiers/supervisors may also view cost.
+    """
     if not (user and user.is_authenticated and getattr(user, 'is_active', True)):
         return False
     role = (getattr(user, 'role', '') or '').upper()
-    return bool(getattr(user, 'is_superuser', False) or role in ('ADMIN', 'CEO', 'MANAGER', 'ACCOUNTANT'))
+    if getattr(user, 'is_superuser', False) or role in ('ADMIN', 'CEO', 'MANAGER', 'ACCOUNTANT'):
+        return True
+    target_store = store or getattr(user, 'store', None)
+    tcfg = getattr(target_store, 'terminal_config', None) if target_store else None
+    if isinstance(tcfg, dict):
+        pol = tcfg.get('rbac_policy') if isinstance(tcfg.get('rbac_policy'), dict) else {}
+        gr = pol.get('guardrails') if isinstance(pol.get('guardrails'), dict) else pol
+        if gr.get('hide_cost_from_cashier') is False and role in ('CASHIER', 'STORE_SUPERVISOR', 'INVENTORY_MANAGER', 'EMPLOYEE'):
+            return True
+    return False
 
 
 CANONICAL_ROLE_CAPABILITIES = {

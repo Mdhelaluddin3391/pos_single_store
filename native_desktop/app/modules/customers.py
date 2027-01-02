@@ -38,6 +38,7 @@ from ..widgets.common import (
     confirm,
     copy_to_clipboard,
     make_btn,
+    make_menu_btn,
     make_page_header,
     make_table,
     set_cell,
@@ -683,12 +684,15 @@ class CustomersModule(QWidget):
             "Customers & Pay Later",
             "Credit limits, Pay Later passbooks, due collections & walk-in POS billing directory",
         )
-        actions.addWidget(make_btn("Due Reminders", "", self._reminders_hint, icon_name="alert"))
-        actions.addWidget(make_btn("Bulk Credit Limit", "", self._bulk_set_credit_limit))
-        actions.addWidget(make_btn("Sync Walk-ins", "", self._sync_walkins))
-        actions.addWidget(make_btn("Payment Receipt", "", self._print_payment_receipt, icon_name="receipt"))
-        actions.addWidget(make_btn("Export CSV", "", self._export_credit_csv))
         actions.addWidget(make_btn("Add Credit Customer", "PrimaryBtn", self._add, icon_name="plus"))
+        actions.addWidget(make_menu_btn("More ▾", [
+            ("Print Payment Receipt", self._print_payment_receipt),
+            ("Due Reminders", self._reminders_hint),
+            ("Bulk Set Credit Limit", self._bulk_set_credit_limit),
+            None,
+            ("Export Credit Ledger CSV…", self._export_credit_csv),
+            ("Sync Walk-in Directory", self._sync_walkins),
+        ]))
         actions.addWidget(make_btn("Refresh", "", self.on_show, icon_name="refresh"))
         root.addLayout(hdr)
 

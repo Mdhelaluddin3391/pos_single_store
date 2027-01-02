@@ -3417,7 +3417,7 @@ class PosBillingModule(QWidget):
         lay.addLayout(form)
         br = QHBoxLayout(); br.addStretch()
         br.addWidget(make_btn("Cancel", "", dlg.reject))
-        save_b = make_btn("Create & Add to Bill", "PrimaryBtn", lambda: _submit())
+        save_b = make_btn("Create && Add to Bill", "PrimaryBtn", lambda: _submit())
         br.addWidget(save_b)
         lay.addLayout(br)
 

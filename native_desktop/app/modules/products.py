@@ -47,6 +47,7 @@ from ..widgets.common import (
     FreeDialog,
     confirm,
     make_btn,
+    make_menu_btn,
     make_page_header,
     make_table,
     prompt_text,
@@ -675,14 +676,20 @@ class ProductsModule(QWidget):
             "Clean separation: Master data here · Selling Price in Store Pricing · Stock/Expiry in Inventory & GRN",
         )
         actions.addWidget(make_btn("Add Product", "PrimaryBtn", self._add_item, icon_name="plus"))
-        actions.addWidget(make_btn("Bulk Import CSV…", "", self._open_bulk_import_dialog))
-        actions.addWidget(make_btn("Bulk Reprice…", "", self._open_bulk_reprice_dialog))
-        actions.addWidget(make_btn("Manage GTINs", "", self._manage_gtins, icon_name="barcode"))
-        actions.addWidget(make_btn("Print Sticker", "", self._quick_print_sticker, icon_name="printer"))
-        actions.addWidget(make_btn("Export CSV…", "", self._export_csv))
-        actions.addWidget(make_btn("Edit", "", self._edit_selected))
-        actions.addWidget(make_btn("Archive / Restore", "", self._toggle_archive_selected))
-        actions.addWidget(make_btn("Delete", "DangerBtn", self._delete_selected))
+        actions.addWidget(make_menu_btn("Item Actions ▾", [
+            ("Edit Selected Product", self._edit_selected),
+            ("Manage GTINs / Barcodes", self._manage_gtins),
+            ("Print Barcode Sticker", self._quick_print_sticker),
+            None,
+            ("Archive / Restore Selected", self._toggle_archive_selected),
+            ("Delete Selected Product", self._delete_selected),
+        ]))
+        actions.addWidget(make_menu_btn("Bulk && Export ▾", [
+            ("Bulk Import CSV…", self._open_bulk_import_dialog),
+            ("Bulk Reprice…", self._open_bulk_reprice_dialog),
+            None,
+            ("Export Catalog CSV…", self._export_csv),
+        ]))
         actions.addWidget(make_btn("Refresh", "", lambda: self.on_show(force=True), icon_name="refresh"))
         root.addLayout(hdr)
 

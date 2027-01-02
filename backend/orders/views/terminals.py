@@ -588,7 +588,7 @@ class PosTerminalViewSet(viewsets.ModelViewSet):
             return err
         from warehouse.models import Store
         from saas.entitlements import check_can_create_or_activate_counter
-        from core.audit import record_audit_log
+        from core.utils.audit import record_audit_log
 
         store = Store.objects.filter(id=sid, is_active=True).first()
         if not store:
@@ -701,7 +701,7 @@ class PosTerminalViewSet(viewsets.ModelViewSet):
         cache.delete(fail_key)
 
         from warehouse.models import Store
-        from core.audit import record_audit_log
+        from core.utils.audit import record_audit_log
 
         store = Store.objects.filter(id=meta.get('store_id'), is_active=True).first()
         if not store:

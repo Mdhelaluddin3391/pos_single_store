@@ -33,6 +33,7 @@ from ..widgets.common import (
     confirm,
     make_btn,
     make_kpi_card,
+    make_menu_btn,
     make_page_header,
     make_table,
     set_cell,
@@ -377,13 +378,17 @@ class SalesHistoryModule(QWidget):
             "Immutable POS invoice ledger, discounts, thermal reprint, office invoices & return inspection",
         )
         actions.addWidget(make_btn("Return / Exchange", "PrimaryBtn", self._open_return_wizard, icon_name="refresh"))
-        actions.addWidget(make_btn("Inspect Bill", "", self._inspect_selected_bill))
-        actions.addWidget(make_btn("Void Bill", "DangerBtn", self._void_selected_bill))
-        actions.addWidget(make_btn("Print Invoice", "", self._open_a4_gst, icon_name="receipt"))
-        actions.addWidget(make_btn("View / Reprint", "", self._view_selected, icon_name="printer"))
-        actions.addWidget(make_btn("WhatsApp E-Bill", "", self._whatsapp_selected))
-        actions.addWidget(make_btn("Copy E-Bill Link", "", self._copy_ebill_link))
-        actions.addWidget(make_btn("Export CSV…", "", self._export_csv))
+        actions.addWidget(make_btn("Inspect Bill", "", self._inspect_selected_bill, icon_name="receipt"))
+        actions.addWidget(make_menu_btn("Bill Actions ▾", [
+            ("Print A4 GST Invoice", self._open_a4_gst),
+            ("Reprint Thermal Receipt", self._view_selected),
+            None,
+            ("Send WhatsApp E-Bill", self._whatsapp_selected),
+            ("Copy E-Bill Link", self._copy_ebill_link),
+            None,
+            ("Void / Cancel Selected Bill", self._void_selected_bill),
+            ("Export Bills CSV…", self._export_csv),
+        ]))
         actions.addWidget(make_btn("Refresh", "", self.on_show, icon_name="refresh"))
         root.addLayout(hdr)
 

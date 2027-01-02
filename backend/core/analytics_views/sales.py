@@ -619,7 +619,22 @@ class AnalyticsDiscountsView(AnalyticsBaseAPIView):
 
         delivered_orders = self.get_delivered_orders(start_date, end_date, store_id, channel=channel)
         total_orders = delivered_orders.count()
-        total_revenue = float(delivered_orders.aggregate(t=Sum('total_amount'))['t'] or Decimal('0.00'))
+        gross_delivered_revenue = float(delivered_orders.aggregate(t=Sum('total_amount'))['t'] or Decimal('0.00'))
+        ret_q = CustomerReturnExchange.objects.filter(action='RETURN')
+        if store_id:
+            ret_q = ret_q.filter(order__store_id=store_id)
+        if channel == 'ONLINE':
+            ret_q = ret_q.filter(order__order_type='ONLINE')
+        elif channel in ('POS', 'OFFLINE'):
+            ret_q = ret_q.filter(order__order_type='OFFLINE')
+        if start_date:
+            ret_q = ret_q.filter(created_at__gte=start_date)
+        if end_date:
+            ret_q = ret_q.filter(created_at__lte=end_date)
+        ret_agg = ret_q.aggregate(refund_sum=Sum('refund_amount'), cnt=Count('id'))
+        returns_refund_total = float(ret_agg['refund_sum'] or Decimal('0.00'))
+        returns_count = int(ret_agg['cnt'] or 0)
+        total_revenue = round(max(0.0, gross_delivered_revenue - returns_refund_total), 2)
 
         disc_agg = delivered_orders.aggregate(
             total_disc=Sum('discount_amount'),

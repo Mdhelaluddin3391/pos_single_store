@@ -1216,7 +1216,7 @@ class SettingsModule(QWidget):
             "Finger-friendly sizing, swipe scrolling & non-blocking QWERTY/Numpad. Physical keyboard & barcode guns always work simultaneously.",
             right_widget=kb_open_btn,
         )
-        self.touch_mode_cb = QCheckBox("Enable Touchscreen Mode (larger buttons, inputs & touch scrollbars)")
+        self.touch_mode_cb = QCheckBox("Enable Touchscreen Mode (larger buttons, inputs && touch scrollbars)")
         b_touch.addWidget(self.touch_mode_cb)
 
         self.touch_kb_mode_cb = QComboBox()
@@ -1247,7 +1247,7 @@ class SettingsModule(QWidget):
         )
         ml = QHBoxLayout(master_card)
         ml.setContentsMargins(18, 14, 18, 14)
-        self.wa_enabled_cb = QCheckBox("Enable WhatsApp Auto-Bills & Pay Later Reminders")
+        self.wa_enabled_cb = QCheckBox("Enable WhatsApp Auto-Bills && Pay Later Reminders")
         self.wa_enabled_cb.setStyleSheet("font-size: 13.5px; font-weight: 700; color: #F8FAFC; background: transparent;")
         ml.addWidget(self.wa_enabled_cb, 1)
         ml.addWidget(make_btn("Send Test Message", "", self._test_whatsapp))

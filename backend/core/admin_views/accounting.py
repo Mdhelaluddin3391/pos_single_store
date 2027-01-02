@@ -1495,7 +1495,7 @@ class AdminMonthlyAccountReconciliationViewSet(viewsets.ModelViewSet):
         inb_qs = InboundLog.objects.filter(per_piece_price__gt=0)
         prod_qs = Product.objects.filter(mrp__gt=0)
         if store:
-            ib_qs = ib_qs.filter(Q(store=store) | Q(inventories__store=store)).distinct()
+            ib_qs = ib_qs.filter(Q(inventory__store=store) | Q(tenant_id=store.tenant_id)).distinct()
             inb_qs = inb_qs.filter(store=store)
             if store.tenant_id:
                 prod_qs = prod_qs.filter(Q(tenant_id=store.tenant_id) | Q(tenant__isnull=True))

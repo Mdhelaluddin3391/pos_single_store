@@ -27,6 +27,7 @@ from ..widgets.common import (
     confirm,
     make_btn,
     make_kpi_card,
+    make_menu_btn,
     make_page_header,
     make_table,
     prompt_text,
@@ -252,12 +253,16 @@ class StaffModule(QWidget):
             "Multiple cashiers per store, role access, PIN overrides & immutable audit trail",
         )
         actions.addWidget(make_btn("Add Staff", "PrimaryBtn", self._add, icon_name="plus"))
-        actions.addWidget(make_btn("Edit", "", self._edit))
-        actions.addWidget(make_btn("Reset Password", "", self._reset_password))
-        actions.addWidget(make_btn("Force Logout", "", self._force_logout))
-        actions.addWidget(make_btn("Toggle Active", "", self._toggle_active))
-        actions.addWidget(make_btn("Set PIN", "", self._set_pin, icon_name="shield"))
-        actions.addWidget(make_btn("Delete", "DangerBtn", self._delete))
+        actions.addWidget(make_menu_btn("Member Actions ▾", [
+            ("Edit Selected Member", self._edit),
+            ("Set / Update Manager PIN", self._set_pin),
+            ("Reset Password", self._reset_password),
+            None,
+            ("Force Logout (Revoke Sessions)", self._force_logout),
+            ("Suspend / Reactivate Account", self._toggle_active),
+            None,
+            ("Delete Staff Account", self._delete),
+        ]))
         actions.addWidget(make_btn("Refresh", "", self.on_show, icon_name="refresh"))
         root.addLayout(hdr)
 
@@ -335,7 +340,7 @@ class StaffModule(QWidget):
         self.pol_pin_cost_cb.setChecked(True)
         self.pol_pin_credit_cb = QCheckBox("Require Manager PIN to exceed customer Pay Later credit limit")
         self.pol_pin_credit_cb.setChecked(True)
-        self.pol_hide_cost_cb = QCheckBox("Hide Purchase Cost & Margin columns from Cashiers")
+        self.pol_hide_cost_cb = QCheckBox("Hide Purchase Cost && Margin columns from Cashiers")
         self.pol_hide_cost_cb.setChecked(True)
 
         pol_form.addRow("Max Cashier Self-Discount (%):", self.pol_max_disc_spin)
@@ -479,16 +484,17 @@ class StaffModule(QWidget):
     def _on_rbac_loaded(self, data):
         if not isinstance(data, dict):
             return
-        pol = data.get("policy") if isinstance(data.get("policy"), dict) else data
-        self.pol_max_disc_spin.setValue(float(pol.get("cashier_max_discount_pct") or 10.0))
-        self.pol_writeoff_spin.setValue(int(float(pol.get("stock_writeoff_pin_threshold") or 500)))
+        rp = data.get("rbac_policy") if isinstance(data.get("rbac_policy"), dict) else {}
+        pol = data.get("policy") if isinstance(data.get("policy"), dict) else (rp.get("guardrails") if isinstance(rp.get("guardrails"), dict) else data)
+        self.pol_max_disc_spin.setValue(float(pol.get("cashier_max_discount_pct") if pol.get("cashier_max_discount_pct") is not None else 10.0))
+        self.pol_writeoff_spin.setValue(int(float(pol.get("stock_writeoff_pin_threshold") if pol.get("stock_writeoff_pin_threshold") is not None else 500)))
         self.pol_pin_void_cb.setChecked(bool(pol.get("require_pin_bill_void", True)))
         self.pol_pin_cost_cb.setChecked(bool(pol.get("require_pin_below_cost", True)))
         self.pol_pin_credit_cb.setChecked(bool(pol.get("require_pin_credit_override", True)))
         self.pol_hide_cost_cb.setChecked(bool(pol.get("hide_cost_from_cashier", True)))
 
     def _save_rbac_policy(self):
-        payload = {
+        guardrails = {
             "cashier_max_discount_pct": float(self.pol_max_disc_spin.value()),
             "stock_writeoff_pin_threshold": int(self.pol_writeoff_spin.value()),
             "require_pin_bill_void": self.pol_pin_void_cb.isChecked(),
@@ -496,6 +502,7 @@ class StaffModule(QWidget):
             "require_pin_credit_override": self.pol_pin_credit_cb.isChecked(),
             "hide_cost_from_cashier": self.pol_hide_cost_cb.isChecked(),
         }
+        payload = {"rbac_policy": {"guardrails": guardrails}, **guardrails}
         run_async(
             api.patch,
             on_success=lambda _: show_info(self, "Policy Saved", "Store RBAC permissions and PIN guardrails updated."),
@@ -510,7 +517,12 @@ class StaffModule(QWidget):
         sub = ((load_config().get("user") or {}).get("subscription")) or {}
         max_staff = sub.get("max_staff")
         active_cnt = sum(1 for u in rows if u.get("is_active", True))
-        self.k_total.setText(f"{len(rows)} / {max_staff}" if max_staff else str(len(rows)))
+        if isinstance(max_staff, (int, float)) and int(max_staff) < 0:
+            self.k_total.setText(f"{len(rows)} / ∞")
+        elif max_staff:
+            self.k_total.setText(f"{len(rows)} / {int(max_staff)}")
+        else:
+            self.k_total.setText(str(len(rows)))
         self.k_cashiers.setText(str(sum(1 for u in rows if u.get("role") == "CASHIER" and u.get("is_active", True))))
         self.k_active.setText(str(active_cnt))
         self.k_susp.setText(str(sum(1 for u in rows if not u.get("is_active", True))))

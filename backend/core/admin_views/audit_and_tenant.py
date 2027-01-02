@@ -142,6 +142,25 @@ class AdminRbacPolicyView(APIView):
     """Per-store configurable granular RBAC role & per-user capability overrides stored in Store.terminal_config."""
     permission_classes = [IsAdmin]
 
+    DEFAULT_GUARDRAILS = {
+        'cashier_max_discount_pct': 10.0,
+        'stock_writeoff_pin_threshold': 500,
+        'require_pin_bill_void': True,
+        'require_pin_below_cost': True,
+        'require_pin_credit_override': True,
+        'hide_cost_from_cashier': True,
+    }
+
+    def _build_guardrails(self, policy: dict) -> dict:
+        gr = dict(self.DEFAULT_GUARDRAILS)
+        saved = policy.get('guardrails') if isinstance(policy.get('guardrails'), dict) else {}
+        for k in self.DEFAULT_GUARDRAILS:
+            if k in saved:
+                gr[k] = saved[k]
+            elif k in policy:
+                gr[k] = policy[k]
+        return gr
+
     def get(self, request):
         store_id, err = resolve_authorized_store_id(request)
         if err:
@@ -151,12 +170,16 @@ class AdminRbacPolicyView(APIView):
             return Response({'error': 'Store not found.'}, status=404)
         tcfg = dict(store.terminal_config or {}) if isinstance(store.terminal_config, dict) else {}
         policy = tcfg.get('rbac_policy') if isinstance(tcfg.get('rbac_policy'), dict) else {'roles': {}, 'users': {}}
+        guardrails = self._build_guardrails(policy)
         return Response({
             'store_id': store.id,
             'defaults': CANONICAL_ROLE_CAPABILITIES,
+            'policy': guardrails,
+            **guardrails,
             'rbac_policy': {
                 'roles': policy.get('roles') or {},
                 'users': policy.get('users') or {},
+                'guardrails': guardrails,
             },
         })
 
@@ -167,27 +190,50 @@ class AdminRbacPolicyView(APIView):
         store = Store.objects.filter(id=store_id).first()
         if not store:
             return Response({'error': 'Store not found.'}, status=404)
-        incoming = request.data.get('rbac_policy') if isinstance(request.data, dict) else None
-        if not isinstance(incoming, dict):
-            return Response({'error': 'rbac_policy dict is required.'}, status=400)
+        data = request.data if isinstance(request.data, dict) else {}
+        tcfg = dict(store.terminal_config or {}) if isinstance(store.terminal_config, dict) else {}
+        old_policy = tcfg.get('rbac_policy') if isinstance(tcfg.get('rbac_policy'), dict) else {}
+
+        incoming = data.get('rbac_policy') if isinstance(data.get('rbac_policy'), dict) else None
+        flat_guardrails = {k: data[k] for k in self.DEFAULT_GUARDRAILS if k in data}
+        if incoming is None and not flat_guardrails:
+            return Response({'error': 'rbac_policy dict or guardrail fields required.'}, status=400)
 
         allowed_keys = set(CANONICAL_ROLE_CAPABILITIES['CASHIER'].keys())
-        clean_roles = {}
-        for role_k, rvals in (incoming.get('roles') or {}).items():
-            rk = str(role_k).upper().strip()
-            if rk not in CANONICAL_ROLE_CAPABILITIES or not isinstance(rvals, dict):
-                continue
-            clean_roles[rk] = {k: v for k, v in rvals.items() if k in allowed_keys}
+        clean_roles = dict(old_policy.get('roles') or {})
+        clean_users = dict(old_policy.get('users') or {})
+        guardrails = self._build_guardrails(old_policy)
 
-        clean_users = {}
-        for uid_k, uvals in (incoming.get('users') or {}).items():
-            if not str(uid_k).isdigit() or not isinstance(uvals, dict):
-                continue
-            clean_users[str(uid_k)] = {k: v for k, v in uvals.items() if k in allowed_keys}
+        if isinstance(incoming, dict):
+            if 'roles' in incoming and isinstance(incoming.get('roles'), dict):
+                clean_roles = {}
+                for role_k, rvals in incoming['roles'].items():
+                    rk = str(role_k).upper().strip()
+                    if rk not in CANONICAL_ROLE_CAPABILITIES or not isinstance(rvals, dict):
+                        continue
+                    clean_roles[rk] = {k: v for k, v in rvals.items() if k in allowed_keys}
+            if 'users' in incoming and isinstance(incoming.get('users'), dict):
+                clean_users = {}
+                for uid_k, uvals in incoming['users'].items():
+                    if not str(uid_k).isdigit() or not isinstance(uvals, dict):
+                        continue
+                    clean_users[str(uid_k)] = {k: v for k, v in uvals.items() if k in allowed_keys}
+            inc_gr = incoming.get('guardrails') if isinstance(incoming.get('guardrails'), dict) else incoming
+            for k in self.DEFAULT_GUARDRAILS:
+                if k in inc_gr:
+                    guardrails[k] = inc_gr[k]
 
-        tcfg = dict(store.terminal_config or {}) if isinstance(store.terminal_config, dict) else {}
-        old_policy = tcfg.get('rbac_policy') or {}
-        new_policy = {'roles': clean_roles, 'users': clean_users}
+        for k, v in flat_guardrails.items():
+            guardrails[k] = v
+
+        # Keep Cashier role capability overrides aligned with store guardrails
+        cashier_ovr = dict(clean_roles.get('CASHIER') or {})
+        cashier_ovr['max_discount_pct'] = float(guardrails.get('cashier_max_discount_pct') or 10.0)
+        cashier_ovr['allow_void_bill'] = not bool(guardrails.get('require_pin_bill_void', True))
+        cashier_ovr['allow_credit_limit_override'] = not bool(guardrails.get('require_pin_credit_override', True))
+        clean_roles['CASHIER'] = cashier_ovr
+
+        new_policy = {'roles': clean_roles, 'users': clean_users, 'guardrails': guardrails}
         tcfg['rbac_policy'] = new_policy
         store.terminal_config = tcfg
         store.save(update_fields=['terminal_config'])
@@ -202,7 +248,7 @@ class AdminRbacPolicyView(APIView):
             target_id=str(store.id),
             changes={'old': old_policy, 'new': new_policy},
         )
-        return Response({'store_id': store.id, 'rbac_policy': new_policy})
+        return Response({'store_id': store.id, 'policy': guardrails, **guardrails, 'rbac_policy': new_policy})
 
 
 def _mask_secret(raw):

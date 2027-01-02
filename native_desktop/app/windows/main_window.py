@@ -173,13 +173,23 @@ class _DesktopCanvas(QWidget):
         ic_lay = QHBoxLayout(self.identity_card)
         ic_lay.setContentsMargins(16, 10, 18, 10)
         ic_lay.setSpacing(12)
-        badge = QLabel("E")
+        badge = QLabel()
         badge.setFixedSize(36, 36)
         badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        badge.setStyleSheet(
-            "background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #172B4D, stop:1 #16A34A); "
-            "color: #FFFFFF; border-radius: 10px; font-size: 18px; font-weight: 800;"
-        )
+        icon_path = get_app_icon_path()
+        if icon_path:
+            badge.setPixmap(
+                QPixmap(str(icon_path)).scaled(
+                    36, 36, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+                )
+            )
+            badge.setStyleSheet("background: transparent; border: none;")
+        else:
+            badge.setText("F")
+            badge.setStyleSheet(
+                "background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #0F172A, stop:1 #16A34A); "
+                "color: #FFFFFF; border-radius: 10px; font-size: 18px; font-weight: 800;"
+            )
         ic_lay.addWidget(badge)
         tl = QVBoxLayout()
         tl.setSpacing(1)
@@ -555,7 +565,7 @@ class _MainWindowTitleBar(QFrame):
             )
             ico.setStyleSheet("background: transparent; border: none;")
         else:
-            ico.setText("E")
+            ico.setText("F")
             ico.setAlignment(Qt.AlignmentFlag.AlignCenter)
             ico.setStyleSheet("background: #16A34A; color: #FFF; border-radius: 4px; font-size: 11px; font-weight: 700;")
         lay.addWidget(ico)

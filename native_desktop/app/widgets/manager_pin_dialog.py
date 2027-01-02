@@ -65,7 +65,7 @@ class ManagerPinDialog(FreeDialog):
         btns = QHBoxLayout()
         btns.addStretch()
         self.cancel_btn = make_btn("Cancel", "SecondaryBtn", self.reject)
-        self.ok_btn = make_btn("Verify & Approve", "SuccessBtn", self._verify)
+        self.ok_btn = make_btn("Verify && Approve", "SuccessBtn", self._verify)
         btns.addWidget(self.cancel_btn)
         btns.addWidget(self.ok_btn)
         root.addLayout(btns)

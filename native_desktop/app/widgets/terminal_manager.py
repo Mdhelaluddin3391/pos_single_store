@@ -109,9 +109,10 @@ class TerminalManagerDialog(FreeDialog):
             cfg = load_config()
             my_fp = cfg.get("device_id") or ""
             sub = ((cfg.get("user") or {}).get("subscription")) or {}
-            max_c = int(sub.get("max_counters") or 5)
+            raw_max = sub.get("max_counters")
+            max_c = int(raw_max) if raw_max is not None else 5
             active_c = sum(1 for t in self._terminals if t.get("is_active", True))
-            self.seat_badge.setText(f"Active Counters: {active_c} / {max_c}")
+            self.seat_badge.setText(f"Active Counters: {active_c} / {'∞' if max_c < 0 else max_c}")
 
             self.table.setRowCount(len(self._terminals))
             for i, t in enumerate(self._terminals):

@@ -608,7 +608,7 @@ class LoginWindow(QDialog):
             )
             mini_ico.setStyleSheet("background: transparent; border: none;")
         else:
-            mini_ico.setText("E")
+            mini_ico.setText("F")
             mini_ico.setAlignment(Qt.AlignmentFlag.AlignCenter)
             mini_ico.setStyleSheet("background: #16A34A; color: #FFF; border-radius: 5px; font-weight: 700;")
         tb.addWidget(mini_ico)

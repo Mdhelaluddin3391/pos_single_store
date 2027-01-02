@@ -901,7 +901,7 @@ class StockMovementViewSet(viewsets.ReadOnlyModelViewSet):
 
     def get_queryset(self):
         qs = StockMovement.objects.select_related(
-            'inventory', 'inventory__product', 'inventory__store', 'performed_by'
+            'inventory', 'inventory__product', 'inventory__store', 'inventory__bin', 'performed_by'
         ).order_by('-id')
         sid, err = resolve_authorized_store_id(self.request, allow_global_for_admin=True)
         if err:
@@ -909,6 +909,17 @@ class StockMovementViewSet(viewsets.ReadOnlyModelViewSet):
         if sid:
             qs = qs.filter(inventory__store_id=sid)
         return qs
+
+    def list(self, request, *args, **kwargs):
+        # Fast bounded list when pagination is not configured on this ViewSet
+        qs = self.filter_queryset(self.get_queryset())
+        try:
+            limit = int(request.query_params.get('page_size') or request.query_params.get('limit') or 150)
+            limit = max(1, min(limit, 500))
+        except (TypeError, ValueError):
+            limit = 150
+        serializer = self.get_serializer(qs[:limit], many=True)
+        return Response(serializer.data)
 
 class CycleCountViewSet(viewsets.ModelViewSet):
     serializer_class = CycleCountSerializer
