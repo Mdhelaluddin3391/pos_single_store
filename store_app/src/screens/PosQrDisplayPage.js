@@ -204,7 +204,7 @@ export default function PosQrDisplayPage() {
             {/* QR Code Presentation Card */}
             <View style={styles.qrCard}>
               <Text style={styles.merchantTitle}>
-                {displayState?.payee_name || 'ExiDash Store'}
+                {displayState?.payee_name || 'FinovaPOS Store'}
               </Text>
               <Text style={styles.merchantSubtitle}>Scan with Any UPI App</Text>
 

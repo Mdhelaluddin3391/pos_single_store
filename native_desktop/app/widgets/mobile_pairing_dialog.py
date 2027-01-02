@@ -84,7 +84,7 @@ class MobilePairingDialog(FreeDialog):
         hdr.setStyleSheet("font-size: 17px; font-weight: 800; color: #F1F5F9;")
         hdr_v.addWidget(hdr)
         sub = QLabel(
-            "Open ExiDash Store App on your phone and scan this QR code. "
+            "Open FinovaPOS Store App on your phone and scan this QR code. "
             "Every barcode scanned on your phone goes straight into this POS bill."
         )
         sub.setWordWrap(True)

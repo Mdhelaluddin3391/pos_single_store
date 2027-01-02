@@ -1,4 +1,4 @@
-name: Build & Release ExiDash Store POS (Windows & Linux)
+name: Build & Release FinovaPOS (Windows & Linux)
 
 on:
   workflow_dispatch:
@@ -27,11 +27,11 @@ jobs:
         working-directory: native_desktop
         run: |
           pyinstaller --clean --noconfirm exidash_pos.spec
-          Copy-Item dist\ExiDash-Store-POS-Portable.exe dist\ExiDash-Store-POS-Windows.exe
+          Copy-Item dist\FinovaPOS-Portable.exe dist\FinovaPOS-Windows.exe
       - uses: actions/upload-artifact@v4
         with:
-          name: ExiDash-Store-POS-Windows
-          path: native_desktop/dist/ExiDash-Store-POS-Windows.exe
+          name: FinovaPOS-Windows
+          path: native_desktop/dist/FinovaPOS-Windows.exe
 
   build-linux:
     runs-on: ubuntu-latest
@@ -53,12 +53,12 @@ jobs:
         working-directory: native_desktop
         run: |
           pyinstaller --clean --noconfirm exidash_pos.spec
-          cp dist/ExiDash-Store-POS-Portable dist/ExiDash-Store-POS-Linux
-          chmod +x dist/ExiDash-Store-POS-Linux
+          cp dist/FinovaPOS-Portable dist/FinovaPOS-Linux
+          chmod +x dist/FinovaPOS-Linux
       - uses: actions/upload-artifact@v4
         with:
-          name: ExiDash-Store-POS-Linux
-          path: native_desktop/dist/ExiDash-Store-POS-Linux
+          name: FinovaPOS-Linux
+          path: native_desktop/dist/FinovaPOS-Linux
 
   publish-release:
     if: startsWith(github.ref, 'refs/tags/')
@@ -74,5 +74,5 @@ jobs:
         with:
           generate_release_notes: true
           files: |
-            release-assets/ExiDash-Store-POS-Windows.exe
-            release-assets/ExiDash-Store-POS-Linux
+            release-assets/FinovaPOS-Windows.exe
+            release-assets/FinovaPOS-Linux

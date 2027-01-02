@@ -56,7 +56,7 @@ def generate_logo_escpos(logo_source, paper_width="58mm"):
                 _ctx = _ssl.create_default_context(cafile=_certifi.where())
             except Exception:
                 _ctx = None
-            req = urllib.request.Request(src, headers={"User-Agent": "ExiDash-Thermal/1.0"})
+            req = urllib.request.Request(src, headers={"User-Agent": "FinovaPOS-Thermal/1.0"})
             with urllib.request.urlopen(req, timeout=3, context=_ctx) as resp:
                 raw_bytes = resp.read(2 * 1024 * 1024 + 1)
         elif os.path.isfile(src):
@@ -1230,7 +1230,7 @@ def _send_raw_windows(raw_bytes, printer_name):
     try:
         target = printer_name or win32print.GetDefaultPrinter()
         hprinter = win32print.OpenPrinter(target)
-        win32print.StartDocPrinter(hprinter, 1, ("ExiDash Receipt", None, "RAW"))
+        win32print.StartDocPrinter(hprinter, 1, ("FinovaPOS Receipt", None, "RAW"))
         try:
             win32print.StartPagePrinter(hprinter)
             win32print.WritePrinter(hprinter, raw_bytes)
@@ -1506,7 +1506,7 @@ class ThermalPrintHandler(BaseHTTPRequestHandler):
             is_58_only = is_58mm_printer(default_printer)
             status_data = {
                 "status": "online",
-                "service": "ExiDash Thermal Print Bridge",
+                "service": "FinovaPOS Thermal Print Bridge",
                 "default_printer": default_printer,
                 "available_printers": printers,
                 "supported_widths": ["58mm"] if is_58_only else ["58mm", "80mm"],
@@ -1732,7 +1732,7 @@ class ThermalPrintHandler(BaseHTTPRequestHandler):
 
                 if req_path == "/test-label":
                     raw_bytes, resolved_proto = barcode_labels.build_test_label(
-                        store_name=store_name or "ExiDash Store",
+                        store_name=store_name or "FinovaPOS Store",
                         protocol=protocol,
                         printer_name=active_printer,
                         width_mm=width_mm,

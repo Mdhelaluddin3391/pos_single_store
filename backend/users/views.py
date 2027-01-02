@@ -52,7 +52,7 @@ class LoginView(APIView):
             # Single-Store POS: only authorized Store Companion App staff OTP login is permitted
             if app_type != 'STORE':
                 return Response(
-                    {'error': 'ExiDash Single-Store POS only supports authorized store staff sign-in.'},
+                    {'error': 'FinovaPOS only supports authorized store staff sign-in.'},
                     status=status.HTTP_403_FORBIDDEN,
                 )
             store_app_roles = ['EMPLOYEE', 'STORE_SUPERVISOR', 'INVENTORY_MANAGER', 'CASHIER', 'MANAGER', 'ADMIN', 'CEO']
@@ -60,7 +60,7 @@ class LoginView(APIView):
             if not user or (user.role not in store_app_roles and not user.is_superuser):
                 if user and user.role in ('ACCOUNTANT', 'CATALOG_MANAGER'):
                     return Response(
-                        {'error': 'Desktop-only role (Accountant / Catalog Manager): please sign in via ExiDash Desktop POS.'},
+                        {'error': 'Desktop-only role (Accountant / Catalog Manager): please sign in via FinovaPOS Desktop.'},
                         status=status.HTTP_403_FORBIDDEN
                     )
                 return Response(
@@ -227,7 +227,7 @@ class AdminLoginView(APIView):
         is_standalone_platform_owner = bool(user.is_superuser and getattr(user, 'tenant_id', None) is None)
         if platform_only and not is_standalone_platform_owner:
             return Response(
-                {'error': 'Access denied. This console is reserved strictly for ExiDash Company Platform Owners.'},
+                {'error': 'Access denied. This console is reserved strictly for FinovaPOS Platform Owners.'},
                 status=status.HTTP_403_FORBIDDEN,
             )
         if not platform_only and is_standalone_platform_owner:
@@ -454,7 +454,7 @@ class SetupStatusView(APIView):
 
         google_client_id = (getattr(settings, 'GOOGLE_OAUTH_CLIENT_ID', '') or '').strip()
         return Response({
-            'platform_name': 'ExiDash',
+            'platform_name': 'FinovaPOS',
             'needs_bootstrap': needs_bootstrap,
             'has_stores': has_stores,
             'onboarding_completed': bool(tenant.onboarding_completed) if tenant else False,
@@ -768,7 +768,7 @@ class GoogleAdminLoginView(APIView):
         user = User.objects.filter(email__iexact=ginfo['email']).first()
         if not user:
             return Response(
-                {'error': f'No ExiDash account found for {ginfo["email"]}. Ask your organization admin to add your account first.'},
+                {'error': f'No FinovaPOS account found for {ginfo["email"]}. Ask your store admin to add your account first.'},
                 status=status.HTTP_403_FORBIDDEN,
             )
         if not user.is_active:
@@ -890,7 +890,7 @@ class BootstrapSuperAdminView(APIView):
         if expected_key:
             if not provided_license or not hmac.compare_digest(provided_license, expected_key):
                 return Response(
-                    {'error': 'Invalid activation / license code. Please enter a valid code issued by ExiDash.'},
+                    {'error': 'Invalid activation / license code. Please enter a valid code issued by FinovaPOS.'},
                     status=status.HTTP_403_FORBIDDEN,
                 )
 
@@ -905,7 +905,7 @@ class BootstrapSuperAdminView(APIView):
             )
             if User.objects.filter(Q(is_superuser=True) | Q(role='ADMIN')).exists():
                 return Response(
-                    {'error': 'ExiDash is already initialized. Please sign in with your administrator account.'},
+                    {'error': 'FinovaPOS is already initialized. Please sign in with your administrator account.'},
                     status=status.HTTP_403_FORBIDDEN,
                 )
 
@@ -1534,8 +1534,8 @@ class ForgotPasswordRequestView(APIView):
             from_email = (getattr(settings, 'DEFAULT_FROM_EMAIL', '') or getattr(settings, 'EMAIL_HOST_USER', '') or 'noreply@exidash.com').strip()
             try:
                 send_mail(
-                    'ExiDash — Password reset verification code',
-                    f'Your ExiDash password reset code is: {otp}\n\nThis code expires in 10 minutes. If you did not request this, ignore this email.',
+                    'FinovaPOS — Password reset verification code',
+                    f'Your FinovaPOS password reset code is: {otp}\n\nThis code expires in 10 minutes. If you did not request this, ignore this email.',
                     from_email,
                     [email],
                     fail_silently=False,

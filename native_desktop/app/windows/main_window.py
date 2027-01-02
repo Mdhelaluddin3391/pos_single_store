@@ -184,7 +184,7 @@ class _DesktopCanvas(QWidget):
         tl = QVBoxLayout()
         tl.setSpacing(1)
         self.store_title = QLabel("My Retail Store")
-        self.store_sub = QLabel("ExiDash Desktop")
+        self.store_sub = QLabel("FinovaPOS Desktop")
         tl.addWidget(self.store_title)
         tl.addWidget(self.store_sub)
         ic_lay.addLayout(tl)
@@ -597,7 +597,7 @@ class _MainWindowTitleBar(QFrame):
         lay.addWidget(self.max_btn)
 
         close_btn = QPushButton("×")
-        close_btn.setToolTip("Close ExiDash")
+        close_btn.setToolTip("Close FinovaPOS")
         close_btn.setFixedSize(30, 26)
         close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         close_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -741,8 +741,8 @@ class MainWindow(QMainWindow):
         tb.setContentsMargins(10, 0, 14, 0)
         tb.setSpacing(6)
 
-        # Start / ExiDash Button
-        self.start_btn = QPushButton("  ExiDash")
+        # Start / FinovaPOS Button
+        self.start_btn = QPushButton("  FinovaPOS")
         self.start_btn.setIcon(svg_icon("grid", "#FFFFFF", 16))
         self.start_btn.setIconSize(QSize(16, 16))
         self.start_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -952,7 +952,7 @@ class MainWindow(QMainWindow):
         def _open_wa():
             digits = _re.sub(r"\D+", "", wa_raw)
             if digits:
-                QDesktopServices.openUrl(QUrl(f"https://wa.me/{digits}?text=Hi%20ExiDash%20Team%2C%20please%20help%20me%20with%20live%20video-call%20setup."))
+                QDesktopServices.openUrl(QUrl(f"https://wa.me/{digits}?text=Hi%20FinovaPOS%20Team%2C%20please%20help%20me%20with%20live%20video-call%20setup."))
             else:
                 QDesktopServices.openUrl(QUrl(guide_url))
 
@@ -1706,7 +1706,7 @@ class MainWindow(QMainWindow):
         menu.addAction("Quick Switch Cashier (Ctrl+L)", self._open_quick_switch_lock)
         menu.addAction("My Account && Local Printer", self._open_my_account)
         menu.addAction("Sign Out", self._sign_out)
-        menu.addAction("Quit ExiDash", self.close)
+        menu.addAction("Quit FinovaPOS", self.close)
         pos = self.start_btn.mapToGlobal(self.start_btn.rect().topLeft())
         pos.setY(pos.y() - menu.sizeHint().height() - 6)
         menu.exec(pos)

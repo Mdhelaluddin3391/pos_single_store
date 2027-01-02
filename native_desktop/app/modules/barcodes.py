@@ -772,7 +772,7 @@ class BarcodesModule(QWidget):
         self.pv_size_badge = QLabel("50 × 25 mm · 1-up")
         self.pv_size_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.pv_size_badge.setStyleSheet("font-size: 9px; font-weight: 700; color: #64748B; border: none;")
-        self.pv_store = QLabel(self.store_in.text() or "EXIDASH STORE")
+        self.pv_store = QLabel(self.store_in.text() or "FINOVAPOS STORE")
         self.pv_store.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.pv_store.setStyleSheet("font-size: 9.5px; font-weight: 700; color: #475569; border: none;")
         self.pv_name = QLabel("Select a product to preview")
@@ -1726,7 +1726,7 @@ class BarcodesModule(QWidget):
             self.preview_box.setMinimumHeight(130)
             self.preview_box.setFixedWidth(250)
 
-        self.pv_store.setText((self.store_in.text().strip() or "EXIDASH STORE").upper())
+        self.pv_store.setText((self.store_in.text().strip() or "FINOVAPOS STORE").upper())
         self.pv_name.setText(self.name_in.text().strip() or "Product Name")
         sub = self.subtitle_in.text().strip()
         self.pv_sub.setText(sub)
@@ -2077,7 +2077,7 @@ class BarcodesModule(QWidget):
             self.bpv_code.setText(bc)
             self.bpv_bars.set_code(bc)
             self.bpv_sub.setText(f"Aisle {b.get('aisle') or ''} · Rack {b.get('rack') or ''} · Shelf {b.get('shelf') or ''} · Bin {b.get('bin') or ''}")
-        self.bpv_store.setText(f"{(self.store_in.text().strip() or 'EXIDASH STORE').upper()}  ·  {self.bin_w_spin.value()}×{self.bin_h_spin.value()} mm")
+        self.bpv_store.setText(f"{(self.store_in.text().strip() or 'FINOVAPOS STORE').upper()}  ·  {self.bin_w_spin.value()}×{self.bin_h_spin.value()} mm")
 
     def _open_bulk_bin_gen(self):
         dlg = BulkBinGeneratorDialog(self)

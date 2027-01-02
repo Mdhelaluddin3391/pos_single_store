@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "ExiDash Store",
+    "name": "FinovaPOS Store",
     "slug": "store_app_mobile",
     "version": "1.1.2",
     "orientation": "portrait",
@@ -16,7 +16,7 @@
       "bundleIdentifier": "com.exidash.store",
       "buildNumber": "12",
       "infoPlist": {
-        "NSCameraUsageDescription": "Allow ExiDash Store to access camera to scan barcodes."
+        "NSCameraUsageDescription": "Allow FinovaPOS Store to access camera to scan barcodes."
       }
     },
     "android": {
@@ -41,7 +41,7 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Allow ExiDash Store to access camera to scan barcodes."
+          "cameraPermission": "Allow FinovaPOS Store to access camera to scan barcodes."
         }
       ],
       [

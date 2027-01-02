@@ -302,7 +302,7 @@ def export_store_backup_gz_bytes(store, save_copy: bool = True) -> tuple[str, by
 
     slug = (store.short_code or f'store_{store.id}').strip().lower().replace(' ', '_')
     stamp = timezone.localtime(timezone.now()).strftime('%Y%m%d_%H%M%S')
-    filename = f"exidash_{slug}_backup_{stamp}.json.gz"
+    filename = f"finovapos_{slug}_backup_{stamp}.json.gz"
 
     if save_copy:
         sdir = get_backups_root() / 'stores' / str(store.id)

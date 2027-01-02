@@ -460,7 +460,7 @@ class ServerConfigDialog(FreeDialog):
         lay.setContentsMargins(20, 20, 20, 20)
         lay.setSpacing(12)
 
-        lbl = QLabel("Connect ExiDash Store POS to your cloud or local server.")
+        lbl = QLabel("Connect FinovaPOS to your cloud or local server.")
         lbl.setWordWrap(True)
         lbl.setObjectName("MutedLabel")
         lay.addWidget(lbl)
@@ -566,7 +566,7 @@ class LoginWindow(QDialog):
 
     def __init__(self, parent=None, start_page: str = "welcome"):
         super().__init__(parent)
-        self.setWindowTitle("ExiDash Store POS")
+        self.setWindowTitle("FinovaPOS")
         # Frameless fixed-size launcher — Minimize & Close ONLY (ZERO Maximize on Windows & Linux Wayland/X11!)
         self.setWindowFlags(
             Qt.WindowType.Window
@@ -613,7 +613,7 @@ class LoginWindow(QDialog):
             mini_ico.setStyleSheet("background: #16A34A; color: #FFF; border-radius: 5px; font-weight: 700;")
         tb.addWidget(mini_ico)
 
-        self.hdr_brand_lbl = QLabel("ExiDash Store POS")
+        self.hdr_brand_lbl = QLabel("FinovaPOS")
         self.hdr_brand_lbl.setStyleSheet("color: #F1F5F9; font-size: 13px; font-weight: 600; background: transparent; border: none;")
         tb.addWidget(self.hdr_brand_lbl)
         tb.addStretch(1)
@@ -737,14 +737,15 @@ class LoginWindow(QDialog):
             return
         self._site_cfg = site
         ob = site.get("onboarding_config") if isinstance(site.get("onboarding_config"), dict) else {}
-        brand = str(site.get("brand_name") or "ExiDash").strip()
-        self.hdr_brand_lbl.setText(f"{brand} Store POS")
+        raw_brand = str(site.get("brand_name") or "FinovaPOS").strip()
+        brand = "FinovaPOS" if raw_brand.lower() in ("exidash", "exidash store pos", "") else raw_brand
+        self.hdr_brand_lbl.setText(brand)
 
         badge_txt = str(ob.get("welcome_badge") or "").strip()
         if badge_txt and badge_txt.upper() != "SINGLE-STORE RETAIL OS":
             self.w_badge_lbl.setText(badge_txt)
         greet_txt = str(ob.get("welcome_greeting") or "").strip()
-        if greet_txt and greet_txt.lower() != "welcome to exidash store pos":
+        if greet_txt and greet_txt.lower() not in ("welcome to exidash store pos", "welcome to finovapos"):
             self.w_title_lbl.setText(greet_txt)
         sub_txt = str(ob.get("welcome_subtitle") or "").strip()
         if sub_txt:
@@ -1115,7 +1116,7 @@ class LoginWindow(QDialog):
     def _contact_video_setup(self):
         wa_digits = re.sub(r"\D+", "", self._support_whatsapp or self._support_phone or "")
         if wa_digits:
-            msg = "Hi%20ExiDash%20Team%2C%20I%20need%20help%20setting%20up%20my%20store%20POS%20on%20a%20video%20call."
+            msg = "Hi%20FinovaPOS%20Team%2C%20I%20need%20help%20setting%20up%20my%20store%20POS%20on%20a%20video%20call."
             QDesktopServices.openUrl(QUrl(f"https://wa.me/{wa_digits}?text={msg}"))
             return
         details = []
@@ -1444,7 +1445,7 @@ class LoginWindow(QDialog):
         r4.addLayout(c7, 1); r4.addLayout(c8, 1)
         lay.addLayout(r4)
 
-        self.su_terms = QCheckBox("I agree to the ExiDash Terms of Service && Privacy Policy")
+        self.su_terms = QCheckBox("I agree to the FinovaPOS Terms of Service && Privacy Policy")
         self.su_terms.setStyleSheet("font-size: 11.5px; color: #94A3B8; background: transparent;")
         lay.addWidget(self.su_terms)
 

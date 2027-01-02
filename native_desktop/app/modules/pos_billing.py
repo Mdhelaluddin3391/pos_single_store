@@ -453,7 +453,7 @@ def _detect_scanner_devices() -> tuple[list[str], list[str]]:
 
 
 class ScannerStatusDialog(FreeDialog):
-    """Quick diagnostics dialog listing connected USB/BT scanners & ExiDash Store App status."""
+    """Quick diagnostics dialog listing connected USB/BT scanners & FinovaPOS Store App status."""
     def __init__(self, parent, pos_mod):
         super().__init__(parent)
         self._pos = pos_mod
@@ -478,7 +478,7 @@ class ScannerStatusDialog(FreeDialog):
         self.focus_cb.toggled.connect(lambda on: pos_mod._set_focus_mode(on))
         lay.addWidget(self.focus_cb)
 
-        self.remote_cb = QCheckBox("Listen for live scans from ExiDash Store App (Remote Mobile)")
+        self.remote_cb = QCheckBox("Listen for live scans from FinovaPOS Store App (Remote Mobile)")
         self.remote_cb.setChecked(pos_mod._mobile_scan_enabled)
         self.remote_cb.toggled.connect(lambda on: pos_mod._set_mobile_scan(on))
         lay.addWidget(self.remote_cb)
@@ -506,7 +506,7 @@ class ScannerStatusDialog(FreeDialog):
         sid = load_config().get("active_store_id") or "—"
         sc = (self._pos.active_store or {}).get("short_code") or "—"
         lines = [
-            f"ExiDash Store App (Remote):  {app_state}  (Store #{sid} · Code: {sc})",
+            f"FinovaPOS Store App (Remote):  {app_state}  (Store #{sid} · Code: {sc})",
             f"Dedicated Barcode Gun(s):  {', '.join(ded) if ded else 'None detected by name'}",
             f"External USB HID Reader(s):  {', '.join(hid) if hid else 'Standard keyboard-wedge ready'}",
             f"Last Scan Source:  {last_src}",
@@ -695,7 +695,7 @@ class UpiQrDialog(FreeDialog):
 
         cfg = load_config()
         self.upi_id = str(self.store.get("upi_id") or cfg.get("upi_id") or "").strip()
-        self.store_name = str(self.store.get("name") or cfg.get("receipt_header") or "ExiDash Store").strip()
+        self.store_name = str(self.store.get("name") or cfg.get("receipt_header") or "FinovaPOS Store").strip()
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(20, 18, 20, 18)
@@ -1482,7 +1482,7 @@ class PosBillingModule(QWidget):
         self.empty_title = QLabel("Ready to Scan")
         self.empty_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty_sub = QLabel(
-            "Scan a product barcode with your USB scanner or ExiDash Store App,\n"
+            "Scan a product barcode with your USB scanner or FinovaPOS Store App,\n"
             "or type an item name in the search bar above.\n"
             "Scan items to add them directly to the bill."
         )

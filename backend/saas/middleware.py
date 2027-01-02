@@ -122,7 +122,7 @@ class TenantSubscriptionMiddleware:
                     if not sub:
                         return JsonResponse(
                             {
-                                'error': 'No active ExiDash subscription found for your store. Please activate a plan in Settings → Plan & billing.',
+                                'error': 'No active FinovaPOS subscription found for your store. Please activate a plan in Settings → Plan & billing.',
                                 'code': 'SUBSCRIPTION_LOCKED',
                                 'reason': 'NO_SUBSCRIPTION',
                             },
@@ -132,7 +132,7 @@ class TenantSubscriptionMiddleware:
                     if not sub.tenant.is_active or sub.status in ('SUSPENDED', 'PAST_DUE'):
                         return JsonResponse(
                             {
-                                'error': 'Your ExiDash workspace is suspended or past due. Please renew in Settings → Plan & billing or contact Support.',
+                                'error': 'Your FinovaPOS workspace is suspended or past due. Please renew in Settings → Plan & billing or contact Support.',
                                 'code': 'SUBSCRIPTION_LOCKED',
                                 'reason': sub.status if sub.status in ('SUSPENDED', 'PAST_DUE') else 'SUSPENDED',
                             },

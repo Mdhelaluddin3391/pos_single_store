@@ -599,7 +599,7 @@ class StaffModule(QWidget):
             AuditLogDetailDialog(self, entry).exec()
 
     def _export_logs_csv(self):
-        path, _ = QFileDialog.getSaveFileName(self, "Export Audit Logs CSV", "exidash_audit_logs.csv", "CSV Files (*.csv)")
+        path, _ = QFileDialog.getSaveFileName(self, "Export Audit Logs CSV", "finovapos_audit_logs.csv", "CSV Files (*.csv)")
         if not path:
             return
         try:

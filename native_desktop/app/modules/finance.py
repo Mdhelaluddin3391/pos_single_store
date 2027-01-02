@@ -2040,7 +2040,7 @@ class FinanceModule(QWidget):
             data = api.download_bytes(f"/admin/monthly-reconciliations/{rid}/export_excel/")
             out_dir = get_app_data_dir() / "exports"
             out_dir.mkdir(parents=True, exist_ok=True)
-            out_path = out_dir / f"ExiDash_Reconciliation_{ym}.xlsx"
+            out_path = out_dir / f"FinovaPOS_Reconciliation_{ym}.xlsx"
             out_path.write_bytes(data)
             return str(out_path)
 
@@ -2227,7 +2227,7 @@ class FinanceModule(QWidget):
             summary_cards=summary_cards,
             columns=columns or ["Section", "Details"],
             rows=rows or [[tab_title, "No tabular records currently visible on this tab."]],
-            default_filename=f"ExiDash_{safe_fn}_Statement.pdf",
+            default_filename=f"FinovaPOS_{safe_fn}_Statement.pdf",
             parent=self,
         )
 

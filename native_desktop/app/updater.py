@@ -1,4 +1,4 @@
-"""Lightweight GitHub Releases version check for ExiDash Store POS Desktop."""
+"""Lightweight GitHub Releases version check for FinovaPOS Desktop."""
 from __future__ import annotations
 
 import platform
@@ -23,7 +23,7 @@ def check_for_updates(timeout: float = 8.0) -> dict:
     """Query GitHub Releases API and compare latest tag against APP_VERSION."""
     headers = {
         "Accept": "application/vnd.github+json",
-        "User-Agent": f"ExiDash-Store-POS/{APP_VERSION}",
+        "User-Agent": f"FinovaPOS/{APP_VERSION}",
     }
     resp = httpx.get(RELEASES_API_URL, headers=headers, timeout=timeout, follow_redirects=True)
     if resp.status_code != 200:
@@ -46,7 +46,7 @@ def check_for_updates(timeout: float = 8.0) -> dict:
         if is_win and (name.endswith(".exe") or name.endswith(".msi")):
             download_url = url
             break
-        if (not is_win) and (name.endswith(".deb") or name.endswith(".appimage") or name.endswith(".tar.gz")):
+        if (not is_win) and (name.endswith("-linux") or name.endswith(".deb") or name.endswith(".appimage") or name.endswith(".tar.gz")):
             download_url = url
             break
 

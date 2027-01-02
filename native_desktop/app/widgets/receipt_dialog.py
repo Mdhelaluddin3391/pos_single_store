@@ -293,7 +293,7 @@ class ThermalReceiptPreview(QFrame):
             **raw_flags,
         }
 
-        store_name = st.get("pos_display_name") or st.get("name") or cfg.get("receipt_header") or "ExiDash Store"
+        store_name = st.get("pos_display_name") or st.get("name") or cfg.get("receipt_header") or "FinovaPOS Store"
         addr = st.get("address") or ""
         phone = st.get("support_phone") or ""
         gstin = (st.get("gstin") or "").strip().upper()
@@ -537,7 +537,7 @@ class ThermalReceiptPreview(QFrame):
 
 def format_receipt_text(order: dict, store: dict | None = None) -> str:
     cfg = load_config()
-    store_name = (store or {}).get("name") or cfg.get("receipt_header") or "ExiDash Store"
+    store_name = (store or {}).get("name") or cfg.get("receipt_header") or "FinovaPOS Store"
     addr = (store or {}).get("address") or ""
     gstin = (store or {}).get("gstin") or ""
     inv = order.get("invoice_number") or order.get("order_number") or order.get("id") or "BILL"

@@ -708,7 +708,7 @@ class SalesHistoryModule(QWidget):
         webbrowser.open(wa)
 
     def _export_csv(self):
-        path, _ = QFileDialog.getSaveFileName(self, "Export Matching Bills CSV", "exidash_sales_bills.csv", "CSV Files (*.csv)")
+        path, _ = QFileDialog.getSaveFileName(self, "Export Matching Bills CSV", "finovapos_sales_bills.csv", "CSV Files (*.csv)")
         if not path:
             return
         params = self._build_filter_params(1, 5000)

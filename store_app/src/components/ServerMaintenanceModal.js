@@ -353,7 +353,7 @@ export default function ServerMaintenanceModal() {
             <View style={styles.bottomBadge}>
               <ShieldCheck size={14} color="#64748B" style={{ marginRight: 6 }} />
               <Text style={styles.bottomBadgeText}>
-                ExiDash Store Ops System · Barcode scans & session are protected
+                FinovaPOS Store Ops System · Barcode scans & session are protected
               </Text>
             </View>
           </ScrollView>

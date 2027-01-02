@@ -3,7 +3,7 @@ import { View, Text, StyleSheet, Animated } from 'react-native';
 import { PackageSearch } from 'lucide-react-native';
 
 const TAGS = [
-  "Precision in Every Pick.",
+  "Precision in Every Bill.",
   "Your Store, Connected.",
   "Fast. Accurate. Reliable.",
   "Mastering the Inventory."
@@ -39,8 +39,8 @@ export default function SplashScreen() {
           <PackageSearch size={64} color="#4ADE80" strokeWidth={2.5} />
         </View>
         <Text style={styles.brandName}>
-          <Text style={{ color: '#FFFFFF' }}>ExiDash </Text>
-          <Text style={{ color: '#4ADE80' }}>Store</Text>
+          <Text style={{ color: '#FFFFFF' }}>Finova</Text>
+          <Text style={{ color: '#4ADE80' }}>POS</Text>
         </Text>
         <Text style={styles.tagline}>{randomTag}</Text>
       </Animated.View>

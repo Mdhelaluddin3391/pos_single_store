@@ -43,7 +43,7 @@ export default function SettingsPage({ navigation }) {
   const handleLogoutPress = () => {
     Alert.alert(
       'Log Out',
-      'Are you sure you want to log out of ExiDash Store on this device?',
+      'Are you sure you want to log out of FinovaPOS Store on this device?',
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -425,7 +425,7 @@ export default function SettingsPage({ navigation }) {
 
         {/* Footer Info */}
         <View className="items-center pb-8">
-          <Text className="text-gray-600 text-xs font-medium">ExiDash Store Ops • v{Constants.expoConfig?.version || '1.1.0'}</Text>
+          <Text className="text-gray-600 text-xs font-medium">FinovaPOS Store Ops • v{Constants.expoConfig?.version || '1.1.0'}</Text>
         </View>
 
       </ScrollView>

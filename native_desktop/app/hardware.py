@@ -347,7 +347,7 @@ def test_pole_display(port: str | None = None, protocol: str | None = None, baud
     p = extract_printer_target(port or cfg.get("pole_display_port") or "")
     proto = str(protocol or cfg.get("pole_display_protocol") or "escpos")
     baud = int(baudrate or cfg.get("pole_display_baud") or 9600)
-    store_nm = str(cfg.get("receipt_header") or "EXIDASH POS")
+    store_nm = str(cfg.get("receipt_header") or "FINOVAPOS")
     return hw_pole.show_welcome(store_nm, port=p, protocol=proto, baudrate=baud)
 
 
@@ -417,7 +417,7 @@ def print_test_receipt(
         "bill_template": cfg.get("bill_template") or "CLASSIC_THERMAL",
         "bill_config": cfg.get("bill_config") if isinstance(cfg.get("bill_config"), dict) else {},
         "return_policy_text": cfg.get("return_policy_text") or "",
-        "receipt_footer": cfg.get("receipt_footer") or "Hardware OK - ExiDash POS",
+        "receipt_footer": cfg.get("receipt_footer") or "Hardware OK - FinovaPOS",
     }
     return print_receipt_direct(
         sample_order,
@@ -512,7 +512,7 @@ def print_test_label(
     try:
         eff_proto = protocol if (protocol and str(protocol).lower() != "auto") else (cfg.get("label_protocol") or "auto")
         raw, used_proto = barcode_labels.build_test_label(
-            store_name=store_name or cfg.get("receipt_header") or "ExiDash Store",
+            store_name=store_name or cfg.get("receipt_header") or "FinovaPOS Store",
             protocol=eff_proto,
             printer_name=p_name or "",
             width_mm=width_mm,

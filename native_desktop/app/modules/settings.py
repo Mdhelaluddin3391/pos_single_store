@@ -1091,12 +1091,12 @@ class SettingsModule(QWidget):
         # Card 2: Mobile Barcode Scanner
         pair_btn = make_btn("Connect Phone Scanner (QR)", "PrimaryBtn", lambda: MobilePairingDialog(self).exec())
         c_mob, b_mob = _make_card(
-            "Mobile Barcode Scanner (ExiDash Store App)",
+            "Mobile Barcode Scanner (FinovaPOS Store App)",
             "Turn any employee Android phone into a live wireless barcode gun — USB/Bluetooth guns work automatically.",
             right_widget=pair_btn,
         )
         self.pair_badge = QLabel(
-            "Open ExiDash Store App on your phone and scan the QR code to pair it with this counter."
+            "Open FinovaPOS Store App on your phone and scan the QR code to pair it with this counter."
         )
         self.pair_badge.setWordWrap(True)
         self.pair_badge.setStyleSheet("font-size: 12px; color: #CBD5E1; background: transparent;")
@@ -2287,7 +2287,7 @@ class SettingsModule(QWidget):
 
     def _update_pair_badge(self):
         self.pair_badge.setText(
-            "Open ExiDash Store App on your phone and scan the QR code to connect it as your wireless barcode scanner."
+            "Open FinovaPOS Store App on your phone and scan the QR code to connect it as your wireless barcode scanner."
         )
 
     def _update_printer_status_pills(self):
@@ -2565,7 +2565,7 @@ class SettingsModule(QWidget):
         from pathlib import Path
 
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        default_name = str(Path.home() / f"exidash_store_backup_{stamp}.json.gz")
+        default_name = str(Path.home() / f"finovapos_store_backup_{stamp}.json.gz")
         out_path, _ = QFileDialog.getSaveFileName(
             self,
             "Save Full Store Backup",
@@ -2603,7 +2603,7 @@ class SettingsModule(QWidget):
             show_error(self, "Local DB Not Found", f"No local offline database found at:\n{src}")
             return
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        default_name = str(Path.home() / f"exidash_offline_db_{stamp}.db")
+        default_name = str(Path.home() / f"finovapos_offline_db_{stamp}.db")
         out_path, _ = QFileDialog.getSaveFileName(
             self,
             "Save Local Offline SQLite Backup",
@@ -2732,7 +2732,7 @@ class SettingsModule(QWidget):
                 show_info(
                     self,
                     "Up to Date",
-                    f"You are running the latest version of ExiDash Store POS (v{info['current_version']}).",
+                    f"You are running the latest version of FinovaPOS (v{info['current_version']}).",
                 )
 
         def _err(m):
@@ -2755,7 +2755,7 @@ class SettingsModule(QWidget):
         out_path, _ = QFileDialog.getSaveFileName(
             self,
             "Save Support Diagnostics Bundle",
-            str(Path.home() / f"exidash_diagnostics_{stamp}.zip"),
+            str(Path.home() / f"finovapos_diagnostics_{stamp}.zip"),
             "ZIP Archive (*.zip)",
         )
         if not out_path:

@@ -763,14 +763,14 @@ def build_apparel_hangtag(tag, protocol='auto', printer_name='', width_mm=50, he
     return build_escpos_labels(mapped, paper_width=paper_width, store_name=tag.get('store_name') or ''), 'escpos'
 
 
-def build_test_label(store_name='ExiDash Store', protocol='auto', printer_name='', width_mm=50, height_mm=25, paper_width='58mm'):
+def build_test_label(store_name='FinovaPOS Store', protocol='auto', printer_name='', width_mm=50, height_mm=25, paper_width='58mm'):
     sample = [{
         'name': 'Test Barcode Sticker',
         'barcode': '8901234567890',
         'mrp': 199,
         'selling_price': 149,
         'qty': 1,
-        'store_name': store_name or 'ExiDash Store',
+        'store_name': store_name or 'FinovaPOS Store',
     }]
     return build_barcode_labels(
         sample,

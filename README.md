@@ -1,8 +1,8 @@
-# ExiDash Single-Store Retail POS SaaS (`pos_single_store/`)
+# FinovaPOS Single-Store Retail POS SaaS (`pos_single_store/`)
 
 Enterprise **Offline-First Single-Store Retail POS & Inventory SaaS** built for **Windows & Linux** desktop workstations + **Android Store Companion App**, powered by a dedicated **Django / DRF / PostgreSQL / Redis** subscription backend.
 
-> **Product Scope (For Engineers):** ExiDash is strictly a **Single-Store In-Shop Retail POS & Back-Office Software** (no online delivery, no dark-store fulfillment, no rider fleet).
+> **Product Scope (For Engineers):** FinovaPOS is strictly a **Single-Store In-Shop Retail POS & Back-Office Software** (no online delivery, no dark-store fulfillment, no rider fleet).
 
 ---
 

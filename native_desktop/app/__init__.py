@@ -1,10 +1,10 @@
-"""ExiDash Store POS — Pure Native Python + Qt 6 (PySide6) Desktop Software."""
+"""FinovaPOS — Pure Native Python + Qt 6 (PySide6) Retail POS Desktop Software."""
 import sys
 from pathlib import Path
 
-__version__ = "1.0.19"
+__version__ = "1.0.20"
 APP_VERSION = __version__
-APP_NAME = "ExiDash Store POS"
+APP_NAME = "FinovaPOS"
 
 
 def get_asset_path(filename: str) -> Path | None:

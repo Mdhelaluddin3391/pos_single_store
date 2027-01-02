@@ -1348,7 +1348,7 @@ class ReportsModule(QWidget):
         if not tbl:
             return
         name = self.tabs.tabText(idx).lower().replace(" ", "_").replace("&&", "and").replace("&", "and")
-        _export_table_csv(self, tbl, f"exidash_{name}.csv")
+        _export_table_csv(self, tbl, f"finovapos_{name}.csv")
 
     def _download_selected_ca_report(self):
         row = self.report_catalog_tbl.currentRow()
@@ -1360,11 +1360,11 @@ class ReportsModule(QWidget):
 
     def _download_ca_report_type(self, rtype: str):
         if rtype == "ca_excel":
-            default_fn, ffilter = "exidash_ca_audit_pack.xlsx", "Excel Workbook (*.xlsx);;ZIP Archive (*.zip)"
+            default_fn, ffilter = "finovapos_ca_audit_pack.xlsx", "Excel Workbook (*.xlsx);;ZIP Archive (*.zip)"
         elif rtype == "tally_xml":
-            default_fn, ffilter = "exidash_tally_vouchers.xml", "Tally XML (*.xml)"
+            default_fn, ffilter = "finovapos_tally_vouchers.xml", "Tally XML (*.xml)"
         else:
-            default_fn, ffilter = f"exidash_{rtype}_report.csv", "CSV Files (*.csv)"
+            default_fn, ffilter = f"finovapos_{rtype}_report.csv", "CSV Files (*.csv)"
         path, _ = QFileDialog.getSaveFileName(self, "Save Enterprise Export", default_fn, ffilter)
         if not path:
             return
@@ -1414,7 +1414,7 @@ class ReportsModule(QWidget):
             summary_cards=summary_cards,
             columns=columns,
             rows=rows,
-            default_filename=f"ExiDash_{safe_name}.pdf",
+            default_filename=f"FinovaPOS_{safe_name}.pdf",
             orientation="landscape" if len(columns) >= 7 else "portrait",
             parent=self,
         )

@@ -495,7 +495,7 @@ class AnalyticsExportView(AnalyticsBaseAPIView):
                     b['skus_count'],
                     f"{b['market_share_pct']:.2f}%",
                 ])
-            filename = f"ExiDash_Brands_Report_{date_suffix}.csv"
+            filename = f"FinovaPOS_Brands_Report_{date_suffix}.csv"
 
         elif export_type == 'categories':
             view = AnalyticsCategoriesView()
@@ -516,7 +516,7 @@ class AnalyticsExportView(AnalyticsBaseAPIView):
                     c['skus_count'],
                     f"{c['share_pct']:.2f}%",
                 ])
-            filename = f"ExiDash_Categories_Report_{date_suffix}.csv"
+            filename = f"FinovaPOS_Categories_Report_{date_suffix}.csv"
 
         elif export_type == 'skus':
             view = AnalyticsSKUsView()
@@ -544,7 +544,7 @@ class AnalyticsExportView(AnalyticsBaseAPIView):
                     s['doi_days'],
                     s['status'],
                 ])
-            filename = f"ExiDash_SKU_Economics_{date_suffix}.csv"
+            filename = f"FinovaPOS_SKU_Economics_{date_suffix}.csv"
 
         elif export_type == 'vendors':
             view = AnalyticsVendorsView()
@@ -569,7 +569,7 @@ class AnalyticsExportView(AnalyticsBaseAPIView):
                     f"{v['settled_payout']:.2f}",
                     v['suggested_next_batch_units'],
                 ])
-            filename = f"ExiDash_Vendor_Performance_{date_suffix}.csv"
+            filename = f"FinovaPOS_Vendor_Performance_{date_suffix}.csv"
 
         elif export_type == 'accounting':
             view = AnalyticsAccountingView()
@@ -587,7 +587,7 @@ class AnalyticsExportView(AnalyticsBaseAPIView):
             turnover = ledger.get('turnover', {})
             for k, val in turnover.items():
                 writer.writerow([k.replace('_', ' ').title(), 'P&L Turnover', f"{val:.2f}"])
-            filename = f"ExiDash_Accounting_Ledger_{date_suffix}.csv"
+            filename = f"FinovaPOS_Accounting_Ledger_{date_suffix}.csv"
 
         elif export_type == 'discounts':
             view = AnalyticsDiscountsView()
@@ -610,7 +610,7 @@ class AnalyticsExportView(AnalyticsBaseAPIView):
                     o['order_type'],
                     o['created_at'] or '',
                 ])
-            filename = f"ExiDash_Discounts_Loyalty_Report_{date_suffix}.csv"
+            filename = f"FinovaPOS_Discounts_Loyalty_Report_{date_suffix}.csv"
 
         elif export_type == 'gst':
             from .reports import AnalyticsGstReportView
@@ -624,7 +624,7 @@ class AnalyticsExportView(AnalyticsBaseAPIView):
                     f"{s['taxable_value']:.2f}", f"{s['cgst_amount']:.2f}",
                     f"{s['sgst_amount']:.2f}", f"{s['total_gst']:.2f}", f"{s['gross_value']:.2f}",
                 ])
-            filename = f"ExiDash_GST_HSN_Report_{date_suffix}.csv"
+            filename = f"FinovaPOS_GST_HSN_Report_{date_suffix}.csv"
 
         elif export_type == 'customers':
             from .reports import AnalyticsCustomersReportView
@@ -637,7 +637,7 @@ class AnalyticsExportView(AnalyticsBaseAPIView):
                     c['name'], c['phone'], c['orders'],
                     f"{c['total_spend']:.2f}", f"{c['aov']:.2f}", c['last_order'],
                 ])
-            filename = f"ExiDash_Customers_Report_{date_suffix}.csv"
+            filename = f"FinovaPOS_Customers_Report_{date_suffix}.csv"
 
         elif export_type == 'inventory':
             from .reports import AnalyticsInventoryHealthView
@@ -649,7 +649,7 @@ class AnalyticsExportView(AnalyticsBaseAPIView):
                 writer.writerow(['DEAD_STOCK', d['name'], d['sku'], '-', d['on_hand'], f"{d['tied_up_value']:.2f}"])
             for e in res.data.get('expiring_items', []):
                 writer.writerow([f"EXPIRY_{e['bucket'].upper()}", e['product_name'], e['batch_number'], e['expiry_date'], e['qty'], f"{e['value']:.2f}"])
-            filename = f"ExiDash_Inventory_Health_{date_suffix}.csv"
+            filename = f"FinovaPOS_Inventory_Health_{date_suffix}.csv"
 
         elif export_type == 'gstr1_b2cs':
             from .reports import AnalyticsGstReportView
@@ -663,7 +663,7 @@ class AnalyticsExportView(AnalyticsBaseAPIView):
                     f"{s['cgst_amount']:.2f}", f"{s['sgst_amount']:.2f}",
                     f"{s['total_gst']:.2f}", f"{s['gross_value']:.2f}",
                 ])
-            filename = f"ExiDash_GSTR1_B2CS_{date_suffix}.csv"
+            filename = f"FinovaPOS_GSTR1_B2CS_{date_suffix}.csv"
 
         elif export_type == 'stock_ownership':
             from .reports import AnalyticsInventoryHealthView
@@ -682,7 +682,7 @@ class AnalyticsExportView(AnalyticsBaseAPIView):
                     f"{r['commission_rate_pct']:.2f}%", f"{r['period_sales']:.2f}",
                     f"{r['commission_earned']:.2f}", f"{r['pending_payable']:.2f}",
                 ])
-            filename = f"ExiDash_Stock_Ownership_Valuation_{date_suffix}.csv"
+            filename = f"FinovaPOS_Stock_Ownership_Valuation_{date_suffix}.csv"
 
         elif export_type == 'pay_later':
             from .reports import AnalyticsCustomersReportView
@@ -705,7 +705,7 @@ class AnalyticsExportView(AnalyticsBaseAPIView):
                 writer.writerow(['CUSTOMER_DUE', c['name'], c['phone'], f"{float(c['total_due'] or 0):.2f}", lim_s, f"Age: {c.get('age_days') or '-'}d"])
             for col in res.data.get('recent_pay_later_collections', []):
                 writer.writerow(['RECOVERY', col['customer_name'], f"{col['phone']} ({col['mode']})", f"{float(col['amount'] or 0):.2f}", '-', f"{str(col.get('date') or '')[:10]} {col.get('description') or ''}"])
-            filename = f"ExiDash_Pay_Later_Credit_Statement_{date_suffix}.csv"
+            filename = f"FinovaPOS_Pay_Later_Credit_Statement_{date_suffix}.csv"
 
         elif export_type == 'abc':
             from .reports import AnalyticsInventoryHealthView
@@ -715,7 +715,7 @@ class AnalyticsExportView(AnalyticsBaseAPIView):
             writer.writerow(['Class', 'Product Name', 'Revenue (Rs.)', 'Share (%)', 'Cumulative (%)'])
             for r in res.data.get('abc_classification', []):
                 writer.writerow([r['abc_class'], r['name'], f"{r['revenue']:.2f}", f"{r['share_pct']:.2f}%", f"{r['cumulative_pct']:.2f}%"])
-            filename = f"ExiDash_ABC_Pareto_{date_suffix}.csv"
+            filename = f"FinovaPOS_ABC_Pareto_{date_suffix}.csv"
 
         elif export_type == 'tally_xml':
             from xml.sax.saxutils import escape as xml_esc
@@ -724,7 +724,7 @@ class AnalyticsExportView(AnalyticsBaseAPIView):
             view.request = request
             res = view.get(request)
             invs = res.data.get('invoice_register', [])
-            store_name = 'ExiDash Store'
+            store_name = 'FinovaPOS Store'
             if store_id:
                 st_obj = Store.objects.filter(id=store_id).first()
                 if st_obj:
@@ -756,7 +756,7 @@ class AnalyticsExportView(AnalyticsBaseAPIView):
                 f"</REQUESTDESC><REQUESTDATA>{''.join(vouchers)}</REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>"
             )
             resp = HttpResponse(xml_body, content_type='application/xml; charset=utf-8')
-            resp['Content-Disposition'] = f'attachment; filename="ExiDash_Tally_Prime_{date_suffix}.xml"'
+            resp['Content-Disposition'] = f'attachment; filename="FinovaPOS_Tally_Prime_{date_suffix}.xml"'
             return resp
 
         elif export_type == 'ca_excel':
@@ -820,7 +820,7 @@ class AnalyticsExportView(AnalyticsBaseAPIView):
                 buf = io.BytesIO()
                 wb.save(buf)
                 resp = HttpResponse(buf.getvalue(), content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-                resp['Content-Disposition'] = f'attachment; filename="ExiDash_CA_Audit_Pack_{date_suffix}.xlsx"'
+                resp['Content-Disposition'] = f'attachment; filename="FinovaPOS_CA_Audit_Pack_{date_suffix}.xlsx"'
                 return resp
             except ImportError:
                 import zipfile
@@ -836,7 +836,7 @@ class AnalyticsExportView(AnalyticsBaseAPIView):
                     zf.writestr('03_GSTR1_B2CS.csv', _csv_str(['GST%', 'Taxable', 'CGST', 'SGST', 'Total GST', 'Gross'], [[s['gst_rate'], s['taxable_value'], s['cgst_amount'], s['sgst_amount'], s['total_gst'], s['gross_value']] for s in gst_d.get('b2cs_slabs', [])]))
                     zf.writestr('04_Tax_Invoices.csv', _csv_str(['Invoice#', 'Date', 'Customer', 'Taxable', 'CGST', 'SGST', 'Total'], [[iv['invoice_number'], iv['date'][:10], iv['customer_name'], iv['taxable_value'], iv['cgst_amount'], iv['sgst_amount'], iv['total_amount']] for iv in gst_d.get('invoice_register', [])]))
                 resp = HttpResponse(zbuf.getvalue(), content_type='application/zip')
-                resp['Content-Disposition'] = f'attachment; filename="ExiDash_CA_Audit_Pack_{date_suffix}.zip"'
+                resp['Content-Disposition'] = f'attachment; filename="FinovaPOS_CA_Audit_Pack_{date_suffix}.zip"'
                 return resp
 
         elif export_type == 'operations':
@@ -850,7 +850,7 @@ class AnalyticsExportView(AnalyticsBaseAPIView):
                     c['name'], c['bills'], f"{c['revenue']:.2f}",
                     f"{c['discounts']:.2f}", f"{c['aov']:.2f}", c['shifts'],
                 ])
-            filename = f"ExiDash_Operations_Report_{date_suffix}.csv"
+            filename = f"FinovaPOS_Operations_Report_{date_suffix}.csv"
 
         else: # PnL summary
             view = AnalyticsOverviewView()
@@ -858,7 +858,7 @@ class AnalyticsExportView(AnalyticsBaseAPIView):
             res = view.get(request)
             ov = res.data.get('overview', {})
 
-            writer.writerow(['ExiDash Retail P&L Metric', 'Amount (Rs.) / Ratio'])
+            writer.writerow(['FinovaPOS Retail P&L Metric', 'Amount (Rs.) / Ratio'])
             writer.writerow(['Gross Sales Turnover', f"{ov.get('total_revenue', 0.0):.2f}"])
             writer.writerow(['Cost of Goods Sold (COGS)', f"{ov.get('cogs', 0.0):.2f}"])
             writer.writerow(['Gross Profit', f"{ov.get('gross_profit', 0.0):.2f}"])
@@ -876,7 +876,7 @@ class AnalyticsExportView(AnalyticsBaseAPIView):
             writer.writerow(['Total Orders Billed', ov.get('total_orders', 0)])
             writer.writerow(['Total Units Sold', ov.get('total_units_sold', 0)])
             writer.writerow(['Average Order Value (AOV)', f"{ov.get('aov', 0.0):.2f}"])
-            filename = f"ExiDash_PnL_Summary_{date_suffix}.csv"
+            filename = f"FinovaPOS_PnL_Summary_{date_suffix}.csv"
 
         response = HttpResponse(output.getvalue(), content_type='text/csv; charset=utf-8')
         response['Content-Disposition'] = f'attachment; filename="{filename}"'

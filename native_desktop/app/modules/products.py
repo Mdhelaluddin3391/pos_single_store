@@ -1361,7 +1361,7 @@ class ProductsModule(QWidget):
         run_async(api.delete, on_success=lambda _: self.on_show(), on_error=lambda m: show_error(self, "Delete Failed", m), path=f"/pos/items/{item_pk}/")
 
     def _export_csv(self):
-        path, _ = QFileDialog.getSaveFileName(self, "Export Products CSV", "exidash_products.csv", "CSV Files (*.csv)")
+        path, _ = QFileDialog.getSaveFileName(self, "Export Products CSV", "finovapos_products.csv", "CSV Files (*.csv)")
         if not path:
             return
         try:
@@ -1399,7 +1399,7 @@ class ProductsModule(QWidget):
         parsed_valid: list[dict] = []
 
         def _dl_tpl():
-            p, _ = QFileDialog.getSaveFileName(dlg, "Save Template CSV", "exidash_products_template.csv", "CSV Files (*.csv)")
+            p, _ = QFileDialog.getSaveFileName(dlg, "Save Template CSV", "finovapos_products_template.csv", "CSV Files (*.csv)")
             if not p:
                 return
             with open(p, "w", newline="", encoding="utf-8-sig") as fh:

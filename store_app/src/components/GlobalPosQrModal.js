@@ -57,7 +57,7 @@ export default function GlobalPosQrModal() {
               <View style={{ marginLeft: 10 }}>
                 <Text style={styles.headerTitle}>Counter UPI Payment</Text>
                 <Text style={styles.headerSubtitle}>
-                  {displayData?.payee_name || 'ExiDash Store'} • {displayData?.counter_name || counterName}
+                  {displayData?.payee_name || 'FinovaPOS Store'} • {displayData?.counter_name || counterName}
                 </Text>
               </View>
             </View>

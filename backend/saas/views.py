@@ -312,9 +312,11 @@ class PublicSiteConfigView(APIView):
         ensure_default_plans()
         cfg = PlatformWebsiteConfig.get_solo()
         plans = SubscriptionPlan.objects.filter(is_active=True, is_public=True).order_by('sort_order', 'price_monthly', 'id')
+        brand_out = 'FinovaPOS' if str(cfg.brand_name or '').strip().lower() in ('', 'exidash', 'exidash store pos') else cfg.brand_name
+        legal_out = 'FinovaPOS' if str(cfg.company_legal_name or '').strip().lower() in ('', 'exidash', 'exidash store pos') else (cfg.company_legal_name or brand_out)
         return Response({
             'site': {
-                'brand_name': cfg.brand_name,
+                'brand_name': brand_out,
                 'brand_tagline': cfg.brand_tagline,
                 'announcement_enabled': cfg.announcement_enabled,
                 'announcement_text': cfg.announcement_text,
@@ -337,7 +339,7 @@ class PublicSiteConfigView(APIView):
                 'support_hours': cfg.support_hours,
                 'setup_guide_url': (cfg.setup_guide_url or '').strip() or f"{_site_base_url()}/setup-guide",
                 'onboarding_config': cfg.onboarding_config if isinstance(cfg.onboarding_config, dict) else {},
-                'company_legal_name': cfg.company_legal_name or cfg.brand_name,
+                'company_legal_name': legal_out,
                 'company_address': cfg.company_address or '',
                 'company_gstin': cfg.company_gstin or '',
                 'modules': cfg.modules if isinstance(cfg.modules, list) else [],
@@ -2206,8 +2208,8 @@ class PublicSignupSendEmailOtpView(APIView):
             from_email = (getattr(django_settings, 'DEFAULT_FROM_EMAIL', '') or getattr(django_settings, 'EMAIL_HOST_USER', '') or 'noreply@exidash.com').strip()
             try:
                 send_mail(
-                    'ExiDash — Your email verification code',
-                    f'Your ExiDash verification code is: {otp}\n\nThis code expires in 10 minutes. Do not share it with anyone.',
+                    'FinovaPOS — Your email verification code',
+                    f'Your FinovaPOS verification code is: {otp}\n\nThis code expires in 10 minutes. Do not share it with anyone.',
                     from_email,
                     [email],
                     fail_silently=False,

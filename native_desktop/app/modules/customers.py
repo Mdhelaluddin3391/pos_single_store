@@ -1099,7 +1099,7 @@ class CustomersModule(QWidget):
             )
 
     def _export_walkins_csv(self):
-        path, _ = QFileDialog.getSaveFileName(self, "Export Walk-in Customers CSV", "exidash_walkin_customers.csv", "CSV Files (*.csv)")
+        path, _ = QFileDialog.getSaveFileName(self, "Export Walk-in Customers CSV", "finovapos_walkin_customers.csv", "CSV Files (*.csv)")
         if not path:
             return
         try:
@@ -1453,7 +1453,7 @@ class CustomersModule(QWidget):
         DueRemindersDialog(self).exec()
 
     def _export_credit_csv(self):
-        path, _ = QFileDialog.getSaveFileName(self, "Export Credit Customers CSV", "exidash_credit_customers.csv", "CSV Files (*.csv)")
+        path, _ = QFileDialog.getSaveFileName(self, "Export Credit Customers CSV", "finovapos_credit_customers.csv", "CSV Files (*.csv)")
         if not path:
             return
         sid = load_config().get("active_store_id")

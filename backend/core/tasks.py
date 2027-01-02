@@ -55,7 +55,7 @@ def send_vendor_inbound_alert_task(vendor_id, product_name, quantity, purchase_p
             f"Dear {vendor.name}, your stock for {product_name} has been received at {store_name}. "
             f"Qty: {qty_display} units | Inward Cost: Rs.{float(purchase_price):.2f} | "
             f"Selling Price: Rs.{float(selling_price):.2f} | Batch: {batch_number}. "
-            f"Your stock is now active on ExiDash. - Team ExiDash"
+            f"Your stock is now active on FinovaPOS. - Team FinovaPOS"
         )
         return send_sms_message_sync(vendor.phone, msg)
     except Exception as exc:
@@ -116,11 +116,11 @@ def send_daily_vendor_sales_digest_task(target_date_str=None):
             prod_count = int(row.get('prod_count') or 0)
 
             msg = (
-                f"Dear {v_name}, your daily sales summary for {date_str} at ExiDash: "
+                f"Dear {v_name}, your daily sales summary for {date_str} at FinovaPOS: "
                 f"Total Units Sold: {total_qty} across {prod_count} product(s). "
                 f"Gross Sales: Rs.{gross_sales:.2f}. "
                 f"Net Payout: Rs.{net_payout:.2f}. "
-                f"Detailed report available in your vendor ledger. - Team ExiDash"
+                f"Detailed report available in your vendor ledger. - Team FinovaPOS"
             )
             if send_sms_message_sync(v_phone, msg):
                 sent_count += 1
@@ -203,7 +203,7 @@ def send_order_bill_notification_task(order_id, event_type='CONFIRMED'):
         store_name = (
             getattr(order.store, 'pos_display_name', '')
             or getattr(order.store, 'name', '')
-            or 'ExiDash Store'
+            or 'FinovaPOS Store'
         )
         invoice_num = order.invoice_number or order.order_id or f"ED-ORD-{order.id}"
         site_url = getattr(settings, 'SITE_URL', 'http://localhost:8000').rstrip('/')

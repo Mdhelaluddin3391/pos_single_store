@@ -336,11 +336,11 @@ export default function PosScannerPage({ navigation, route }) {
     const cleanData = typeof barcodeToDispatch === 'string' ? barcodeToDispatch.trim() : '';
     if (!cleanData) return;
 
-    // 0. Smart Pairing QR detection (EXIDASH_PAIR): auto-lock URL + Store + Terminal + Session + Counter
-    if (cleanData.startsWith('{') && cleanData.includes('"EXIDASH_PAIR"')) {
+    // 0. Smart Pairing QR detection (FINOVAPOS_PAIR / legacy EXIDASH_PAIR): auto-lock URL + Store + Terminal + Session + Counter
+    if (cleanData.startsWith('{') && (cleanData.includes('"FINOVAPOS_PAIR"') || cleanData.includes('"EXIDASH_PAIR"'))) {
       try {
         const pairData = JSON.parse(cleanData);
-        if (pairData?.type === 'EXIDASH_PAIR' && pairData.otp) {
+        if ((pairData?.type === 'FINOVAPOS_PAIR' || pairData?.type === 'EXIDASH_PAIR') && pairData.otp) {
           isArmedRef.current = false;
           setIsArmed(false);
           if (armedTimeoutRef.current) clearTimeout(armedTimeoutRef.current);

@@ -273,7 +273,7 @@ class TerminalManagerDialog(FreeDialog):
             )
             lay.addWidget(code_box)
             note = QLabel(
-                "1. Install ExiDash Store POS on the new counter PC.\n"
+                "1. Install FinovaPOS on the new counter PC.\n"
                 "2. On the Sign-In screen, click 'Activate Store PC (Code)'.\n"
                 "3. Enter this 6-digit code (valid 10 minutes · single-use).\n\n"
                 "You never need to share your Admin password on staff computers."

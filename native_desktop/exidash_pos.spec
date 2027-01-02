@@ -93,7 +93,7 @@ exe = EXE(
     a.zipfiles,
     a.datas,
     [],
-    name="ExiDash-Store-POS-Portable",
+    name="FinovaPOS-Portable",
     icon=str(_APP_ICON) if _APP_ICON.exists() else None,
     debug=False,
     bootloader_ignore_signals=False,

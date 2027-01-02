@@ -1020,7 +1020,7 @@ class AdminMonthlyAccountReconciliationViewSet(viewsets.ModelViewSet):
 
         # Title Block
         ws.merge_cells('A1:D1')
-        ws['A1'] = f"ExiDash — Monthly Financial Audit & Reconciliation ({recon.period})"
+        ws['A1'] = f"FinovaPOS — Monthly Financial Audit & Reconciliation ({recon.period})"
         ws['A1'].font = title_font
         ws['A1'].fill = navy_fill
         ws['A1'].alignment = Alignment(horizontal="center", vertical="center")
@@ -1158,7 +1158,7 @@ class AdminMonthlyAccountReconciliationViewSet(viewsets.ModelViewSet):
 
         response = HttpResponse(content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
         clean_name = str(store_name).replace(" ", "_").replace("/", "_")
-        response['Content-Disposition'] = f'attachment; filename="ExiDash_Audit_Report_{recon.period}_{clean_name}.xlsx"'
+        response['Content-Disposition'] = f'attachment; filename="FinovaPOS_Audit_Report_{recon.period}_{clean_name}.xlsx"'
         try:
             wb.save(response)
         finally:
