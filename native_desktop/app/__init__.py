@@ -2,7 +2,7 @@
 import sys
 from pathlib import Path
 
-__version__ = "1.0.20"
+__version__ = "1.0.21"
 APP_VERSION = __version__
 APP_NAME = "FinovaPOS"
 
