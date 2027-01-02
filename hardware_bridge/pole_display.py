@@ -15,6 +15,21 @@ import os
 import threading
 
 _pole_lock = threading.Lock()
+_OPEN_PORTS: dict[tuple[str, int], object] = {}
+
+
+def close_pole_port(port: str = "") -> None:
+    """Close cached persistent serial handle(s) cleanly."""
+    with _pole_lock:
+        keys = list(_OPEN_PORTS.keys())
+        for k in keys:
+            if not port or k[0].lower() == str(port).strip().lower():
+                h = _OPEN_PORTS.pop(k, None)
+                try:
+                    if h is not None:
+                        h.close()
+                except Exception:
+                    pass
 
 
 def _clean_ascii(text: str, width: int = 20) -> str:
@@ -81,13 +96,31 @@ def send_pole_lines(
         return False, "No pole display COM/USB port configured."
 
     payload = build_pole_payload(line1, line2, protocol=protocol)
+    baud = int(baudrate or 9600)
     with _pole_lock:
         try:
             import serial  # type: ignore
-            with serial.Serial(port=clean_port, baudrate=int(baudrate or 9600), timeout=timeout, write_timeout=timeout) as ser:
+            key = (clean_port, baud)
+            ser = _OPEN_PORTS.get(key)
+            if ser is None or not getattr(ser, "is_open", False):
+                ser = serial.Serial(port=clean_port, baudrate=baud, timeout=timeout, write_timeout=timeout)
+                _OPEN_PORTS[key] = ser
+            try:
                 ser.write(payload)
                 ser.flush()
-            return True, f"Pole display updated ({clean_port} · {protocol.upper()})"
+                return True, f"Pole display updated ({clean_port} · {protocol.upper()})"
+            except Exception:
+                # Reconnect once on stale USB-serial handle
+                try:
+                    ser.close()
+                except Exception:
+                    pass
+                _OPEN_PORTS.pop(key, None)
+                ser = serial.Serial(port=clean_port, baudrate=baud, timeout=timeout, write_timeout=timeout)
+                _OPEN_PORTS[key] = ser
+                ser.write(payload)
+                ser.flush()
+                return True, f"Pole display updated ({clean_port} · {protocol.upper()})"
         except ImportError:
             pass
         except Exception as exc:

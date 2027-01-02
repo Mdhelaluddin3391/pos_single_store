@@ -224,7 +224,7 @@ export function VendorSelectorModal({
                                 <Text style={{ color: '#fff', fontSize: 14, fontWeight: 'bold' }}>{v.name}</Text>
                                 <View style={{ backgroundColor: 'rgba(59, 130, 246, 0.15)', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4 }}>
                                   <Text style={{ color: '#60A5FA', fontSize: 9, fontWeight: 'bold' }}>
-                                    {v.credit_period_days || 15}D CREDIT
+                                    {(v.credit_period_days ?? 15) === 0 ? 'CASH / 0D' : `${v.credit_period_days ?? 15}D CREDIT`}
                                   </Text>
                                 </View>
                               </View>

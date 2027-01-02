@@ -248,8 +248,10 @@ def create_or_update_pos_item(store, user, data):
         raise ValueError('MRP or Selling price must be greater than ₹0.')
 
     purchase_price = Decimal(str(data.get('purchase_price') or data.get('purchase_cost') or '0')).quantize(Decimal('0.01'))
-    if mrp <= Decimal('0.00') or mrp < selling_price:
+    if mrp <= Decimal('0.00'):
         mrp = selling_price
+    elif selling_price > mrp:
+        raise ValueError(f'Selling price (₹{selling_price}) cannot exceed printed MRP (₹{mrp}).')
 
     raw_sku = str(data.get('sku') or '').strip()[:100]
     is_returnable_raw = data.get('is_returnable')
@@ -355,7 +357,7 @@ def create_or_update_pos_item(store, user, data):
             item.search_keywords = ', '.join(merged)
         created_flag = False
     else:
-        bc_val = clean_barcode or PosItem.generate_pos_barcode(store_id=store.id)
+        bc_val = clean_barcode or PosItem.generate_pos_barcode(store_id=store.id, is_loose=is_loose)
         item = PosItem(
             store=store,
             name=name[:200],
@@ -403,21 +405,36 @@ def create_or_update_pos_item(store, user, data):
 
 
 @transaction.atomic
-def deduct_pos_item_stock(pos_item, qty):
-    """FEFO-deduct stock from a lean PosItem and return (avg_unit_cost, primary_vendor)."""
+def deduct_pos_item_stock(pos_item, qty, batch_id=None):
+    """FEFO-deduct stock from a lean PosItem (skipping expired batches, honoring explicit batch_id) and return (avg_unit_cost, primary_vendor)."""
+    from django.db.models import Q
     locked = PosItem.objects.select_for_update().get(pk=pos_item.pk)
     req = Decimal(str(qty))
     if locked.stock_quantity < req:
         raise ValueError(f'Out of stock: {locked.name}. Only {locked.stock_quantity} available.')
 
+    today = timezone.localdate()
     rem = req
-    batches = PosItemBatch.objects.select_for_update(of=('self',)).select_related('vendor').filter(
+    base_qs = PosItemBatch.objects.select_for_update(of=('self',)).select_related('vendor').filter(
         pos_item=locked, quantity__gt=0
-    ).order_by(F('expiry_date').asc(nulls_last=True), 'created_at')
+    ).filter(
+        Q(expiry_date__isnull=True) | Q(expiry_date__gte=today)
+    )
+
+    ordered_batches = []
+    if batch_id:
+        explicit = base_qs.filter(id=batch_id).first()
+        if explicit:
+            ordered_batches.append(explicit)
+            ordered_batches.extend(list(base_qs.exclude(id=explicit.id).order_by(F('expiry_date').asc(nulls_last=True), 'created_at')))
+        else:
+            ordered_batches = list(base_qs.order_by(F('expiry_date').asc(nulls_last=True), 'created_at'))
+    else:
+        ordered_batches = list(base_qs.order_by(F('expiry_date').asc(nulls_last=True), 'created_at'))
 
     total_cost = Decimal('0.00')
     primary_vendor = None
-    for b in batches:
+    for b in ordered_batches:
         if rem <= Decimal('0.000'):
             break
         take = min(b.quantity, rem)
@@ -443,11 +460,12 @@ def deduct_pos_item_stock(pos_item, qty):
 
 @transaction.atomic
 def promote_pos_item_to_online(pos_item, user, category=None):
-    """Promote a lean PosItem into a full Online SKU (catalog.Product) without losing stock."""
+    """Promote a lean PosItem into a full Online SKU (catalog.Product) without losing or double-counting stock."""
     from catalog.models import Category, Product, StoreProduct
     from inventory.models import Inventory, InventoryBatch, StockMovement
     from warehouse.models import Bin, Rack, Shelf, Zone
 
+    pos_item = PosItem.objects.select_for_update().get(pk=pos_item.pk)
     if pos_item.is_loose_item:
         raise ValueError(
             'Loose / weight-based POS items cannot be promoted to Online Catalog. Only packaged barcode SKUs sell online.'
@@ -456,7 +474,11 @@ def promote_pos_item_to_online(pos_item, user, category=None):
     if pos_item.linked_online_product_id:
         return pos_item.linked_online_product, False
 
-    existing_online = Product.objects.filter(barcode=pos_item.barcode).first()
+    tenant_obj = getattr(pos_item.store, 'tenant', None)
+    existing_qs = Product.objects.filter(barcode=pos_item.barcode)
+    if tenant_obj is not None:
+        existing_qs = existing_qs.filter(tenant=tenant_obj)
+    existing_online = existing_qs.first()
     if existing_online:
         pos_item.linked_online_product = existing_online
         pos_item.save(update_fields=['linked_online_product'])
@@ -465,11 +487,13 @@ def promote_pos_item_to_online(pos_item, user, category=None):
     target_cat = category or pos_item.category
     if not target_cat:
         target_cat, _ = Category.objects.get_or_create(
+            tenant=tenant_obj,
             name='General & Counter',
             defaults={'level': 'L1', 'display_order': 999},
         )
 
     product = Product.objects.create(
+        tenant=tenant_obj,
         category=target_cat,
         brand=pos_item.brand,
         name=pos_item.name,
@@ -537,7 +561,10 @@ def promote_pos_item_to_online(pos_item, user, category=None):
         )
 
     pos_item.linked_online_product = product
-    pos_item.save(update_fields=['linked_online_product'])
+    # Zero out PosItem counter stock once transferred into Inventory to eliminate 2x stock valuation double-counting
+    pos_item.stock_quantity = Decimal('0.000')
+    pos_item.batches.filter(quantity__gt=0).update(quantity=Decimal('0.000'))
+    pos_item.save(update_fields=['linked_online_product', 'stock_quantity'])
     return product, True
 
 
@@ -619,6 +646,10 @@ def inbound_pos_item(pos_item, user, data):
             locked.purchase_cost = unit_cost
         if mrp > Decimal('0.00'):
             locked.mrp = mrp
+        if batch_sp is not None and batch_sp > Decimal('0.00'):
+            if locked.mrp and batch_sp > locked.mrp:
+                raise ValueError(f'Selling price (₹{batch_sp}) cannot exceed MRP (₹{locked.mrp}).')
+            locked.selling_price = batch_sp
         if expiry_date_obj and (not locked.expiry_date or expiry_date_obj < locked.expiry_date):
             locked.expiry_date = expiry_date_obj
         locked.save()
@@ -636,6 +667,26 @@ def inbound_pos_item(pos_item, user, data):
             expiry_date=expiry_date_obj,
             quantity=sound_qty,
         )
+
+    # Record Accounts Payable DistributorInvoice when credit supplier invoice & total_price > 0
+    if vendor_obj and not is_consignment and total_price > Decimal('0.00') and invoice_number:
+        from vendors.models import DistributorInvoice
+        from datetime import timedelta
+        if not DistributorInvoice.objects.filter(vendor=vendor_obj, store=locked.store, invoice_number=invoice_number).exists():
+            cdays = int(getattr(vendor_obj, 'credit_period_days', 0) or 0)
+            today = timezone.localdate()
+            DistributorInvoice.objects.create(
+                vendor=vendor_obj,
+                store=locked.store,
+                invoice_number=invoice_number,
+                invoice_date=today,
+                credit_period_days=cdays,
+                due_date=today + timedelta(days=cdays),
+                total_amount=total_price,
+                paid_amount=Decimal('0.00'),
+                status='UNPAID',
+                notes=f"Auto-logged from POS Counter Inbound ({locked.name} × {total_qty:g}, damaged {damaged_qty:g})",
+            )
 
     return locked, sound_qty, damaged_qty, batch_number
 

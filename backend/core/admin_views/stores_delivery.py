@@ -355,17 +355,33 @@ class AdminStoreViewSet(viewsets.ModelViewSet):
         uploaded = request.FILES.get('logo')
         if not uploaded:
             return Response({'error': 'Please choose an image file to upload.'}, status=status.HTTP_400_BAD_REQUEST)
-        allowed_types = {'image/png', 'image/jpeg', 'image/jpg', 'image/webp'}
-        ctype = (getattr(uploaded, 'content_type', '') or '').lower()
-        if ctype not in allowed_types:
-            return Response({'error': 'Only PNG, JPG, or WebP logo images are allowed.'}, status=status.HTTP_400_BAD_REQUEST)
         if getattr(uploaded, 'size', 0) > 2 * 1024 * 1024:
             return Response({'error': 'Logo image must be 2 MB or smaller.'}, status=status.HTTP_400_BAD_REQUEST)
 
+        # Decode & re-encode via Pillow to strip EXIF and prevent HTML/SVG polyglot XSS
+        import io
+        import uuid
+        from PIL import Image
+        from django.core.files.base import ContentFile
+
+        try:
+            Image.MAX_IMAGE_PIXELS = 25_000_000
+            raw_bytes = uploaded.read()
+            img = Image.open(io.BytesIO(raw_bytes))
+            if (img.format or '').upper() not in {'PNG', 'JPEG', 'JPG', 'WEBP'}:
+                return Response({'error': 'Only valid PNG, JPG, or WebP logo images are allowed.'}, status=status.HTTP_400_BAD_REQUEST)
+            img = img.convert('RGBA') if img.mode in ('RGBA', 'LA', 'P') else img.convert('RGB')
+            img.thumbnail((512, 512))
+            buf = io.BytesIO()
+            img.save(buf, format='PNG', optimize=True)
+            safe_name = f"t{store.tenant_id or 0}_s{store.id}_{uuid.uuid4().hex[:8]}.png"
+            safe_file = ContentFile(buf.getvalue(), name=safe_name)
+        except Exception:
+            return Response({'error': 'Invalid or corrupted image file.'}, status=status.HTTP_400_BAD_REQUEST)
+
         if store.logo:
             store.logo.delete(save=False)
-        store.logo = uploaded
-        store.save(update_fields=['logo'])
+        store.logo.save(safe_name, safe_file, save=True)
         try:
             logo_url = request.build_absolute_uri(store.logo.url)
         except Exception:

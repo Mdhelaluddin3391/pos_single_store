@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -33,7 +33,7 @@ import { resolveStoreAppAccess } from '../config/rbac';
 
 const UNITS = ['pcs', 'kg', 'g', 'pack', 'L', 'ml'];
 const LOOSE_UNITS = new Set(['kg', 'g', 'L', 'ml']);
-const GST_SLABS = ['0', '5', '12', '18'];
+const GST_SLABS = ['0', '5', '12', '18', '28'];
 
 export default function PosQuickCatalogPage({ navigation, route }) {
   const user = useAuthStore((s) => s.user);
@@ -58,6 +58,7 @@ export default function PosQuickCatalogPage({ navigation, route }) {
   const [scanQuery, setScanQuery] = useState('');
   const [lookingUp, setLookingUp] = useState(false);
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
 
   const [categories, setCategories] = useState([]);
   const [brands, setBrands] = useState([]);
@@ -218,7 +219,7 @@ export default function PosQuickCatalogPage({ navigation, route }) {
   };
 
   const handleSave = async () => {
-    if (saving) return;
+    if (saving || savingRef.current) return;
     if (!safeTrim(name)) {
       showToast('Product name is required', 'error');
       return;
@@ -230,6 +231,7 @@ export default function PosQuickCatalogPage({ navigation, route }) {
     }
     const rwNum = Math.max(0, parseInt(returnWindowDays || '7', 10) || 0);
 
+    savingRef.current = true;
     setSaving(true);
     try {
       const editId = editingItem?.pos_item_id || (editingItem?.id && !String(editingItem.id).startsWith('pos_') ? editingItem.id : null);
@@ -239,7 +241,8 @@ export default function PosQuickCatalogPage({ navigation, route }) {
           sku: safeTrim(sku) || safeTrim(barcode),
           mrp: mrpNum.toFixed(2),
           unit,
-          is_loose_item: looseEnabled ? Boolean(isLooseItem) : false,
+          // Preserve existing loose-item flag if store toggle is hidden
+          is_loose_item: looseEnabled ? Boolean(isLooseItem) : Boolean(editingItem?.is_loose_item),
           gst_rate: parseFloat(gstRate || '0') || 0,
           hsn_code: safeTrim(hsnCode),
           is_returnable: isReturnable,
@@ -291,6 +294,7 @@ export default function PosQuickCatalogPage({ navigation, route }) {
       playScanError();
       showToast(extractErrorMessage(err, 'Could not save product'), 'error');
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };

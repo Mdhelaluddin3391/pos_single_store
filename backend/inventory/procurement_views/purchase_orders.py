@@ -167,26 +167,40 @@ class AutoReorderPOView(APIView):
         for row in sales_qs.values('product_id').annotate(sold=Sum('quantity')):
             sales_map[row['product_id']] = float(row['sold'] or 0)
 
+        # 5. Subtract stock already ordered on open Purchase Orders (prevents double-ordering in-transit goods!)
+        open_po_qs = PurchaseOrderItem.objects.filter(
+            product_id__in=product_ids,
+            po__status__in=['DRAFT', 'CONFIRMED', 'DISPATCHED_WHATSAPP', 'PARTIALLY_RECEIVED'],
+        )
+        if store:
+            open_po_qs = open_po_qs.filter(po__store=store)
+        on_order_map = {}
+        for row in open_po_qs.values('product_id').annotate(ord=Sum('quantity_ordered'), rec=Sum('quantity_received')):
+            rem_ord = max(0.0, float(row['ord'] or 0) - float(row['rec'] or 0))
+            on_order_map[row['product_id']] = rem_ord
+
         items_list = []
         for p in products:
             curr_stock = stock_map.get(p.id, 0.0)
+            on_order = on_order_map.get(p.id, 0.0)
+            effective_stock = curr_stock + on_order
             sold_14d = sales_map.get(p.id, 0.0)
             daily_velocity = round(sold_14d / 14.0, 2)
             
             # Days of Inventory (DOI)
-            doi = round(curr_stock / daily_velocity, 1) if daily_velocity > 0 else (999 if curr_stock > 0 else 0)
+            doi = round(effective_stock / daily_velocity, 1) if daily_velocity > 0 else (999 if effective_stock > 0 else 0)
             
             price_info = latest_prices.get(p.id, {})
             cost_price = price_info.get('cost_price') or float(p.mrp or 0) * 0.8
             printed_mrp = price_info.get('mrp') or float(p.mrp or 0)
 
-            # Reorder threshold logic: Low stock if stock < 10 or DOI < 7 days
-            is_low_stock = curr_stock <= 10.0 or doi <= 7.0
+            # Reorder threshold logic: Low stock if effective stock < 10 or DOI < 7 days
+            is_low_stock = effective_stock <= 10.0 or doi <= 7.0
 
-            # Suggested reorder qty: 10 days coverage minus current stock, minimum 12 units
+            # Suggested reorder qty: 10 days coverage minus (on_hand + already on open PO)
             target_stock = max(12.0, daily_velocity * 10.0)
-            suggested_qty = max(0, int(round(target_stock - curr_stock)))
-            if suggested_qty <= 0 and curr_stock <= 5:
+            suggested_qty = max(0, int(round(target_stock - effective_stock)))
+            if suggested_qty <= 0 and effective_stock <= 5:
                 suggested_qty = 12 # minimum reorder batch
 
             items_list.append({
@@ -197,6 +211,7 @@ class AutoReorderPOView(APIView):
                 'brand': p.brand.name if p.brand else 'General',
                 'category': p.category.name if p.category else 'General',
                 'current_stock': curr_stock,
+                'on_order_qty': on_order,
                 'daily_velocity': daily_velocity,
                 'days_of_inventory': doi,
                 'is_low_stock': is_low_stock,
@@ -299,10 +314,11 @@ class PurchaseOrderListCreateView(APIView):
         if not items_data:
             return Response({'error': 'At least one line item is required'}, status=status.HTTP_400_BAD_REQUEST)
 
-        vendor = get_object_or_404(Vendor, id=vendor_id)
         store = Store.objects.filter(id=store_id).first()
         if not store:
             return Response({'error': 'Valid active store is required'}, status=status.HTTP_400_BAD_REQUEST)
+        vendor_qs = Vendor.objects.filter(tenant_id=store.tenant_id) if store.tenant_id else Vendor.objects.all()
+        vendor = get_object_or_404(vendor_qs, id=vendor_id)
         from core.utils.stores import tenant_has_mega_store
         if store.store_type != 'MEGA_STORE' and tenant_has_mega_store(store.tenant_id):
             return Response(
@@ -423,6 +439,13 @@ class PurchaseOrderDetailView(APIView):
             }
         })
 
+    def get_permissions(self):
+        if self.request.method == 'DELETE':
+            return [IsManagerOrAdmin()]
+        if self.request.method in ('PATCH', 'PUT', 'POST'):
+            return [IsInventoryOrAdmin()]
+        return [IsPickerOrWarehouse()]
+
     def patch(self, request, pk):
         if str(pk).isdigit():
             lookup = Q(id=int(pk))
@@ -438,6 +461,16 @@ class PurchaseOrderDetailView(APIView):
             st = str(new_status).strip().upper()
             if st not in allowed_statuses:
                 return Response({'error': f'Invalid PO status: {st}'}, status=status.HTTP_400_BAD_REQUEST)
+            if po.status in ('COMPLETED', 'CANCELLED') and st != po.status:
+                return Response(
+                    {'error': f'Purchase Order is already {po.status} and cannot transition to {st}.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if st == 'CANCELLED' and po.items.filter(quantity_received__gt=0).exists():
+                return Response(
+                    {'error': 'Cannot cancel a Purchase Order that already has received stock.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
             po.status = st
         if 'notes' in request.data:
             po.notes = str(request.data.get('notes') or '').strip()
@@ -648,10 +681,18 @@ class PurchaseOrderPdfHtmlView(APIView):
         if raw_token:
             try:
                 from django.contrib.auth import get_user_model
+                from django.core.cache import cache
                 from rest_framework_simplejwt.tokens import AccessToken
+                from users.authentication import REVOKED_BEFORE_KEY_PREFIX
                 access = AccessToken(raw_token)
                 UserModel = get_user_model()
-                return UserModel.objects.filter(id=access['user_id'], is_active=True).first()
+                u = UserModel.objects.filter(id=access['user_id'], is_active=True).first()
+                if not u:
+                    return None
+                revoked_before = cache.get(f'{REVOKED_BEFORE_KEY_PREFIX}{u.id}')
+                if revoked_before is not None and int(access.get('iat') or 0) <= int(revoked_before):
+                    return None
+                return u
             except Exception:
                 return None
         return None
@@ -754,7 +795,7 @@ class PurchaseOrderPdfHtmlView(APIView):
                 """
 
         facility_label = "MEGA STORE" if getattr(store, 'store_type', '') == 'MEGA_STORE' else ("SUPER STORE" if getattr(store, 'store_type', '') in ('SUPER_STORE', 'RETAIL_STORE') else "DARK STORE")
-        title_text = "CONSIGNMENT STOCK INWARD CHALLAN" if is_consignment else f"{facility_label} INBOUND RECEIVING CHALLAN"
+        title_text = "CONSIGNMENT STOCK RECEIVING NOTE" if is_consignment else f"{facility_label} INBOUND RECEIVING NOTE"
         badge_text = "CONSIGNMENT PARTNER | ZERO UPFRONT DEBT" if is_consignment else "DISTRIBUTOR DELIVERY TALLY SHEET"
         doc_subtitle = "Non-Commercial Consignment Stock Intake & Quality Check" if is_consignment else "Official Gate Receiving & Physical Tally Sheet"
 
@@ -801,7 +842,7 @@ class PurchaseOrderPdfHtmlView(APIView):
             </div>
             """
             terms_html = """
-            Dock Inward Verification Note: This delivery challan is used exclusively for warehouse gate count and physical tallying of batches and expiries.
+            Dock Inward Verification Note: This receiving note is used exclusively for warehouse gate count and physical tallying of batches and expiries.
             Agreed commercial purchase rates remain confidential on dock slips. Accounts Payable will reconcile and issue commercial payment against official invoice and verified dock GRN.
             """
 

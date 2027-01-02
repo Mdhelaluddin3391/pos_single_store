@@ -47,14 +47,54 @@ class AdminOrderItemSerializer(serializers.ModelSerializer):
     product_weight = serializers.ReadOnlyField(source='product.weight')
     policy_type = serializers.SerializerMethodField(read_only=True)
     return_window_days = serializers.SerializerMethodField(read_only=True)
+    hsn_code = serializers.SerializerMethodField(read_only=True)
+    gst_rate = serializers.SerializerMethodField(read_only=True)
+    mrp = serializers.SerializerMethodField(read_only=True)
+    unit = serializers.SerializerMethodField(read_only=True)
+    subtotal = serializers.SerializerMethodField(read_only=True)
 
     class Meta:
         model = OrderItem
         fields = [
             'id', 'product_id', 'pos_item_id', 'product_name', 'product_barcode', 'product_sku', 'product_image',
             'product_weight', 'bin_location', 'price', 'cost_price', 'quantity',
-            'picked_quantity', 'is_exchangeable', 'is_cancelled', 'policy_type', 'return_window_days'
+            'picked_quantity', 'is_exchangeable', 'is_cancelled', 'is_free_gift',
+            'policy_type', 'return_window_days', 'hsn_code', 'gst_rate', 'mrp', 'unit', 'subtotal',
         ]
+
+    def get_hsn_code(self, obj):
+        if obj.product:
+            return getattr(obj.product, 'hsn_code', None) or ''
+        if obj.pos_item:
+            return getattr(obj.pos_item, 'hsn_code', None) or ''
+        return ''
+
+    def get_gst_rate(self, obj):
+        if obj.product and getattr(obj.product, 'gst_rate', None) is not None:
+            return float(obj.product.gst_rate)
+        if obj.pos_item and getattr(obj.pos_item, 'gst_rate', None) is not None:
+            return float(obj.pos_item.gst_rate)
+        return 0.0
+
+    def get_mrp(self, obj):
+        if obj.product and getattr(obj.product, 'mrp', None) is not None:
+            return float(obj.product.mrp)
+        if obj.pos_item and getattr(obj.pos_item, 'mrp', None) is not None:
+            return float(obj.pos_item.mrp)
+        return float(obj.price or 0)
+
+    def get_unit(self, obj):
+        if obj.product:
+            return getattr(obj.product, 'unit', None) or 'pcs'
+        if obj.pos_item:
+            return getattr(obj.pos_item, 'unit', None) or 'pcs'
+        return 'pcs'
+
+    def get_subtotal(self, obj):
+        from decimal import Decimal
+        qty = Decimal(str(obj.quantity or 0))
+        price = Decimal(str(obj.price or 0))
+        return float((qty * price).quantize(Decimal('0.01')))
 
     def get_product_barcode(self, obj):
         if obj.product:
@@ -124,7 +164,7 @@ class AdminOrderSerializer(serializers.ModelSerializer):
     loyalty_milestone_name = serializers.CharField(source='loyalty_milestone.name', read_only=True, default=None)
     store_return_policy = serializers.CharField(source='store.return_policy_text', read_only=True, default=None)
     store_support_phone = serializers.CharField(source='store.support_phone', read_only=True, default=None)
-    store_trade_name = serializers.CharField(source='store.trade_name', read_only=True, default=None)
+    store_trade_name = serializers.SerializerMethodField()
     cashier_name = serializers.SerializerMethodField()
     payments = serializers.SerializerMethodField()
     items = AdminOrderItemSerializer(many=True, read_only=True)
@@ -132,10 +172,61 @@ class AdminOrderSerializer(serializers.ModelSerializer):
     rider_name = serializers.SerializerMethodField()
     customer_details = serializers.SerializerMethodField()
     pay_later_details = serializers.SerializerMethodField()
+    gst_breakdown = serializers.SerializerMethodField()
+    customer_returns = serializers.SerializerMethodField()
 
     class Meta:
         model = Order
         fields = '__all__'
+        read_only_fields = (
+            'order_id', 'invoice_number', 'total_amount', 'discount_amount', 'coupon_discount',
+            'pos_discount_amount', 'loyalty_discount_amount', 'delivery_fee', 'handling_fee',
+            'tax_amount', 'wallet_amount_used', 'refund_amount', 'refund_status',
+            'payment_method', 'payment_status', 'order_type', 'store', 'cashier', 'user',
+            'created_at', 'updated_at',
+        )
+
+    def get_store_trade_name(self, obj):
+        st = getattr(obj, 'store', None)
+        if not st:
+            return None
+        return getattr(st, 'pos_display_name', None) or getattr(st, 'name', None)
+
+    def get_gst_breakdown(self, obj):
+        view = self.context.get('view')
+        if view and getattr(view, 'action', None) == 'list':
+            return None
+        try:
+            from orders.gst_utils import compute_order_gst_breakdown
+            return compute_order_gst_breakdown(obj, subtract_returns=False)
+        except Exception:
+            return None
+
+    def get_customer_returns(self, obj):
+        view = self.context.get('view')
+        if view and getattr(view, 'action', None) == 'list':
+            return []
+        try:
+            qs = CustomerReturnExchange.objects.filter(order=obj).select_related(
+                'order_item', 'processed_by'
+            ).order_by('-created_at')
+            return [
+                {
+                    'id': r.id,
+                    'order_item_id': r.order_item_id,
+                    'product_name': r.order_item.product_name if r.order_item else '',
+                    'quantity': float(r.quantity or 0),
+                    'action': r.action,
+                    'condition': r.condition,
+                    'refund_amount': float(r.refund_amount or 0),
+                    'reason': getattr(r, 'reason', '') or '',
+                    'processed_by_name': r.processed_by.name if r.processed_by else None,
+                    'created_at': r.created_at.isoformat() if r.created_at else None,
+                }
+                for r in qs
+            ]
+        except Exception:
+            return []
 
     def get_cashier_name(self, obj):
         if obj.cashier:
@@ -189,6 +280,22 @@ class AdminOrderSerializer(serializers.ModelSerializer):
         }
 
     def get_pay_later_details(self, obj):
+        view = self.context.get('view')
+        if view and getattr(view, 'action', None) == 'list':
+            # Avoid 3x N+1 PayLaterLedger aggregate queries per order on high-volume lists
+            prefetched = getattr(obj, '_prefetched_objects_cache', {})
+            debits = prefetched.get('paylaterledger_set')
+            if debits is not None:
+                ledger = debits[0] if debits else None
+                if not ledger or not ledger.customer:
+                    return None
+                return {
+                    'current_bill': float(ledger.amount or 0.0),
+                    'current_live_due': float(ledger.customer.total_due or 0.0),
+                    'customer_name': ledger.customer.name,
+                    'customer_phone': ledger.customer.phone,
+                }
+            return None
         try:
             from orders.passbook import get_order_pay_later_details
             return get_order_pay_later_details(obj)
@@ -212,6 +319,29 @@ class AdminCouponSerializer(serializers.ModelSerializer):
     class Meta:
         model = Coupon
         fields = '__all__'
+        read_only_fields = ('tenant', 'times_used', 'created_at')
+
+    def validate(self, attrs):
+        disc_type = attrs.get('discount_type', getattr(self.instance, 'discount_type', 'FLAT'))
+        disc_val = attrs.get('discount_value', getattr(self.instance, 'discount_value', 0))
+        min_order = attrs.get('min_order_amount', getattr(self.instance, 'min_order_amount', 0))
+        max_disc = attrs.get('max_discount_amount', getattr(self.instance, 'max_discount_amount', None))
+        v_from = attrs.get('valid_from', getattr(self.instance, 'valid_from', None))
+        v_to = attrs.get('valid_to', getattr(self.instance, 'valid_to', None))
+
+        if disc_val is None or disc_val <= 0:
+            raise serializers.ValidationError({'discount_value': 'Discount value must be greater than 0.'})
+        if str(disc_type).upper() == 'PERCENTAGE' and disc_val > 100:
+            raise serializers.ValidationError({'discount_value': 'Percentage discount cannot exceed 100%.'})
+        if min_order is not None and min_order < 0:
+            raise serializers.ValidationError({'min_order_amount': 'Minimum order amount cannot be negative.'})
+        if max_disc is not None and max_disc <= 0:
+            raise serializers.ValidationError({'max_discount_amount': 'Maximum discount cap must be positive or left blank.'})
+        if v_from and v_to and v_to < v_from:
+            raise serializers.ValidationError({'valid_to': 'Expiry date/time cannot be earlier than start date/time.'})
+        if 'code' in attrs and attrs['code']:
+            attrs['code'] = str(attrs['code']).strip().upper()
+        return attrs
 
 
 class AdminPosDiscountTierSerializer(serializers.ModelSerializer):
@@ -348,6 +478,8 @@ class AdminPromotionalGiftCampaignSerializer(serializers.ModelSerializer):
         read_only_fields = ['times_redeemed', 'created_at', 'updated_at']
 
     def get_total_gift_cost(self, obj):
+        if hasattr(obj, '_total_gift_cost') and obj._total_gift_cost is not None:
+            return float(obj._total_gift_cost)
         from django.db.models import Sum
         total = obj.orders.exclude(status='CANCELLED').aggregate(s=Sum('gift_cost_total'))['s']
         return float(total or 0.0)

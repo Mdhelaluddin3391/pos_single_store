@@ -136,9 +136,11 @@ def send_whatsapp_message(
     tpl_name = (template_name or '').strip()
     params_list = [str(p) for p in (template_params or [])]
 
+    from core.utils.security import validate_safe_external_url
+
     try:
         if provider == 'META_CLOUD':
-            base = api_url or 'https://graph.facebook.com/v20.0'
+            base = 'https://graph.facebook.com/v20.0'
             url = f'{base}/{phone_id}/messages'
             headers = {
                 'Authorization': f'Bearer {token}',
@@ -169,10 +171,10 @@ def send_whatsapp_message(
                     'type': 'text',
                     'text': {'preview_url': True, 'body': text_message},
                 }
-            resp = requests.post(url, json=payload, headers=headers, timeout=timeout)
+            resp = requests.post(url, json=payload, headers=headers, timeout=timeout, allow_redirects=False)
 
         elif provider == 'INTERAKT':
-            url = api_url or 'https://api.interakt.ai/v1/public/message/'
+            url = 'https://api.interakt.ai/v1/public/message/'
             headers = {
                 'Authorization': f'Basic {token}',
                 'Content-Type': 'application/json',
@@ -197,9 +199,17 @@ def send_whatsapp_message(
                     'type': 'Text',
                     'data': {'message': text_message},
                 }
-            resp = requests.post(url, json=payload, headers=headers, timeout=timeout)
+            resp = requests.post(url, json=payload, headers=headers, timeout=timeout, allow_redirects=False)
 
         elif provider == 'GENERIC_WEBHOOK':
+            ok_url, url_err = validate_safe_external_url(api_url, require_https=True)
+            if not ok_url:
+                return {
+                    'sent': False,
+                    'status': 'FAILED',
+                    'provider_message_id': None,
+                    'error': f'Blocked unsafe webhook URL: {url_err}',
+                }
             headers = {'Content-Type': 'application/json'}
             if token:
                 headers['Authorization'] = f'Bearer {token}'
@@ -211,7 +221,7 @@ def send_whatsapp_message(
                 'store_id': store.id,
                 'store_name': store.pos_display_name or store.name,
             }
-            resp = requests.post(api_url, json=payload, headers=headers, timeout=timeout)
+            resp = requests.post(api_url, json=payload, headers=headers, timeout=timeout, allow_redirects=False)
 
         else:
             return {

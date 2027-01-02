@@ -20,7 +20,7 @@ class PosCustomerSerializer(serializers.ModelSerializer):
         model = PosCustomer
         fields = '__all__'
         read_only_fields = (
-            'id', 'total_due', 'lifetime_eligible_spend',
+            'id', 'tenant', 'total_due', 'lifetime_eligible_spend',
             'lifetime_eligible_profit', 'last_milestone_claimed',
             'created_at', 'updated_at',
         )
@@ -33,10 +33,14 @@ class PosCustomerSerializer(serializers.ModelSerializer):
         return obj.is_credit_exceeded
 
     def get_last_reminder_at(self, obj):
+        if hasattr(obj, '_last_reminder_at'):
+            return getattr(obj, '_last_reminder_at')
         last_log = obj.reminder_logs.first()
         return last_log.created_at if last_log else None
 
     def get_last_reminder_channel(self, obj):
+        if hasattr(obj, '_last_reminder_channel'):
+            return getattr(obj, '_last_reminder_channel')
         last_log = obj.reminder_logs.first()
         return last_log.channel if last_log else None
 

@@ -505,7 +505,51 @@ class SettingsModule(QWidget):
             cb.toggled.connect(lambda _: self._update_receipt_preview())
         self._update_receipt_preview()
 
+        # Unsaved-changes (_dirty) tracker across Store/Receipts/Compliance edits
+        self._dirty = False
+        self._last_section_idx = 0
+        for _w in (
+            self.st_name, self.st_brand, self.st_code, self.st_gst, self.st_upi,
+            self.st_phone, self.st_email, self.st_web, self.st_addr, self.st_prefix,
+            self.st_footer, self.st_fssai, self.st_drug_lic,
+        ):
+            _w.textChanged.connect(self._mark_dirty)
+        self.st_policy.textChanged.connect(self._mark_dirty)
+        self.fy_start_cb.currentIndexChanged.connect(lambda _: (self._update_invoice_series_preview(), self._mark_dirty()))
+        self.st_prefix.textChanged.connect(lambda _: self._update_invoice_series_preview())
+        self.st_code.textChanged.connect(lambda _: self._update_invoice_series_preview())
+        self._update_invoice_series_preview()
+
         self._on_section_changed(0)
+
+    def _mark_dirty(self):
+        if getattr(self, "_loading_store_profile", False):
+            return
+        if not self._dirty:
+            self._dirty = True
+            txt = self._save_btn.text()
+            if txt and not txt.endswith(" •"):
+                self._save_btn.setText(txt + " •")
+
+    def _clear_dirty(self):
+        self._dirty = False
+        txt = self._save_btn.text()
+        if txt.endswith(" •"):
+            self._save_btn.setText(txt[:-2])
+
+    def _update_invoice_series_preview(self):
+        if not hasattr(self, "fy_preview_lbl"):
+            return
+        from datetime import date as _d
+        today = _d.today()
+        fy_m = int(self.fy_start_cb.currentData() or 4)
+        pref = (self.st_prefix.text().strip() or self.st_code.text().strip() or "STR").upper()[:6]
+        if fy_m == 4:
+            yr1 = today.year if today.month >= 4 else today.year - 1
+            fy_tag = f"{str(yr1)[-2:]}{str(yr1 + 1)[-2:]}"
+        else:
+            fy_tag = str(today.year)
+        self.fy_preview_lbl.setText(f"Next Invoice Series Preview:  {pref}-{fy_tag}-000001")
 
     # ── Navigation Helpers (Supports Named Keys & Legacy Indices Cleanly) ────
     def open_section(self, key: str):
@@ -518,6 +562,16 @@ class SettingsModule(QWidget):
         self.open_section("billing")
 
     def _on_section_changed(self, idx: int):
+        prev = getattr(self, "_last_section_idx", idx)
+        if getattr(self, "_dirty", False) and prev != idx and not getattr(self, "_loading_store_profile", False):
+            from ..widgets.common import confirm
+            if not confirm(self, "Unsaved Changes", "You have unsaved changes on this settings page. Discard them and switch section?"):
+                self.tabs.blockSignals(True)
+                self.tabs.setCurrentIndex(prev)
+                self.tabs.blockSignals(False)
+                return
+            self._dirty = False
+        self._last_section_idx = idx
         title, sub, save_lbl, _cb = self._section_meta.get(idx, ("Settings", "", None, None))
         self._hdr_title.setText(title)
         self._hdr_sub.setText(sub)
@@ -656,6 +710,38 @@ class SettingsModule(QWidget):
         g3.setColumnStretch(1, 1)
         b3.addLayout(g3)
         lay.addWidget(c3)
+
+        # Card 4: Licenses, Timezone & Counter Security Policies (Zero-DB-Migration JSONField)
+        c4, b4 = _make_card(
+            "Statutory Licenses, Timezone & Counter Security",
+            "Optional FSSAI / Drug License numbers printed on bills, plus shift & idle-lock counter rules.",
+        )
+        g4 = QGridLayout()
+        g4.setHorizontalSpacing(14)
+        g4.setVerticalSpacing(12)
+        self.st_fssai = QLineEdit()
+        self.st_fssai.setPlaceholderText("14-digit FSSAI License (Grocery / Bakery / Cafe)")
+        self.st_drug_lic = QLineEdit()
+        self.st_drug_lic.setPlaceholderText("Drug License 20B / 21B (Pharmacy)")
+        self.st_tz_cb = QComboBox()
+        for tz in ("Asia/Kolkata", "Asia/Dubai", "Asia/Singapore", "Europe/London", "America/New_York", "UTC"):
+            self.st_tz_cb.addItem(tz, tz)
+        self.st_idle_lock_spin = QSpinBox()
+        self.st_idle_lock_spin.setRange(0, 120)
+        self.st_idle_lock_spin.setValue(0)
+        self.st_idle_lock_spin.setSuffix(" min (0 = Off)")
+        self.st_req_shift_cb = QCheckBox("Require Cashier to Open Cash Shift Before Billing")
+        self.st_req_shift_cb.setStyleSheet("font-weight: 600;")
+
+        g4.addWidget(_make_field("FSSAI License No.", self.st_fssai), 0, 0)
+        g4.addWidget(_make_field("Drug License No. (20B/21B)", self.st_drug_lic), 0, 1)
+        g4.addWidget(_make_field("Store Timezone", self.st_tz_cb), 1, 0)
+        g4.addWidget(_make_field("Idle Auto-Lock Timeout", self.st_idle_lock_spin), 1, 1)
+        g4.addWidget(self.st_req_shift_cb, 2, 0, 1, 2)
+        g4.setColumnStretch(0, 1)
+        g4.setColumnStretch(1, 1)
+        b4.addLayout(g4)
+        lay.addWidget(c4)
 
         lay.addStretch(1)
         return sc
@@ -822,6 +908,15 @@ class SettingsModule(QWidget):
 
         g_rc.addWidget(_make_field("Invoice Prefix", self.st_prefix), 0, 0)
         g_rc.addWidget(_make_field("Thermal Receipt Template", self.bill_tpl_cb), 0, 1)
+
+        # Indian Financial Year Invoice Series selector + live preview
+        self.fy_start_cb = QComboBox()
+        self.fy_start_cb.addItem("April — Indian Financial Year (FY 26-27)", 4)
+        self.fy_start_cb.addItem("January — Calendar Year (2026)", 1)
+        self.fy_preview_lbl = QLabel("Next Invoice Series Preview: STR-2627-000001")
+        self.fy_preview_lbl.setStyleSheet("font-size: 11.5px; font-weight: 700; color: #38BDF8; padding: 6px 10px; background: #102033; border: 1px solid #1E3A5F; border-radius: 6px;")
+        g_rc.addWidget(_make_field("Financial Year Series Reset", self.fy_start_cb), 5, 0)
+        g_rc.addWidget(_make_field("FY Series Preview", self.fy_preview_lbl), 5, 1)
 
         # Logo picker row
         logo_row = QHBoxLayout()
@@ -1293,8 +1388,11 @@ class SettingsModule(QWidget):
         b_loc.addWidget(self.off_lbl)
         b_loc.addWidget(self.db_path_lbl)
         loc_btns = QHBoxLayout()
+        loc_btns.setSpacing(10)
         self.btn_save_local_db = make_btn("Export Local Offline DB (.db)", "", self._backup_local_sqlite)
+        self.btn_restore_local_db = make_btn("Restore Local DB (.db)…", "", self._restore_local_sqlite)
         loc_btns.addWidget(self.btn_save_local_db)
+        loc_btns.addWidget(self.btn_restore_local_db)
         loc_btns.addStretch()
         b_loc.addLayout(loc_btns)
         lay.addWidget(c_loc)
@@ -1304,10 +1402,31 @@ class SettingsModule(QWidget):
             "Server Connection",
             "Cloud or local server address used by this desktop POS counter.",
         )
+        srv_row = QHBoxLayout()
+        srv_row.setSpacing(8)
         self.server_in = QLineEdit()
         self.server_in.setPlaceholderText("https://exidash.feroxtimes.com")
-        b_srv.addWidget(_make_field("Server Address", self.server_in))
+        self.btn_test_srv = make_btn("Test Connection", "", self._test_server_connection)
+        srv_row.addWidget(self.server_in, 1)
+        srv_row.addWidget(self.btn_test_srv)
+        b_srv.addWidget(_make_field("Server Address", srv_row))
         lay.addWidget(c_srv)
+
+        # Card 4: App Updates & Support Diagnostics
+        from .. import APP_VERSION
+        c_upd, b_upd = _make_card(
+            f"Software Updates & Diagnostics (v{APP_VERSION})",
+            "Check GitHub Releases for newer Windows/Linux POS builds or bundle sanitized logs for support.",
+        )
+        upd_btns = QHBoxLayout()
+        upd_btns.setSpacing(10)
+        self.btn_check_upd = make_btn("Check for App Updates", "PrimaryBtn", self._check_for_updates)
+        self.btn_diag_zip = make_btn("Export Support Diagnostics (.zip)", "", self._export_diagnostics_zip)
+        upd_btns.addWidget(self.btn_check_upd)
+        upd_btns.addWidget(self.btn_diag_zip)
+        upd_btns.addStretch()
+        b_upd.addLayout(upd_btns)
+        lay.addWidget(c_upd)
 
         lay.addStretch(1)
         return sc
@@ -1583,6 +1702,25 @@ class SettingsModule(QWidget):
         rm_idx = self.round_mode_cb.findData(ro_mode)
         if rm_idx >= 0:
             self.round_mode_cb.setCurrentIndex(rm_idx)
+
+        comp = tcfg.get("compliance") if isinstance(tcfg.get("compliance"), dict) else {}
+        inv_ser = tcfg.get("invoice_series") if isinstance(tcfg.get("invoice_series"), dict) else {}
+        self._loading_store_profile = True
+        try:
+            self.st_fssai.setText(str(comp.get("fssai_license") or cfg_now.get("fssai_license") or ""))
+            self.st_drug_lic.setText(str(comp.get("drug_license") or cfg_now.get("drug_license") or ""))
+            tzi = self.st_tz_cb.findData(str(comp.get("timezone") or cfg_now.get("store_timezone") or "Asia/Kolkata"))
+            if tzi >= 0:
+                self.st_tz_cb.setCurrentIndex(tzi)
+            self.st_idle_lock_spin.setValue(int(comp.get("idle_lock_minutes") or cfg_now.get("idle_lock_minutes") or 0))
+            self.st_req_shift_cb.setChecked(bool(comp.get("require_open_shift", cfg_now.get("require_open_shift", False))))
+            fyi = self.fy_start_cb.findData(int(inv_ser.get("fy_start_month") or cfg_now.get("fy_start_month") or 4))
+            if fyi >= 0:
+                self.fy_start_cb.setCurrentIndex(fyi)
+            self._update_invoice_series_preview()
+        finally:
+            self._loading_store_profile = False
+            self._clear_dirty()
         save_config({
             "round_off_enabled": ro_en,
             "round_off_mode": ro_mode,
@@ -1618,14 +1756,26 @@ class SettingsModule(QWidget):
         self.pl_time_end.setText(str(d.get("paylater_alert_end_time") or "20:00")[:5])
         self.pl_tpl.setText(str(d.get("paylater_alert_template") or ""))
 
-    def _patch_store(self, payload: dict, ok_msg: str):
+    def _patch_store(self, payload: dict, ok_msg: str, local_updates: dict | None = None, after_ok=None):
         sid = load_config().get("active_store_id")
         if not sid:
             show_error(self, "No Store", "No active store selected.")
             return
+
+        def _on_ok(r):
+            if local_updates:
+                save_config(local_updates)
+            if isinstance(r, dict):
+                save_config({"active_store": r})
+                self._on_store_loaded(r)
+            notify_settings_changed(r if isinstance(r, dict) else None)
+            if callable(after_ok):
+                after_ok()
+            show_info(self, "Saved", ok_msg)
+
         run_async(
             api.patch,
-            on_success=lambda r: (self._on_store_loaded(r) if isinstance(r, dict) else None, show_info(self, "Saved", ok_msg)),
+            on_success=_on_ok,
             on_error=lambda m: show_error(self, "Save Failed", m),
             path=f"/admin/stores/{sid}/",
             json_body=payload,
@@ -1686,16 +1836,13 @@ class SettingsModule(QWidget):
         tcfg["loose_billing_mode"] = loose_mode
         tcfg["weight_barcode_prefix"] = wt_pref
         tcfg["qr_display"] = qr_cfg
-        save_config({
+        local_updates = {
             "store_features": feats,
             "loose_items_enabled": loose_en,
             "loose_billing_mode": loose_mode,
             "weight_barcode_prefix": wt_pref,
             **qr_cfg,
-        })
-        notify_settings_changed()
-        if qr_cfg["qr_show_customer_window"]:
-            self._open_customer_display()
+        }
         self._patch_store(
             {
                 "bin_tracking_enabled": bool(feats.get("bin_tracking", False)),
@@ -1703,6 +1850,8 @@ class SettingsModule(QWidget):
                 "terminal_config": tcfg,
             },
             "Store features, checkout rules & UPI QR display settings saved.",
+            local_updates=local_updates,
+            after_ok=(self._open_customer_display if qr_cfg["qr_show_customer_window"] else None),
         )
 
     def _save_store(self):
@@ -1741,6 +1890,13 @@ class SettingsModule(QWidget):
             "qr_show_customer_window": self.qr_cust_win_cb.isChecked(),
             "qr_auto_on_split": self.qr_split_auto_cb.isChecked(),
         }
+        tcfg["compliance"] = {
+            "fssai_license": self.st_fssai.text().strip(),
+            "drug_license": self.st_drug_lic.text().strip(),
+            "timezone": str(self.st_tz_cb.currentData() or "Asia/Kolkata"),
+            "idle_lock_minutes": int(self.st_idle_lock_spin.value()),
+            "require_open_shift": self.st_req_shift_cb.isChecked(),
+        }
         payload = {
             "name": self.st_name.text().strip(),
             "short_code": self.st_code.text().strip().upper() or None,
@@ -1758,7 +1914,7 @@ class SettingsModule(QWidget):
             "pos_loyalty_enabled": bool(feats.get("loyalty_offers", True)),
             "terminal_config": tcfg,
         }
-        save_config({
+        local_updates = {
             "receipt_header": payload["pos_display_name"] or payload["name"],
             "upi_id": payload["upi_id"],
             "business_profile": profile_code,
@@ -1772,10 +1928,18 @@ class SettingsModule(QWidget):
             "currency_symbol": c_sym,
             "currency_code": c_code,
             "language": c_lang,
+            "fssai_license": tcfg["compliance"]["fssai_license"],
+            "drug_license": tcfg["compliance"]["drug_license"],
+            "store_timezone": tcfg["compliance"]["timezone"],
+            "idle_lock_minutes": tcfg["compliance"]["idle_lock_minutes"],
+            "require_open_shift": tcfg["compliance"]["require_open_shift"],
             **tcfg["qr_display"],
-        })
-        self._patch_store(payload, f"Store profile saved ({get_profile_label(profile_code)}). All open modules updated.")
-        notify_settings_changed()
+        }
+        self._patch_store(
+            payload,
+            f"Store profile saved ({get_profile_label(profile_code)}). All open modules updated.",
+            local_updates=local_updates,
+        )
 
     def _pick_logo(self):
         from PIL import Image, ImageOps
@@ -1818,10 +1982,22 @@ class SettingsModule(QWidget):
         self._refresh_logo_preview(saved_path)
         self._update_receipt_preview()
         notify_settings_changed()
+
+        # Sync optimized logo to backend so multi-counter PCs & Digital E-Bills share it
+        sid = load_config().get("active_store_id")
+        if sid:
+            def _upload_logo():
+                with open(saved_path, "rb") as fh:
+                    return api.post_multipart(
+                        f"/admin/stores/{sid}/logo/",
+                        files={"logo": ("store_logo.png", fh.read(), "image/png")},
+                    )
+            run_async(_upload_logo, on_success=lambda _: None, on_error=lambda _: None)
+
         show_info(
             self,
             "Logo Optimized & Saved",
-            "Logo auto-cropped & optimized for 58mm/80mm thermal printing.\nIt will now appear on both Bill Preview and printed thermal receipts.",
+            "Logo auto-cropped, optimized for 58mm/80mm thermal printing, and synced to your store profile.\nIt will now appear on Bill Preview, printed receipts & digital E-Bills.",
         )
 
     def _clear_logo(self):
@@ -1832,6 +2008,9 @@ class SettingsModule(QWidget):
         self._refresh_logo_preview("")
         self._update_receipt_preview()
         notify_settings_changed()
+        sid = load_config().get("active_store_id")
+        if sid:
+            run_async(api.delete, on_success=lambda _: None, on_error=lambda _: None, path=f"/admin/stores/{sid}/logo/")
 
     def _update_receipt_preview(self):
         if not hasattr(self, "rc_preview"):
@@ -1887,9 +2066,10 @@ class SettingsModule(QWidget):
             "return_policy_text": self.st_policy.toPlainText().strip(),
         }
         paper_w = self.paper_cb.currentText() or load_config().get("paper_width") or "58mm"
-        printer_nm = self.printer_cb.currentText().strip() or None
+        printer_nm = extract_printer_target(self.printer_cb.currentText()) or None
+        proto = str(self.receipt_proto_cb.currentData() or "auto")
         run_async(
-            lambda: print_receipt_direct(order, store=store, paper_width=paper_w, printer_name=printer_nm),
+            lambda: print_receipt_direct(order, store=store, paper_width=paper_w, printer_name=printer_nm, protocol=proto),
             on_success=lambda r: show_info(self, "Test Print", r[1]) if r[0] else show_error(self, "Print Failed", r[1]),
             on_error=lambda m: show_error(self, "Print Error", m),
         )
@@ -1916,17 +2096,21 @@ class SettingsModule(QWidget):
         tcfg = dict((self._store_raw or {}).get("terminal_config") or {})
         tcfg["round_off_enabled"] = ro_en
         tcfg["round_off_mode"] = ro_mode
+        tcfg["invoice_series"] = {
+            "fy_start_month": int(self.fy_start_cb.currentData() or 4),
+            "prefix": self.st_prefix.text().strip().upper(),
+        }
         tpl_code = str(self.bill_tpl_cb.currentData() or "CLASSIC_THERMAL")
         pol_txt = self.st_policy.toPlainText().strip()
-        save_config({
+        local_updates = {
             "receipt_footer": footer,
             "round_off_enabled": ro_en,
             "round_off_mode": ro_mode,
+            "fy_start_month": int(self.fy_start_cb.currentData() or 4),
             "bill_template": tpl_code,
             "bill_config": bcfg,
             "return_policy_text": pol_txt,
-        })
-        notify_settings_changed()
+        }
         self._patch_store(
             {
                 "invoice_prefix": self.st_prefix.text().strip().upper() or "",
@@ -1936,6 +2120,7 @@ class SettingsModule(QWidget):
                 "terminal_config": tcfg,
             },
             "Receipt layout, round-off & field settings saved.",
+            local_updates=local_updates,
         )
 
     def _save_whatsapp(self):
@@ -1980,14 +2165,23 @@ class SettingsModule(QWidget):
         if not old or len(p1) < 8 or p1 != p2:
             show_error(self, "Validation", "Enter current password and matching new passwords (min 8 chars).")
             return
+        def _on_pw_ok(res):
+            if isinstance(res, dict):
+                tok_updates = {}
+                if res.get("access") or res.get("token"):
+                    tok_updates["access_token"] = res.get("access") or res.get("token")
+                if res.get("refresh"):
+                    tok_updates["refresh_token"] = res.get("refresh")
+                if tok_updates:
+                    save_config(tok_updates)
+            self.pw_old.clear()
+            self.pw_new.clear()
+            self.pw_new2.clear()
+            show_info(self, "Password Updated", "Your password has been changed and your active session remains signed in.")
+
         run_async(
             api.post,
-            on_success=lambda _: (
-                show_info(self, "Password Updated", "Your password has been changed."),
-                self.pw_old.clear(),
-                self.pw_new.clear(),
-                self.pw_new2.clear(),
-            ),
+            on_success=_on_pw_ok,
             on_error=lambda m: show_error(self, "Update Failed", m),
             path="/auth/change-password/",
             json_body={"old_password": old, "current_password": old, "new_password": p1, "confirm_password": p2},
@@ -2245,13 +2439,14 @@ class SettingsModule(QWidget):
         self._load_printers(force=True, include_lan=True)
 
     def _save_local(self):
+        prev_url = (load_config().get("server_url") or "").rstrip("/")
         url = self.server_in.text().strip().rstrip("/")
         if url and not url.startswith(("http://", "https://")):
             show_error(self, "Validation", "Server Address must start with http:// or https://")
             return
+        new_url = url or prev_url
         save_config({
             "theme": "dark",
-            "terminal_name": self.terminal_in.text().strip() or "Counter 1",
             "printer_name": extract_printer_target(self.printer_cb.currentText()),
             "paper_width": self.paper_cb.currentText(),
             "receipt_protocol": str(self.receipt_proto_cb.currentData() or "auto"),
@@ -2261,7 +2456,7 @@ class SettingsModule(QWidget):
             "label_protocol": str(self.label_proto_cb.currentData() or "auto"),
             "auto_print": self.auto_print_cb.isChecked(),
             "sound_enabled": self.sound_cb.isChecked(),
-            "server_url": url or load_config().get("server_url"),
+            "server_url": new_url,
             "qr_show_pos_popup": self.qr_pos_popup_cb.isChecked(),
             "qr_push_store_app": self.qr_store_app_cb.isChecked(),
             "qr_show_customer_window": self.qr_cust_win_cb.isChecked(),
@@ -2274,6 +2469,8 @@ class SettingsModule(QWidget):
             "touch_mode": self.touch_mode_cb.isChecked(),
             "touch_keyboard_mode": str(self.touch_kb_mode_cb.currentData() or "manual"),
         })
+        if new_url != prev_url:
+            api.close()
         app_inst = QApplication.instance()
         if app_inst is not None:
             app_inst.setStyleSheet(build_qss("dark", touch_mode=self.touch_mode_cb.isChecked()))
@@ -2415,13 +2612,176 @@ class SettingsModule(QWidget):
         )
         if not out_path:
             return
-        try:
+        self.btn_save_local_db.setEnabled(False)
+
+        def _do_copy():
             with sqlite3.connect(str(src)) as src_conn, sqlite3.connect(out_path) as dst_conn:
                 src_conn.backup(dst_conn)
-            kb = max(1, Path(out_path).stat().st_size // 1024)
-            show_info(self, "Local DB Backup Saved", f"Atomic SQLite backup saved ({kb} KB):\n{out_path}")
+            return max(1, Path(out_path).stat().st_size // 1024)
+
+        run_async(
+            _do_copy,
+            on_success=lambda kb: (
+                self.btn_save_local_db.setEnabled(True),
+                show_info(self, "Local DB Backup Saved", f"Atomic SQLite backup saved ({kb} KB):\n{out_path}"),
+            ),
+            on_error=lambda m: (self.btn_save_local_db.setEnabled(True), show_error(self, "Local Backup Failed", m)),
+        )
+
+    def _restore_local_sqlite(self):
+        import sqlite3
+        from datetime import datetime
+        from pathlib import Path
+        from ..widgets.common import confirm
+
+        src_path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select Local Offline DB Backup to Restore",
+            str(Path.home()),
+            "SQLite Database (*.db);;All Files (*)",
+        )
+        if not src_path:
+            return
+        if not confirm(
+            self,
+            "Restore Local Offline Database",
+            f"Replace this PC's offline POS cache with:\n{src_path}\n\n"
+            "A safety backup of your current offline database will be saved automatically first.",
+        ):
+            return
+        dst = get_offline_db_path()
+        self.btn_restore_local_db.setEnabled(False)
+
+        def _do_restore():
+            # Verify integrity of backup DB first
+            with sqlite3.connect(src_path) as test_conn:
+                res = test_conn.execute("PRAGMA integrity_check").fetchone()
+                if not res or str(res[0]).lower() != "ok":
+                    raise RuntimeError("Selected file failed SQLite integrity check.")
+            if dst.exists():
+                safety = dst.with_name(f"pos_offline_pre_restore_{datetime.now().strftime('%Y%m%d_%H%M%S')}.db")
+                with sqlite3.connect(str(dst)) as c_cur, sqlite3.connect(str(safety)) as c_bak:
+                    c_cur.backup(c_bak)
+            with sqlite3.connect(src_path) as s_conn, sqlite3.connect(str(dst)) as d_conn:
+                s_conn.backup(d_conn)
+            return True
+
+        run_async(
+            _do_restore,
+            on_success=lambda _: (
+                self.btn_restore_local_db.setEnabled(True),
+                self.on_show(),
+                show_info(self, "Local DB Restored", "Offline SQLite database restored cleanly."),
+            ),
+            on_error=lambda m: (self.btn_restore_local_db.setEnabled(True), show_error(self, "Restore Failed", m)),
+        )
+
+    def _test_server_connection(self):
+        import httpx
+        url = self.server_in.text().strip().rstrip("/")
+        if not url.startswith(("http://", "https://")):
+            show_error(self, "Invalid URL", "Server Address must start with http:// or https://")
+            return
+        api_url = url if url.endswith("/api") else f"{url}/api"
+        self.btn_test_srv.setEnabled(False)
+        self.btn_test_srv.setText("Testing…")
+
+        def _probe():
+            r = httpx.get(f"{api_url}/core/health/", timeout=6.0, follow_redirects=True)
+            if r.status_code >= 400:
+                r = httpx.get(f"{api_url}/health/", timeout=6.0, follow_redirects=True)
+            return r.status_code
+
+        def _ok(code):
+            self.btn_test_srv.setEnabled(True)
+            self.btn_test_srv.setText("Test Connection")
+            if 200 <= code < 300:
+                show_info(self, "Server Reachable", f"Connected cleanly to:\n{url}\n(HTTP {code})")
+            else:
+                show_error(self, "Server Error", f"Server responded with HTTP {code}.")
+
+        def _err(m):
+            self.btn_test_srv.setEnabled(True)
+            self.btn_test_srv.setText("Test Connection")
+            show_error(self, "Connection Failed", f"Could not reach {url}:\n{m}")
+
+        run_async(_probe, on_success=_ok, on_error=_err)
+
+    def _check_for_updates(self):
+        from ..updater import check_for_updates
+        from ..widgets.common import confirm
+
+        self.btn_check_upd.setEnabled(False)
+        self.btn_check_upd.setText("Checking…")
+
+        def _ok(info):
+            self.btn_check_upd.setEnabled(True)
+            self.btn_check_upd.setText("Check for App Updates")
+            if info.get("update_available"):
+                notes = info.get("release_notes") or "Includes bug fixes and performance upgrades."
+                if confirm(
+                    self,
+                    f"Update Available — v{info['latest_version']}",
+                    f"Current version: v{info['current_version']}\n"
+                    f"Latest version:  v{info['latest_version']}\n\n"
+                    f"{notes[:420]}\n\n"
+                    "Open the download page in your browser now?",
+                ):
+                    QDesktopServices.openUrl(QUrl(info["download_url"]))
+            else:
+                show_info(
+                    self,
+                    "Up to Date",
+                    f"You are running the latest version of ExiDash Store POS (v{info['current_version']}).",
+                )
+
+        def _err(m):
+            self.btn_check_upd.setEnabled(True)
+            self.btn_check_upd.setText("Check for App Updates")
+            show_error(self, "Update Check Failed", str(m))
+
+        run_async(check_for_updates, on_success=_ok, on_error=_err)
+
+    def _export_diagnostics_zip(self):
+        import json as _json
+        import platform as _plat
+        import zipfile
+        from datetime import datetime
+        from pathlib import Path
+        from .. import APP_VERSION
+        from ..config import get_app_data_dir
+
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        out_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Save Support Diagnostics Bundle",
+            str(Path.home() / f"exidash_diagnostics_{stamp}.zip"),
+            "ZIP Archive (*.zip)",
+        )
+        if not out_path:
+            return
+        try:
+            cfg = dict(load_config())
+            for secret_key in ("access_token", "refresh_token", "whatsapp_api_token"):
+                if cfg.get(secret_key):
+                    cfg[secret_key] = "<REDACTED>"
+            sys_info = {
+                "app_version": APP_VERSION,
+                "os": _plat.platform(),
+                "python": _plat.python_version(),
+                "offline_stats": get_offline_stats(),
+                "exported_at": datetime.now().isoformat(),
+            }
+            app_dir = get_app_data_dir()
+            with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("system_info.json", _json.dumps(sys_info, indent=2))
+                zf.writestr("config_sanitized.json", _json.dumps(cfg, indent=2, default=str))
+                for log_file in sorted(app_dir.glob("crash.log*")):
+                    if log_file.is_file():
+                        zf.write(str(log_file), arcname=log_file.name)
+            show_info(self, "Diagnostics Exported", f"Sanitized support diagnostics bundle saved:\n{out_path}")
         except Exception as exc:
-            show_error(self, "Local Backup Failed", str(exc))
+            show_error(self, "Diagnostics Error", str(exc))
 
     def _run_server_backup_now(self):
         self.btn_run_srv_bkp.setEnabled(False)

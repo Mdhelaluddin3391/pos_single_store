@@ -197,10 +197,20 @@ class STORECustomerReturnProcessView(APIView):
             return Response({"error": "Free promotional gift items cannot be returned or refunded separately."}, status=400)
 
         prod = item.product
-        policy_type = getattr(prod, 'policy_type', 'RETURN_OR_REPLACE' if item.pos_item_id else ('REPLACEMENT_ONLY' if item.is_exchangeable else 'NON_RETURNABLE'))
-        raw_window = getattr(prod, 'return_window_days', None)
+        pos_it = getattr(item, 'pos_item', None)
+        if prod:
+            policy_type = getattr(prod, 'policy_type', 'REPLACEMENT_ONLY' if item.is_exchangeable else 'NON_RETURNABLE')
+            raw_window = getattr(prod, 'return_window_days', None)
+            is_returnable = (policy_type != 'NON_RETURNABLE')
+        elif pos_it:
+            is_returnable = bool(getattr(pos_it, 'is_returnable', True))
+            policy_type = 'RETURN_OR_REPLACE' if is_returnable else 'NON_RETURNABLE'
+            raw_window = getattr(pos_it, 'return_window_days', None)
+        else:
+            policy_type = 'REPLACEMENT_ONLY' if item.is_exchangeable else 'NON_RETURNABLE'
+            raw_window = None
+            is_returnable = bool(item.is_exchangeable)
         window_days = raw_window if raw_window is not None else 7
-        is_returnable = (policy_type != 'NON_RETURNABLE') if prod else bool(item.is_exchangeable or item.pos_item_id)
 
         if not is_returnable:
             return Response({"error": "Item is non-returnable according to product policy."}, status=400)
@@ -323,7 +333,14 @@ class STORECustomerReturnProcessView(APIView):
                 elif condition == 'GOOD':
                     pos_locked.stock_quantity = (pos_locked.stock_quantity or Decimal('0.000')) + ret_dec
                     pos_locked.save(update_fields=['stock_quantity'])
-                    latest_batch = PosItemBatch.objects.select_for_update().filter(pos_item=pos_locked).order_by('-expiry_date', '-created_at').first()
+                    today_d = timezone.localdate()
+                    latest_batch = (
+                        PosItemBatch.objects.select_for_update()
+                        .filter(pos_item=pos_locked)
+                        .filter(Q(expiry_date__isnull=True) | Q(expiry_date__gte=today_d))
+                        .order_by('-expiry_date', '-created_at')
+                        .first()
+                    )
                     if latest_batch:
                         latest_batch.quantity = (latest_batch.quantity or Decimal('0.000')) + ret_dec
                         latest_batch.save(update_fields=['quantity'])
@@ -334,7 +351,7 @@ class STORECustomerReturnProcessView(APIView):
                             batch_number=f"RET-{order.order_id}-{item.id}",
                             purchase_cost=pos_locked.purchase_cost or Decimal('0.00'),
                             mrp=pos_locked.mrp or pos_locked.selling_price,
-                            expiry_date=pos_locked.expiry_date,
+                            expiry_date=pos_locked.expiry_date if (pos_locked.expiry_date and pos_locked.expiry_date >= today_d) else None,
                             quantity=ret_dec,
                         )
 
@@ -358,11 +375,20 @@ class STORECustomerReturnProcessView(APIView):
             order.refund_status = 'PROCESSED' if (ref_dec_amt > Decimal('0.00') and credited_to_wallet >= ref_dec_amt) else 'PENDING'
             order.save(update_fields=['refund_amount', 'refund_status'])
 
-            # Reverse loyalty redemption if all items in the order have now been returned
+            # Reverse consignment vendor payout proportionally on returned consignment items
+            if getattr(item, 'vendor_id', None) and getattr(item.vendor, 'vendor_type', '') == 'CONSIGNMENT_PARTNER' and not getattr(item, 'is_vendor_settled', False):
+                eff_q_dec = Decimal(str(eff_qty or 1))
+                if eff_q_dec > Decimal('0'):
+                    ratio_ret = min(Decimal('1.0000'), Decimal(str(req_qty)) / eff_q_dec)
+                    item.commission_amount = max(Decimal('0.00'), (Decimal(str(item.commission_amount or 0)) * (Decimal('1.0000') - ratio_ret)).quantize(Decimal('0.01')))
+                    item.vendor_payout = max(Decimal('0.00'), (Decimal(str(item.vendor_payout or 0)) * (Decimal('1.0000') - ratio_ret)).quantize(Decimal('0.01')))
+                    item.save(update_fields=['commission_amount', 'vendor_payout'])
+
+            # Reverse loyalty redemption if all non-gift items in the order have now been returned
             redemption = PosLoyaltyRedemption.objects.select_for_update().filter(order=order, status='APPLIED').first()
             if redemption:
                 has_remaining_items = False
-                for oi in order.items.filter(is_cancelled=False).prefetch_related('customer_returns'):
+                for oi in order.items.filter(is_cancelled=False, is_free_gift=False).prefetch_related('customer_returns'):
                     oi_qty = oi.picked_quantity if oi.picked_quantity is not None else oi.quantity
                     oi_ret = sum(r.quantity for r in oi.customer_returns.all() if r.action == 'RETURN')
                     if oi_qty > oi_ret:
@@ -396,9 +422,11 @@ class STORECustomerReturnProcessView(APIView):
                     ref_dec = Decimal(str(refund_amount))
                     if remaining_pl_cap is not None:
                         ref_dec = min(ref_dec, remaining_pl_cap)
+                    curr_due = Decimal(str(customer.total_due or 0))
+                    ref_dec = min(ref_dec, max(Decimal('0.00'), curr_due))
                     if ref_dec > Decimal('0.00'):
                         paylater_reversed = ref_dec
-                        customer.total_due = max(Decimal('0.00'), (customer.total_due or Decimal('0.00')) - ref_dec)
+                        customer.total_due = max(Decimal('0.00'), curr_due - ref_dec)
                         customer.save(update_fields=['total_due'])
                         PayLaterLedger.objects.create(
                             customer=customer,
@@ -408,10 +436,14 @@ class STORECustomerReturnProcessView(APIView):
                             description=f'Return/Refund ({req_qty}x) for Item: {item.product_name}'
                         )
 
-            # Sync cash refund paid out from drawer to active POSShift (matching Monthly Cashbook logic)
+            # Sync cash refund paid out from drawer to active POSShift (respect explicit refund_mode & counter_name)
             cash_refund_out = max(Decimal('0.00'), ref_dec_amt - credited_to_wallet - paylater_reversed)
             pm_upper = (order.payment_method or '').upper()
-            is_bank_pm = any(k in pm_upper for k in ('UPI', 'CARD', 'ONLINE', 'RAZORPAY', 'NET_BANKING'))
+            is_bank_pm = (
+                refund_mode in ('UPI', 'BANK', 'BANK_TRANSFER', 'CARD')
+                or (refund_mode != 'CASH' and any(k in pm_upper for k in ('UPI', 'CARD', 'ONLINE', 'RAZORPAY', 'NET_BANKING')))
+            )
+            counter_name = str(request.data.get('counter_name') or getattr(order, 'counter_name', '') or '').strip() or None
             if cash_refund_out > Decimal('0.00') and not is_bank_pm and order.store_id:
                 from core.accounting_services import record_shift_cash_movement
                 record_shift_cash_movement(
@@ -420,12 +452,13 @@ class STORECustomerReturnProcessView(APIView):
                     tx_type='CASH_OUT',
                     reason=f'Customer Return Cash Refund ({order.order_id or order.id}: {req_qty}x {item.product_name})',
                     user=request.user,
+                    counter_name=counter_name,
                 )
 
             loyalty_cust = (
                 PosLoyaltyRedemption.objects.filter(order=order).select_related('customer').first().customer
                 if PosLoyaltyRedemption.objects.filter(order=order).exists()
-                else find_loyalty_customer(order.customer_phone, lock=True)
+                else find_loyalty_customer(order.customer_phone, lock=True, tenant=order.store.tenant if order.store else None)
             )
             if loyalty_cust:
                 sync_customer_loyalty_cache(loyalty_cust)

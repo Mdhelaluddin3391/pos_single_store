@@ -29,9 +29,11 @@ from PySide6.QtWidgets import (
 from ..api_client import api
 from ..config import fmt_inr, load_config
 from ..feature_flags import persist_store_features_locally, resolve_features, subscribe_settings_change, unsubscribe_settings_change
+from ..utils.barcode_encoder import encode_barcode_bits, secret_cost_cipher
 from ..utils.weight_barcode import get_presets_for_unit, plu_for_item
 from ..hardware import (
     discover_printers,
+    extract_printer_target,
     list_printers,
     print_apparel_hangtag,
     print_barcode_labels,
@@ -50,18 +52,22 @@ from ..widgets.common import (
 )
 from ..workers import run_async
 
-# (label, width_mm, height_mm, gap_mm, columns)
+# (label, width_mm, height_mm, gap_mm, columns, label_type)
 PRODUCT_LABEL_TEMPLATES = [
-    ("Grocery Standard — 50×25 mm (1-up)", 50, 25, 2, 1),
-    ("Grocery Twin Roll — 50×25 mm (2-up)", 50, 25, 2, 2),
-    ("Compact Product — 40×30 mm (1-up)", 40, 30, 2, 1),
-    ("Mini / Pharma / Spice — 38×25 mm (2-up)", 38, 25, 2, 2),
-    ("Clothing / Apparel Hang-Tag — 50×75 mm", 50, 75, 3, 1),
-    ("Garment Price Tag — 38×50 mm (1-up)", 38, 50, 2, 1),
-    ("Boutique / Jewelry Tag — 40×60 mm", 40, 60, 3, 1),
-    ("Shelf / Rack Strip — 100×30 mm (1-up)", 100, 30, 2, 1),
-    ("Shipping / Carton Box — 100×150 mm", 100, 150, 3, 1),
-    ("Custom Size", 0, 0, 2, 1),
+    ("Grocery Standard — 50×25 mm (1-up)", 50, 25, 2, 1, "standard"),
+    ("Grocery Twin Roll — 50×25 mm (2-up)", 50, 25, 2, 2, "standard"),
+    ("Compact Product — 40×30 mm (1-up)", 40, 30, 2, 1, "standard"),
+    ("Pharmacy Micro-Strip — 35×15 mm (2-up)", 35, 15, 2, 2, "pharmacy"),
+    ("Mini / Spice / Bottle — 38×25 mm (2-up)", 38, 25, 2, 2, "standard"),
+    ("Jewellery / Optical Dumbbell — 72×10 mm", 72, 10, 2, 1, "jewellery"),
+    ("Jewellery Dumbbell Wide — 80×12 mm", 80, 12, 2, 1, "jewellery"),
+    ("Clothing / Apparel Hang-Tag — 50×75 mm", 50, 75, 3, 1, "standard"),
+    ("Garment / Footwear Tag — 38×50 mm (1-up)", 38, 50, 2, 1, "standard"),
+    ("Electronics Dual-IMEI — 50×30 mm (1-up)", 50, 30, 2, 1, "electronics"),
+    ("Bakery Fresh Pack — 50×35 mm (1-up)", 50, 35, 2, 1, "standard"),
+    ("Shelf-Edge Price Talker — 100×30 mm", 100, 30, 2, 1, "shelf"),
+    ("Shipping / Carton Box — 100×150 mm", 100, 150, 3, 1, "standard"),
+    ("Custom Size", 0, 0, 2, 1, "standard"),
 ]
 
 BIN_LABEL_TEMPLATES = [
@@ -89,21 +95,24 @@ class _BarcodeBarsWidget(QWidget):
         p = QPainter(self)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor("#0F172A"))
-        pattern = [2, 1, 1, 2, 1, 3, 1, 1]
-        for ch in self._code[:16]:
-            v = ord(ch)
-            pattern.extend([1 + (v % 2), 1, 1 + ((v >> 1) % 3), 1])
-        pattern.extend([2, 1, 1, 2])
-        total_units = sum(pattern)
+        bits = encode_barcode_bits(self._code)
+        if not bits:
+            return
         w = max(80.0, float(self.width()) - 16.0)
-        unit = w / max(1, total_units)
-        x = (float(self.width()) - total_units * unit) / 2.0
+        mod_w = w / max(1, len(bits))
+        x0 = (float(self.width()) - len(bits) * mod_w) / 2.0
         h = float(self.height()) - 2.0
-        for idx, units in enumerate(pattern):
-            bw = units * unit
-            if idx % 2 == 0:
-                p.drawRect(int(round(x)), 1, max(1, int(round(bw))), int(h))
-            x += bw
+        i = 0
+        n = len(bits)
+        while i < n:
+            if bits[i] == "1":
+                j = i + 1
+                while j < n and bits[j] == "1":
+                    j += 1
+                p.drawRect(QRectF(x0 + i * mod_w, 1.0, max(0.8, (j - i) * mod_w), h))
+                i = j
+            else:
+                i += 1
 
 
 def _render_apparel_tag_painter(p: QPainter, rect: QRectF, tag: dict, draw_hole: bool = True):
@@ -222,22 +231,22 @@ def _render_apparel_tag_painter(p: QPainter, rect: QRectF, tag: dict, draw_hole:
     bc_h = min(h * 0.20, h - (cy - y) - (h * 0.19 if layout != "washcare" else h * 0.06))
     bc_h = max(24.0, bc_h)
 
-    # Vector barcode bars
+    # Real ISO/IEC 15417 Code-128B / GS1 EAN-13 vector barcode bars (100% scannable!)
     p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(dark)
-    pattern = [2, 1, 1, 2, 1, 3, 1, 1]
-    for ch in code[:16]:
-        v = ord(ch)
-        pattern.extend([1 + (v % 2), 1, 1 + ((v >> 1) % 3), 1])
-    pattern.extend([2, 1, 1, 2])
-    tot_u = max(1, sum(pattern))
-    ux = bc_w / tot_u
-    bx = cx
-    for i, u in enumerate(pattern):
-        bw = u * ux
-        if i % 2 == 0:
-            p.drawRect(QRectF(bx, cy + 2, max(0.8, bw), bc_h - 4))
-        bx += bw
+    bits = encode_barcode_bits(code)
+    ux = bc_w / max(1, len(bits))
+    i = 0
+    n = len(bits)
+    while i < n:
+        if bits[i] == "1":
+            j = i + 1
+            while j < n and bits[j] == "1":
+                j += 1
+            p.drawRect(QRectF(cx + i * ux, cy + 2, max(0.7, (j - i) * ux), bc_h - 4))
+            i = j
+        else:
+            i += 1
 
     # Optional crisp QR code on the right
     if show_qr and qr_size > 12:
@@ -518,10 +527,13 @@ class BarcodesModule(QWidget):
 
         hdr, actions = make_page_header(
             "GTIN & Label Studio",
-            "Size templates (grocery, apparel tags, shelf & box), bulk multi-product printing & bin location labels",
+            "Store-type templates (Jewellery Dumbbell, Apparel Hang-Tags, Pharmacy Strip, Grocery & Bin), custom templates & calibration",
         )
-        actions.addWidget(make_btn("Refresh All", "", self.on_show, icon_name="refresh"))
+        actions.addWidget(make_btn("Save Template…", "", self._save_custom_template))
+        actions.addWidget(make_btn("Load Template…", "", self._load_custom_template))
+        actions.addWidget(make_btn("Alignment Ruler", "", self._print_alignment_ruler))
         actions.addWidget(make_btn("Print Test Label", "", self._test_label))
+        actions.addWidget(make_btn("Refresh All", "", self.on_show, icon_name="refresh"))
         root.addLayout(hdr)
 
         self.tabs = QTabWidget()
@@ -666,15 +678,15 @@ class BarcodesModule(QWidget):
         form.addRow("Protocol:", self.proto_cb)
 
         self.tpl_cb = QComboBox()
-        for label, w, h, g, c in PRODUCT_LABEL_TEMPLATES:
-            self.tpl_cb.addItem(label, (w, h, g, c))
+        for label, w, h, g, c, lt in PRODUCT_LABEL_TEMPLATES:
+            self.tpl_cb.addItem(label, (w, h, g, c, lt))
         self.tpl_cb.currentIndexChanged.connect(self._on_product_tpl_changed)
         form.addRow("Size Template:", self.tpl_cb)
 
         dim_row = QHBoxLayout()
         dim_row.setSpacing(6)
-        self.w_spin = QSpinBox(); self.w_spin.setRange(20, 120); self.w_spin.setValue(50); self.w_spin.setSuffix("W")
-        self.h_spin = QSpinBox(); self.h_spin.setRange(15, 160); self.h_spin.setValue(25); self.h_spin.setSuffix("H")
+        self.w_spin = QSpinBox(); self.w_spin.setRange(10, 120); self.w_spin.setValue(50); self.w_spin.setSuffix("W")
+        self.h_spin = QSpinBox(); self.h_spin.setRange(8, 160); self.h_spin.setValue(25); self.h_spin.setSuffix("H")
         self.gap_spin = QSpinBox(); self.gap_spin.setRange(0, 10); self.gap_spin.setValue(2); self.gap_spin.setSuffix("g")
         self.cols_spin = QSpinBox(); self.cols_spin.setRange(1, 2); self.cols_spin.setValue(1); self.cols_spin.setSuffix("up")
         for w in (self.w_spin, self.h_spin, self.gap_spin, self.cols_spin):
@@ -683,21 +695,49 @@ class BarcodesModule(QWidget):
             dim_row.addWidget(w, 1)
         form.addRow("Size (mm):", dim_row)
 
+        cal_row = QHBoxLayout()
+        cal_row.setSpacing(6)
+        self.dpi_cb = QComboBox()
+        self.dpi_cb.addItem("203 DPI", 203)
+        self.dpi_cb.addItem("300 DPI", 300)
+        self.sensor_cb = QComboBox()
+        self.sensor_cb.addItem("Gap", "gap")
+        self.sensor_cb.addItem("BlackMark", "blackmark")
+        self.sensor_cb.addItem("Continuous", "continuous")
+        self.darkness_spin = QSpinBox(); self.darkness_spin.setRange(1, 15); self.darkness_spin.setValue(10); self.darkness_spin.setPrefix("D:")
+        self.ox_spin = QSpinBox(); self.ox_spin.setRange(-10, 10); self.ox_spin.setValue(0); self.ox_spin.setPrefix("X:")
+        self.oy_spin = QSpinBox(); self.oy_spin.setRange(-10, 10); self.oy_spin.setValue(0); self.oy_spin.setPrefix("Y:")
+        cal_row.addWidget(self.dpi_cb)
+        cal_row.addWidget(self.sensor_cb)
+        cal_row.addWidget(self.darkness_spin)
+        cal_row.addWidget(self.ox_spin)
+        cal_row.addWidget(self.oy_spin)
+        form.addRow("Calibration:", cal_row)
+
         self.store_in = QLineEdit(load_config().get("receipt_header") or "")
         self.store_in.setPlaceholderText("Store name on sticker")
         form.addRow("Store Name:", self.store_in)
 
         self.subtitle_in = QLineEdit()
-        self.subtitle_in.setPlaceholderText("Optional: Size / Color / Note (e.g. L · Navy)")
+        self.subtitle_in.setPlaceholderText("Optional: Purity/Wt (22K · 4.2g), Size/Color, or Warranty")
         form.addRow("Tag Note:", self.subtitle_in)
 
         opt_row = QHBoxLayout()
-        self.show_mrp_cb = QCheckBox("Show MRP"); self.show_mrp_cb.setChecked(True)
-        self.show_sell_cb = QCheckBox("Show Selling Price"); self.show_sell_cb.setChecked(True)
+        self.show_mrp_cb = QCheckBox("MRP"); self.show_mrp_cb.setChecked(True)
+        self.show_sell_cb = QCheckBox("Selling"); self.show_sell_cb.setChecked(True)
+        self.show_exp_cb = QCheckBox("Batch/Exp"); self.show_exp_cb.setChecked(False)
+        self.show_cipher_cb = QCheckBox("Cost Code"); self.show_cipher_cb.setChecked(False)
         opt_row.addWidget(self.show_mrp_cb)
         opt_row.addWidget(self.show_sell_cb)
+        opt_row.addWidget(self.show_exp_cb)
+        opt_row.addWidget(self.show_cipher_cb)
         opt_row.addStretch()
-        form.addRow("Price Fields:", opt_row)
+        form.addRow("Fields:", opt_row)
+
+        self.cipher_word_in = QLineEdit("BLACKHORSE")
+        self.cipher_word_in.setMaxLength(10)
+        self.cipher_word_in.setPlaceholderText("10-letter unique cipher key (e.g. BLACKHORSE)")
+        form.addRow("Cost Cipher Key:", self.cipher_word_in)
 
         # Single-item quick override
         self.name_in = QLineEdit()
@@ -706,14 +746,17 @@ class BarcodesModule(QWidget):
         self.code_in.setPlaceholderText("Barcode / GTIN value")
         self.mrp_in = QLineEdit()
         self.mrp_in.setPlaceholderText("MRP")
+        self.sell_in = QLineEdit()
+        self.sell_in.setPlaceholderText("Selling Price")
         self.copies_spin = QSpinBox(); self.copies_spin.setRange(1, 500); self.copies_spin.setValue(1)
         form.addRow("Preview Item:", self.name_in)
         form.addRow("Barcode Value:", self.code_in)
         sm_row = QHBoxLayout()
         sm_row.addWidget(self.mrp_in, 1)
-        sm_row.addWidget(QLabel("Copies:"))
+        sm_row.addWidget(self.sell_in, 1)
+        sm_row.addWidget(QLabel("Qty:"))
         sm_row.addWidget(self.copies_spin)
-        form.addRow("MRP / Single Qty:", sm_row)
+        form.addRow("MRP / Rate / Qty:", sm_row)
 
         rl.addLayout(form)
 
@@ -753,7 +796,7 @@ class BarcodesModule(QWidget):
         pv_wrap.addStretch()
         rl.addLayout(pv_wrap)
 
-        for inp in (self.name_in, self.code_in, self.mrp_in, self.store_in, self.subtitle_in):
+        for inp in (self.name_in, self.code_in, self.mrp_in, self.sell_in, self.store_in, self.subtitle_in):
             inp.textChanged.connect(self._update_preview)
         self.show_mrp_cb.toggled.connect(self._update_preview)
         self.show_sell_cb.toggled.connect(self._update_preview)
@@ -1059,6 +1102,9 @@ class BarcodesModule(QWidget):
         self.ap_print_btn = make_btn("Print to Label Printer", "PrimaryBtn", self._print_apparel_thermal, icon_name="printer")
         self.ap_print_btn.setMinimumHeight(40)
         rl.addWidget(self.ap_print_btn)
+        self.ap_sizerun_btn = make_btn("Size-Run Batch (S/M/L/XL)…", "SuccessBtn", self._print_apparel_size_run, icon_name="barcode")
+        self.ap_sizerun_btn.setMinimumHeight(36)
+        rl.addWidget(self.ap_sizerun_btn)
         self.ap_pdf_btn = make_btn("Save A4 Cut-Sheet PDF…", "", self._export_apparel_a4_pdf, icon_name="receipt")
         self.ap_pdf_btn.setMinimumHeight(36)
         rl.addWidget(self.ap_pdf_btn)
@@ -1117,8 +1163,8 @@ class BarcodesModule(QWidget):
 
     def _print_apparel_thermal(self):
         tag = self._current_apparel_tag()
-        printer = self.printer_cb.currentText().strip() or load_config().get("label_printer_name") or ""
-        proto = self.proto_cb.currentText().strip() or "auto"
+        printer = self._resolved_printer()
+        proto = str(self.proto_cb.currentData() or "auto")
         run_async(
             lambda: print_apparel_hangtag(
                 tag,
@@ -1128,6 +1174,155 @@ class BarcodesModule(QWidget):
                 height_mm=int(tag["height_mm"]),
             ),
             on_success=lambda res: show_info(self, "Hang-Tag Printed", res[1]) if res[0] else show_error(self, "Print Failed", res[1]),
+            on_error=lambda m: show_error(self, "Print Error", m),
+        )
+
+    def _print_apparel_size_run(self):
+        """Batch-print a full garment size run (e.g. S:4, M:8, L:8, XL:6) in one job."""
+        from ..widgets.common import prompt_text
+        raw, ok = prompt_text(
+            self,
+            "Apparel Size-Run Batch Print",
+            "Enter size quantities separated by commas (e.g. S:4, M:8, L:8, XL:6):",
+            text="S:2, M:4, L:4, XL:2",
+        )
+        if not ok or not raw.strip():
+            return
+        jobs = []
+        base_tag = self._current_apparel_tag()
+        for part in raw.split(","):
+            if ":" not in part:
+                continue
+            sz, cnt_s = part.split(":", 1)
+            sz = sz.strip().upper()
+            try:
+                cnt = max(0, int(cnt_s.strip()))
+            except ValueError:
+                continue
+            if sz and cnt > 0:
+                t = dict(base_tag)
+                t["size"] = sz
+                t["copies"] = cnt
+                jobs.append(t)
+        if not jobs:
+            show_error(self, "Invalid Format", "Use format like: S:4, M:8, L:8, XL:6")
+            return
+        printer = self._resolved_printer()
+        proto = str(self.proto_cb.currentData() or "auto")
+
+        def _do_batch():
+            total_printed = 0
+            for t in jobs:
+                ok_p, msg = print_apparel_hangtag(t, printer_name=printer, protocol=proto, width_mm=int(t["width_mm"]), height_mm=int(t["height_mm"]))
+                if not ok_p:
+                    raise RuntimeError(f"Size {t['size']}: {msg}")
+                total_printed += int(t["copies"])
+            return total_printed
+
+        run_async(
+            _do_batch,
+            on_success=lambda n: show_info(self, "Size-Run Printed", f"Sent {n} hang-tag(s) across {len(jobs)} size(s) to printer."),
+            on_error=lambda m: show_error(self, "Size-Run Print Failed", m),
+        )
+
+    def _save_custom_template(self):
+        from ..widgets.common import prompt_text
+        name, ok = prompt_text(self, "Save Custom Label Template", "Template name (e.g. Ring Dumbbell 72x10, Diwali Shelf Talker):")
+        if not ok or not name.strip():
+            return
+        tname = name.strip()
+        tpl = {
+            "name": tname,
+            "width_mm": int(self.w_spin.value()) if hasattr(self, "w_spin") else 50,
+            "height_mm": int(self.h_spin.value()) if hasattr(self, "h_spin") else 25,
+            "gap_mm": int(self.gap_spin.value()) if hasattr(self, "gap_spin") else 2,
+            "columns": int(self.cols_cb.currentData() or 1) if hasattr(self, "cols_cb") else 1,
+            "dpi": int(self.dpi_cb.currentData() or 203) if hasattr(self, "dpi_cb") else 203,
+            "darkness": int(self.dark_spin.value()) if hasattr(self, "dark_spin") else 10,
+            "offset_x_mm": int(self.ox_spin.value()) if hasattr(self, "ox_spin") else 0,
+            "offset_y_mm": int(self.oy_spin.value()) if hasattr(self, "oy_spin") else 0,
+            "media_sensor": str(self.sensor_cb.currentData() or "gap") if hasattr(self, "sensor_cb") else "gap",
+            "preset_key": str(self.tpl_cb.currentData() or "") if hasattr(self, "tpl_cb") else "",
+        }
+        cfg = load_config()
+        saved = dict(cfg.get("label_templates") or {})
+        saved[tname] = tpl
+        save_config({"label_templates": saved})
+        # Also mirror into Store.terminal_config["label_templates"] (ZERO DB migration!)
+        sid = cfg.get("active_store_id")
+        if sid:
+            store_raw = dict(cfg.get("active_store") or {})
+            tcfg = dict(store_raw.get("terminal_config") or {})
+            tcfg["label_templates"] = saved
+            run_async(api.patch, on_success=lambda _: None, on_error=lambda _: None, path=f"/admin/stores/{sid}/", json_body={"terminal_config": tcfg})
+        show_info(self, "Template Saved", f"Custom label template '{tname}' saved for this store.")
+
+    def _load_custom_template(self):
+        from PySide6.QtWidgets import QInputDialog
+        cfg = load_config()
+        saved = dict(cfg.get("label_templates") or {})
+        store_tpls = ((cfg.get("active_store") or {}).get("terminal_config") or {}).get("label_templates") or {}
+        if isinstance(store_tpls, dict):
+            saved.update(store_tpls)
+        if not saved:
+            show_info(self, "No Saved Templates", "No custom label templates saved yet. Configure size/calibration and click 'Save Template…'.")
+            return
+        names = sorted(saved.keys())
+        choice, ok = QInputDialog.getItem(self, "Load Custom Label Template", "Select template:", names, 0, False)
+        if not ok or choice not in saved:
+            return
+        tpl = saved[choice]
+        if hasattr(self, "w_spin"):
+            self.w_spin.setValue(int(tpl.get("width_mm") or 50))
+        if hasattr(self, "h_spin"):
+            self.h_spin.setValue(int(tpl.get("height_mm") or 25))
+        if hasattr(self, "gap_spin"):
+            self.gap_spin.setValue(int(tpl.get("gap_mm") or 2))
+        if hasattr(self, "dpi_cb"):
+            di = self.dpi_cb.findData(int(tpl.get("dpi") or 203))
+            if di >= 0:
+                self.dpi_cb.setCurrentIndex(di)
+        if hasattr(self, "dark_spin"):
+            self.dark_spin.setValue(int(tpl.get("darkness") or 10))
+        if hasattr(self, "ox_spin"):
+            self.ox_spin.setValue(int(tpl.get("offset_x_mm") or 0))
+        if hasattr(self, "oy_spin"):
+            self.oy_spin.setValue(int(tpl.get("offset_y_mm") or 0))
+        show_info(self, "Template Applied", f"Loaded template '{choice}' ({tpl.get('width_mm')}×{tpl.get('height_mm')} mm, {tpl.get('dpi')} DPI).")
+
+    def _print_alignment_ruler(self):
+        """Print a 1-label calibration alignment grid with border & offset markers to dial in X/Y mm."""
+        w = int(self.w_spin.value()) if hasattr(self, "w_spin") else 50
+        h = int(self.h_spin.value()) if hasattr(self, "h_spin") else 25
+        ox = int(self.ox_spin.value()) if hasattr(self, "ox_spin") else 0
+        oy = int(self.oy_spin.value()) if hasattr(self, "oy_spin") else 0
+        dpi = int(self.dpi_cb.currentData() or 203) if hasattr(self, "dpi_cb") else 203
+        dark = int(self.dark_spin.value()) if hasattr(self, "dark_spin") else 10
+        sensor = str(self.sensor_cb.currentData() or "gap") if hasattr(self, "sensor_cb") else "gap"
+        printer = self._resolved_printer()
+        proto = str(self.proto_cb.currentData() or "auto")
+        sample = [{
+            "name": f"ALIGN {w}x{h}mm X:{ox:+d} Y:{oy:+d}",
+            "barcode": "123456789012",
+            "sku": f"{dpi}DPI/{sensor.upper()}",
+            "mrp": 0,
+            "selling_price": 0,
+            "copies": 1,
+        }]
+        run_async(
+            lambda: print_barcode_labels(
+                sample,
+                printer_name=printer,
+                protocol=proto,
+                width_mm=w,
+                height_mm=h,
+                dpi=dpi,
+                offset_x_mm=ox,
+                offset_y_mm=oy,
+                darkness=dark,
+                media_sensor=sensor,
+            ),
+            on_success=lambda r: show_info(self, "Alignment Ruler Sent", r[1]) if r[0] else show_error(self, "Print Failed", r[1]),
             on_error=lambda m: show_error(self, "Print Error", m),
         )
 
@@ -1488,6 +1683,8 @@ class BarcodesModule(QWidget):
         self.name_in.setText(str(it.get("name") or ""))
         self.code_in.setText(str(it.get("barcode") or ""))
         self.mrp_in.setText(f"{float(it.get('mrp') or it.get('selling_price') or 0):.2f}")
+        self.sell_in.setText(f"{float(it.get('selling_price') or it.get('mrp') or 0):.2f}")
+        self._selected_preview_item = it
         self._update_preview()
 
     # ── Templates & Preview ──────────────────────────────────────────────────
@@ -1495,7 +1692,7 @@ class BarcodesModule(QWidget):
         data = self.tpl_cb.currentData()
         if not data or data[0] == 0:
             return
-        w, h, g, c = data
+        w, h, g, c = data[0], data[1], data[2], data[3]
         self._syncing_tpl = True
         self.w_spin.setValue(w)
         self.h_spin.setValue(h)
@@ -1538,28 +1735,49 @@ class BarcodesModule(QWidget):
         self.pv_code.setText(code_txt)
         self.pv_bars.set_code(code_txt)
         mrp_txt = self.mrp_in.text().strip() or "0.00"
-        if self.show_mrp_cb.isChecked() and self.show_sell_cb.isChecked():
-            self.pv_price.setText(f"MRP ₹{mrp_txt}")
+        sell_txt = self.sell_in.text().strip() or mrp_txt
+        if self.show_mrp_cb.isChecked() and self.show_sell_cb.isChecked() and sell_txt != mrp_txt:
+            self.pv_price.setText(f"MRP ₹{mrp_txt}  ·  Sale ₹{sell_txt}")
         elif self.show_mrp_cb.isChecked():
             self.pv_price.setText(f"MRP ₹{mrp_txt}")
         elif self.show_sell_cb.isChecked():
-            self.pv_price.setText(f"Price ₹{mrp_txt}")
+            self.pv_price.setText(f"Price ₹{sell_txt}")
         else:
             self.pv_price.setText("")
 
+    def _resolved_printer(self, cb: QComboBox) -> str:
+        raw = cb.currentData() if cb.currentData() and cb.currentText() == cb.itemText(cb.currentIndex()) else cb.currentText()
+        return extract_printer_target(str(raw or ""))
+
+    def _active_label_type(self) -> str:
+        data = self.tpl_cb.currentData()
+        if isinstance(data, tuple) and len(data) >= 5:
+            return str(data[4] or "standard")
+        return "standard"
+
     def _print_payload(self, labels: list[dict], printer_name: str, protocol: str, w: int, h: int, gap: int, cols: int, ok_title: str):
         store_nm = self.store_in.text().strip()
+        dpi_v = int(self.dpi_cb.currentData() or 203) if hasattr(self, "dpi_cb") else 203
+        ox_v = int(self.ox_spin.value()) if hasattr(self, "ox_spin") else 0
+        oy_v = int(self.oy_spin.value()) if hasattr(self, "oy_spin") else 0
+        dk_v = int(self.darkness_spin.value()) if hasattr(self, "darkness_spin") else None
+        sn_v = str(self.sensor_cb.currentData() or "gap") if hasattr(self, "sensor_cb") else "gap"
 
         def do_print():
             return print_barcode_labels(
                 labels,
-                printer_name=printer_name or None,
+                printer_name=extract_printer_target(printer_name) or None,
                 protocol=protocol,
                 width_mm=w,
                 height_mm=h,
                 gap_mm=gap,
                 columns=cols,
                 store_name=store_nm,
+                dpi=dpi_v,
+                offset_x_mm=ox_v,
+                offset_y_mm=oy_v,
+                darkness=dk_v,
+                media_sensor=sn_v,
             )
 
         run_async(
@@ -1574,16 +1792,23 @@ class BarcodesModule(QWidget):
             show_error(self, "Nothing Selected", "Check one or more products to bulk print.")
             return
         sub = self.subtitle_in.text().strip()
+        ltype = self._active_label_type()
+        cipher_key = self.cipher_word_in.text().strip() or "BLACKHORSE"
         labels = []
         for it in sel:
             code = str(it.get("barcode") or it.get("sku") or "").strip()
             if not code:
                 continue
+            exp_val = str(it.get("expiry_date") or "")[:10] if self.show_exp_cb.isChecked() else ""
+            c_cipher = secret_cost_cipher(it.get("purchase_cost"), cipher_key) if self.show_cipher_cb.isChecked() else ""
             labels.append({
+                "label_type": ltype,
                 "name": str(it.get("name") or "Product"),
                 "barcode": code,
                 "sku": str(it.get("sku") or ""),
                 "subtitle": sub,
+                "expiry": exp_val,
+                "cost_cipher": c_cipher,
                 "mrp": str(it.get("mrp") or "") if self.show_mrp_cb.isChecked() else "",
                 "price": str(it.get("selling_price") or it.get("mrp") or "") if self.show_sell_cb.isChecked() else "",
                 "copies": max(1, int(self._prod_copies.get(int(it["id"]), 1))),
@@ -1593,7 +1818,7 @@ class BarcodesModule(QWidget):
             return
         self._print_payload(
             labels,
-            self.printer_cb.currentText().strip(),
+            self._resolved_printer(self.printer_cb),
             self.proto_cb.currentText(),
             int(self.w_spin.value()),
             int(self.h_spin.value()),
@@ -1608,17 +1833,23 @@ class BarcodesModule(QWidget):
             show_error(self, "Select Product", "Select a registered product (or enter a barcode) first.")
             return
         mrp_val = self.mrp_in.text().strip()
+        sell_val = self.sell_in.text().strip() or mrp_val
+        prev_it = getattr(self, "_selected_preview_item", None) or {}
+        cipher_key = self.cipher_word_in.text().strip() or "BLACKHORSE"
         label = {
+            "label_type": self._active_label_type(),
             "name": self.name_in.text().strip() or "Product",
             "barcode": code,
             "subtitle": self.subtitle_in.text().strip(),
+            "expiry": str(prev_it.get("expiry_date") or "")[:10] if self.show_exp_cb.isChecked() else "",
+            "cost_cipher": secret_cost_cipher(prev_it.get("purchase_cost"), cipher_key) if self.show_cipher_cb.isChecked() else "",
             "mrp": mrp_val if self.show_mrp_cb.isChecked() else "",
-            "price": mrp_val if self.show_sell_cb.isChecked() else "",
+            "price": sell_val if self.show_sell_cb.isChecked() else "",
             "copies": int(self.copies_spin.value()),
         }
         self._print_payload(
             [label],
-            self.printer_cb.currentText().strip(),
+            self._resolved_printer(self.printer_cb),
             self.proto_cb.currentText(),
             int(self.w_spin.value()),
             int(self.h_spin.value()),
@@ -1716,7 +1947,7 @@ class BarcodesModule(QWidget):
             show_error(self, "Sticker Sheet Error", str(exc))
 
     def _test_label(self):
-        p_name = self.printer_cb.currentText().strip() or None
+        p_name = self._resolved_printer(self.printer_cb) or None
         proto = self.proto_cb.currentText()
         w_mm = int(self.w_spin.value())
         h_mm = int(self.h_spin.value())
@@ -1896,7 +2127,7 @@ class BarcodesModule(QWidget):
             })
         self._print_payload(
             labels,
-            self.bin_printer_cb.currentText().strip(),
+            self._resolved_printer(self.bin_printer_cb),
             self.bin_proto_cb.currentText(),
             int(self.bin_w_spin.value()),
             int(self.bin_h_spin.value()),

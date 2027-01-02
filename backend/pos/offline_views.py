@@ -55,14 +55,20 @@ class PosOfflineCatalogView(APIView):
         if since_dt:
             pos_qs = pos_qs.filter(updated_at__gte=since_dt)
 
+        from pos.models import PosItemBatch
+        from inventory.services import get_available_stock, get_pos_cost_map
+
         pos_items_list = list(pos_qs)
         extra_gtins_map: dict[int, list[str]] = {}
+        pos_batches_map: dict[int, list[dict]] = {}
+        today_d = timezone.localdate()
         if pos_items_list:
+            pos_ids = [pi.id for pi in pos_items_list]
             try:
                 from accounting.models import ProductBarcode
                 for pid, code in (
                     ProductBarcode.objects.filter(
-                        pos_item_id__in=[pi.id for pi in pos_items_list],
+                        pos_item_id__in=pos_ids,
                         is_active=True,
                     ).values_list('pos_item_id', 'barcode')
                 ):
@@ -70,6 +76,19 @@ class PosOfflineCatalogView(APIView):
                         extra_gtins_map.setdefault(pid, []).append(str(code).strip())
             except Exception:
                 pass
+            for b in (
+                PosItemBatch.objects.filter(pos_item_id__in=pos_ids, quantity__gt=0)
+                .filter(Q(expiry_date__isnull=True) | Q(expiry_date__gte=today_d))
+                .order_by('expiry_date', 'created_at')
+            ):
+                pos_batches_map.setdefault(b.pos_item_id, []).append({
+                    'batch_id': b.id,
+                    'batch_number': b.batch_number or '',
+                    'mrp': float(b.mrp or 0),
+                    'cost_price': float(b.purchase_cost or 0),
+                    'stock': float(b.quantity or 0),
+                    'expiry_date': b.expiry_date.isoformat() if b.expiry_date else None,
+                })
 
         items = []
         seen_barcodes = set()
@@ -85,6 +104,7 @@ class PosOfflineCatalogView(APIView):
                 'name': pi.name,
                 'barcode': bc,
                 'extra_gtins': extra_gtins_map.get(pi.id, []),
+                'cost_batches': pos_batches_map.get(pi.id, []),
                 'sku': (pi.sku or bc),
                 'category': pi.category_id,
                 'category_name': pi.category.name if pi.category_id else '',
@@ -104,36 +124,69 @@ class PosOfflineCatalogView(APIView):
                 'updated_at': pi.updated_at.isoformat() if pi.updated_at else None,
             })
 
-        sp_qs = (
+        sp_list = list(
             StoreProduct.objects.filter(store_id=store.id, is_active=True)
-            .select_related('product')
+            .select_related('product', 'product__category', 'product__brand')
             .order_by('id')
         )
-        for sp in sp_qs:
+        sku_products = [sp.product for sp in sp_list if sp.product and not ((sp.product.barcode or '').strip() in seen_barcodes)]
+        sku_extra_gtins: dict[int, list[str]] = {}
+        if sku_products:
+            try:
+                from accounting.models import ProductBarcode
+                for pid, code in (
+                    ProductBarcode.objects.filter(
+                        product_id__in=[p.id for p in sku_products],
+                        is_active=True,
+                    ).values_list('product_id', 'barcode')
+                ):
+                    if pid and code:
+                        sku_extra_gtins.setdefault(pid, []).append(str(code).strip())
+            except Exception:
+                pass
+        price_lookup = {sp.product_id: float(sp.price or sp.product.mrp or 0) for sp in sp_list if sp.product}
+        cost_map, sku_batches_map = get_pos_cost_map(sku_products, price_lookup, store=store, return_batches=True)
+
+        for sp in sp_list:
             prod = sp.product
             if not prod:
                 continue
             bc = (prod.barcode or '').strip()
             if bc and bc in seen_barcodes:
                 continue
+            avail_qty = float(get_available_stock(prod, store=store, lock=False))
             items.append({
+                'id': prod.id,
                 'source': 'SKU',
                 'pos_item_id': None,
                 'product_id': prod.id,
                 'name': prod.name,
                 'barcode': bc,
+                'extra_gtins': sku_extra_gtins.get(prod.id, []),
+                'cost_batches': sku_batches_map.get(prod.id, []),
                 'sku': prod.sku or '',
+                'category': prod.category_id,
+                'category_name': prod.category.name if prod.category_id else '',
+                'brand': prod.brand_id,
+                'brand_name': prod.brand.name if prod.brand_id else '',
                 'selling_price': float(sp.price or prod.mrp or 0),
                 'mrp': float(prod.mrp or sp.price or 0),
-                'purchase_cost': float(sp.purchase_price or 0),
-                'stock_quantity': 0.0,
+                'purchase_cost': float(cost_map.get(prod.id) or sp.purchase_price or 0),
+                'stock_quantity': avail_qty,
                 'unit': getattr(prod, 'unit', None) or 'pcs',
-                'is_loose_item': False,
+                'is_loose_item': bool(getattr(prod, 'is_loose_item', False)),
                 'gst_rate': float(getattr(prod, 'gst_rate', 0) or 0),
                 'hsn_code': getattr(prod, 'hsn_code', '') or '',
                 'search_keywords': getattr(prod, 'search_keywords', '') or '',
                 'updated_at': None,
             })
+
+        deactivated_ids = []
+        if since_dt:
+            deactivated_ids = list(
+                PosItem.objects.filter(store_id=store.id, is_active=False, updated_at__gte=since_dt)
+                .values_list('id', flat=True)
+            )
 
         return Response({
             'store': {
@@ -146,6 +199,7 @@ class PosOfflineCatalogView(APIView):
                 'upi_id': store.upi_id or '',
             },
             'count': len(items),
+            'deactivated_ids': deactivated_ids,
             'synced_at': timezone.now().isoformat(),
             'items': items,
         })
@@ -217,6 +271,7 @@ class PosOfflineSyncView(APIView):
                 with transaction.atomic():
                     total_amount = max(Decimal('0.00'), _dec(raw_bill.get('total_amount')))
                     discount_amount = max(Decimal('0.00'), _dec(raw_bill.get('discount_amount')))
+                    handling_fee = max(Decimal('0.00'), _dec(raw_bill.get('handling_fee')))
                     tax_amount = max(Decimal('0.00'), _dec(raw_bill.get('tax')))
                     payment_method = str(raw_bill.get('payment_method') or 'CASH').upper()[:50]
                     customer_name = str(raw_bill.get('customer_name') or '').strip()[:255] or None
@@ -224,7 +279,8 @@ class PosOfflineSyncView(APIView):
                     bill_term = str(raw_bill.get('terminal_code') or terminal_code).strip()[:40]
                     counter_name = str(raw_bill.get('counter_name') or raw_bill.get('terminal_name') or bill_term or 'Counter 1').strip()[:50]
 
-                    from orders.models import POSShift
+                    from orders.models import POSShift, PosCustomer, PayLaterLedger
+                    from inventory.models import StockMovement
                     active_shift = (
                         POSShift.objects.filter(store=store, status='OPEN', counter_name__iexact=counter_name)
                         .order_by('-opening_time')
@@ -238,7 +294,7 @@ class PosOfflineSyncView(APIView):
                         )
 
                     order_id = f"ED-OFF-{uuid.uuid4().hex[:6].upper()}"
-                    inv_no = str(raw_bill.get('local_invoice_number') or '').strip()[:50] or None
+                    inv_no = str(raw_bill.get('local_invoice_number') or raw_bill.get('invoice_number') or '').strip()[:50] or None
                     if not inv_no or Order.objects.filter(tenant_id=store.tenant_id, invoice_number=inv_no).exists():
                         inv_no = store.generate_next_invoice_number(channel='POS')
 
@@ -259,6 +315,7 @@ class PosOfflineSyncView(APIView):
                         customer_phone=customer_phone,
                         payment_method=payment_method,
                         total_amount=total_amount,
+                        handling_fee=handling_fee,
                         discount_amount=discount_amount,
                         tax=tax_amount,
                         address_text=f"Offline POS ({counter_name}) — {store.name}",
@@ -268,14 +325,17 @@ class PosOfflineSyncView(APIView):
                     from django.db.models import F as DbF
                     from pos.models import PosItemBatch
 
-                    for it in raw_items:
-                        qty_dec = max(Decimal('0.001'), _dec(it.get('quantity'), '1'))
-                        # OrderItem.quantity is integer; for fractional loose weights (<1), store qty=1 with line total in price
-                        is_fractional = (qty_dec != qty_dec.to_integral_value())
-                        qty_int = 1 if is_fractional else max(1, int(qty_dec))
-                        unit_price = max(Decimal('0.00'), _dec(it.get('price')))
-                        stored_price = (unit_price * qty_dec).quantize(Decimal('0.01')) if is_fractional else unit_price
-                        cost = max(Decimal('0.00'), _dec(it.get('cost_price')))
+                    # Deterministic lock ordering to prevent deadlocks across concurrent counter syncs
+                    sorted_items = sorted(
+                        [x for x in raw_items if isinstance(x, dict)],
+                        key=lambda x: (int(x.get('pos_item_id') or 0), int(x.get('product_id') or 0), str(x.get('barcode') or '')),
+                    )
+                    today_d = timezone.localdate()
+
+                    for it in sorted_items:
+                        qty_dec = max(Decimal('0.001'), _dec(it.get('quantity'), '1')).quantize(Decimal('0.001'))
+                        unit_price = max(Decimal('0.00'), _dec(it.get('price'))).quantize(Decimal('0.01'))
+                        cost = max(Decimal('0.00'), _dec(it.get('cost_price'))).quantize(Decimal('0.01'))
                         pos_item = None
                         prod = None
                         if it.get('pos_item_id'):
@@ -288,27 +348,28 @@ class PosOfflineSyncView(APIView):
                             if not pos_item:
                                 prod = Product.objects.filter(barcode=bc, tenant_id=store.tenant_id).first()
 
+                        if cost <= Decimal('0.00') and pos_item and pos_item.purchase_cost:
+                            cost = Decimal(str(pos_item.purchase_cost)).quantize(Decimal('0.01'))
+
                         raw_name = str(it.get('product_name') or it.get('name') or (pos_item.name if pos_item else (prod.name if prod else 'Offline Item')))
-                        if is_fractional and f"({qty_dec.normalize()}" not in raw_name:
-                            unit_lbl = (pos_item.unit if pos_item else str(it.get('unit') or 'kg'))
-                            raw_name = f"{raw_name} ({qty_dec.normalize()} {unit_lbl})"
                         name = raw_name[:200]
                         OrderItem.objects.create(
                             order=order,
                             pos_item=pos_item,
                             product=prod,
                             product_name=name,
-                            price=stored_price,
+                            price=unit_price,
                             cost_price=cost,
-                            quantity=qty_int,
-                            picked_quantity=qty_int,
+                            quantity=qty_dec,
+                            picked_quantity=qty_dec,
                         )
-                        # Concurrency-safe stock & FEFO batch deduction (clamped at 0; never blocks completed offline sales)
+                        # Concurrency-safe FEFO stock deduction (clamped at 0; never blocks completed offline sales)
                         if pos_item:
                             rem = qty_dec
                             for b in (
                                 PosItemBatch.objects.select_for_update()
                                 .filter(pos_item=pos_item, quantity__gt=0)
+                                .filter(Q(expiry_date__isnull=True) | Q(expiry_date__gte=today_d))
                                 .order_by(DbF('expiry_date').asc(nulls_last=True), 'created_at')
                             ):
                                 if rem <= Decimal('0.000'):
@@ -321,28 +382,83 @@ class PosOfflineSyncView(APIView):
                             pos_item.stock_quantity = new_qty
                             pos_item.save(update_fields=['stock_quantity', 'updated_at'])
                         elif prod:
-                            inv = Inventory.objects.select_for_update().filter(store=store, product=prod, on_hand__gt=0).order_by('id').first()
-                            if inv:
-                                inv.on_hand = max(Decimal('0.000'), Decimal(str(inv.on_hand)) - qty_dec)
+                            rem = qty_dec
+                            for inv in (
+                                Inventory.objects.select_for_update(of=('self',))
+                                .filter(store=store, product=prod, on_hand__gt=0)
+                                .filter(Q(batch__isnull=True) | Q(batch__expiry_date__isnull=True) | Q(batch__expiry_date__gte=today_d))
+                                .exclude(bin__shelf__rack__zone__code__iexact='DMG')
+                                .order_by(DbF('batch__expiry_date').asc(nulls_last=True), 'id')
+                            ):
+                                if rem <= Decimal('0.000'):
+                                    break
+                                take = min(Decimal(str(inv.on_hand)), rem)
+                                inv.on_hand = max(Decimal('0.000'), Decimal(str(inv.on_hand)) - take)
                                 inv.save(update_fields=['on_hand'])
+                                StockMovement.objects.create(
+                                    inventory=inv,
+                                    movement_type='PICKING',
+                                    quantity=-take,
+                                    reference_id=f'OFFLINE_{order.invoice_number}',
+                                    performed_by=request.user,
+                                )
+                                rem -= take
 
+                    pay_later_amt = Decimal('0.00')
                     raw_payments = raw_bill.get('payments')
                     if isinstance(raw_payments, list) and raw_payments:
                         for pay in raw_payments:
-                            p_amt = max(Decimal('0.00'), _dec(pay.get('amount')))
+                            p_amt = max(Decimal('0.00'), _dec(pay.get('amount'))).quantize(Decimal('0.01'))
                             if p_amt <= 0:
                                 continue
+                            pm_clean = str(pay.get('payment_method') or pay.get('method') or payment_method).upper().strip()[:20]
+                            tx_ref = str(pay.get('transaction_id') or pay.get('reference_id') or '').strip()[:100] or None
                             OrderPayment.objects.create(
                                 order=order,
-                                payment_method=str(pay.get('payment_method') or payment_method).upper()[:30],
+                                payment_method=pm_clean,
                                 amount=p_amt,
-                                reference_id=str(pay.get('reference_id') or '')[:100] or None,
+                                transaction_id=tx_ref,
                             )
+                            if pm_clean == 'PAY_LATER':
+                                pay_later_amt += p_amt
                     elif total_amount > 0:
+                        pm_clean = payment_method[:20]
                         OrderPayment.objects.create(
                             order=order,
-                            payment_method=payment_method[:30],
+                            payment_method=pm_clean,
                             amount=total_amount,
+                        )
+                        if pm_clean == 'PAY_LATER':
+                            pay_later_amt = total_amount
+
+                    # Record Pay Later DEBIT ledger & update PosCustomer.total_due so offline credit bills are never lost!
+                    if pay_later_amt > Decimal('0.00') and (customer_phone or customer_name):
+                        import re as _re
+                        clean_p = _re.sub(r'[\s\-\(\)\+]', '', str(customer_phone or ''))
+                        cust = None
+                        if clean_p:
+                            cust = PosCustomer.objects.select_for_update().filter(
+                                tenant_id=store.tenant_id
+                            ).filter(Q(phone=customer_phone) | Q(phone=clean_p)).first()
+                        if not cust and customer_name:
+                            cust = PosCustomer.objects.select_for_update().filter(
+                                tenant_id=store.tenant_id, name__iexact=customer_name
+                            ).first()
+                        if not cust:
+                            cust = PosCustomer.objects.create(
+                                tenant=store.tenant,
+                                phone=clean_p or f"PL{int(timezone.now().timestamp()) % 10000000000:010d}",
+                                name=customer_name or f"Customer {(clean_p or '0000')[-4:]}",
+                                total_due=Decimal('0.00'),
+                            )
+                        cust.total_due = (Decimal(str(cust.total_due or 0)) + pay_later_amt).quantize(Decimal('0.01'))
+                        cust.save(update_fields=['total_due', 'updated_at'])
+                        PayLaterLedger.objects.create(
+                            customer=cust,
+                            order=order,
+                            amount=pay_later_amt,
+                            type='DEBIT',
+                            description=f'Offline POS Bill - {order.invoice_number}',
                         )
 
                     synced_count += 1

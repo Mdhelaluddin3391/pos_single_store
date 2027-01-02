@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -53,6 +53,7 @@ export default function InventoryPricingPage() {
   const [adjustQty, setAdjustQty] = useState('');
   const [adjustExpiry, setAdjustExpiry] = useState('');
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
 
   // Bin Audit State (only when bin_tracking_enabled === true)
   const [binBarcode, setBinBarcode] = useState('');
@@ -77,6 +78,13 @@ export default function InventoryPricingPage() {
     if (batch) {
       setAdjustQty(String(batch.stock ?? 0));
       setAdjustExpiry(batch.expiry_date || '');
+      const batchBinId = batch.inventory_id || batch.bin_inventory_id || batch.bin_id;
+      if (batchBinId && Array.isArray(cycleItem?.bins)) {
+        const matchedBin = cycleItem.bins.find(
+          (b) => String(b.id) === String(batchBinId) || (batch.bin_barcode && b.bin_barcode === batch.bin_barcode)
+        );
+        if (matchedBin) setSelectedBinId(matchedBin.id);
+      }
     } else if (cycleItem) {
       setAdjustQty(String(cycleItem.on_hand ?? 0));
       setAdjustExpiry(cycleItem.product?.expiry_date || '');
@@ -142,6 +150,8 @@ export default function InventoryPricingPage() {
     }
 
     const executeSave = async () => {
+      if (savingRef.current) return;
+      savingRef.current = true;
       setSaving(true);
       try {
         if (cycleItem.is_pos_item) {
@@ -160,7 +170,6 @@ export default function InventoryPricingPage() {
         } else {
           if (!selectedBinId) {
             showToast('Select a bin row first.', 'error');
-            setSaving(false);
             return;
           }
           await api.inventory.adjustStock(selectedBinId, { action: adjustAction, quantity: qty });
@@ -177,6 +186,7 @@ export default function InventoryPricingPage() {
         playScanError();
         showToast(err.response?.data?.error || err.message || 'Adjustment failed.', 'error');
       } finally {
+        savingRef.current = false;
         setSaving(false);
       }
     };

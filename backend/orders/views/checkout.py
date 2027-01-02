@@ -912,8 +912,15 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.Li
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        # Idempotency check for offline POS sync (scoped by store and truncated to 50 chars)
+        # Idempotency check for online & offline POS checkout (client_bill_id + invoice_number)
+        client_bill_id = str(request.data.get('client_bill_id') or '').strip()[:80] or None
         passed_inv = request.data.get('invoice_number') or request.data.get('offline_id')
+        if client_bill_id:
+            existing_order = Order.objects.filter(tenant_id=store.tenant_id, client_bill_id=client_bill_id).first()
+            if existing_order:
+                resp = OrderSerializer(existing_order).data
+                resp['is_already_synced'] = True
+                return Response(resp, status=status.HTTP_200_OK)
         if passed_inv and str(passed_inv).strip():
             clean_inv = str(passed_inv).strip()[:50]
             existing_order = Order.objects.filter(invoice_number=clean_inv, store=store).first()
@@ -973,17 +980,37 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.Li
             if customer_phone and not (clean_phone.isdigit() and len(clean_phone) >= 7):
                 return Response({'error': 'A valid customer phone number is required for Pay Later.'}, status=status.HTTP_400_BAD_REQUEST)
 
-            # Fast pre-check: if customer already reached or exceeded credit limit, reject immediately
+            # Check optional Manager PIN override token (single-use HMAC from /accounting/security/verify-pin/)
+            override_token = str(request.data.get('override_token') or '').strip()
+            credit_override_approved = False
+            if override_token and has_pay_later:
+                try:
+                    from accounting.views import consume_manager_override_token
+                    ok_tok, _mgr = consume_manager_override_token(override_token, store.id, action='CREDIT_LIMIT_OVERRIDE')
+                    credit_override_approved = bool(ok_tok)
+                except Exception:
+                    credit_override_approved = False
+
+            # Fast pre-check: if customer already reached or exceeded credit limit, reject unless Manager PIN override granted
             pre_cust = _find_pos_customer(customer_phone, clean_phone, customer_name, lock=False, tenant=store.tenant)
 
-            if pre_cust and pre_cust.credit_limit is not None:
+            if pre_cust and pre_cust.credit_limit is not None and not credit_override_approved:
                 curr_due = pre_cust.total_due if pre_cust.total_due is not None else Decimal('0.00')
                 if curr_due >= pre_cust.credit_limit:
                     return Response({
-                        'error': f"Credit limit reached for {pre_cust.name}. Limit is ₹{pre_cust.credit_limit:.2f} and current outstanding due is ₹{curr_due:.2f}. Cannot extend additional credit."
+                        'error': f"Credit limit reached for {pre_cust.name}. Limit is ₹{pre_cust.credit_limit:.2f} and current outstanding due is ₹{curr_due:.2f}. Request Manager PIN override to proceed.",
+                        'code': 'CREDIT_LIMIT_EXCEEDED',
                     }, status=status.HTTP_400_BAD_REQUEST)
-        
+        else:
+            credit_override_approved = False
+
         with transaction.atomic():
+            if client_bill_id:
+                existing_locked = Order.objects.filter(tenant_id=store.tenant_id, client_bill_id=client_bill_id).first()
+                if existing_locked:
+                    resp = OrderSerializer(existing_locked).data
+                    resp['is_already_synced'] = True
+                    return Response(resp, status=status.HTTP_200_OK)
             from catalog.models import StoreProduct
             
             # Normalize product_id or pos_item_id from id/barcode
@@ -1141,22 +1168,23 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.Li
                     transaction.set_rollback(True)
                     return Response({'error': f'{product.name} is not available at this store.'}, status=status.HTTP_400_BAD_REQUEST)
 
-                available_stock = get_available_stock(product, store=store, lock=True)
-                if available_stock < qty:
+                available_stock = get_available_stock(product, store=store, lock=True, allow_fractional=True)
+                if Decimal(str(available_stock)) < Decimal(str(qty)):
                     transaction.set_rollback(True)
                     return Response({'error': f'Out of stock: {product.name}. Only {available_stock} available.'}, status=status.HTTP_400_BAD_REQUEST)
-                    
-                try:
-                    reserve_stock(product, qty, store=store)
-                except ValueError as stock_err:
-                    transaction.set_rollback(True)
-                    return Response({'error': str(stock_err)}, status=status.HTTP_400_BAD_REQUEST)
-                handle_pick_adjustment(product, qty, store=store)
-                # Freeze cost_price from the store batch (or latest unexpired batch) at time of sale
+
+                # Resolve batch cost, vendor & MRP BEFORE deducting Inventory so depleting the last batch never misses cost!
                 item_batch_id = _parse_pos_int(item.get('batch_id'))
                 cost_price, item_vendor, comm_rate, comm_amt, v_payout, batch_mrp = self._resolve_item_cost_and_commission(
                     product, price, qty, store, batch_id=item_batch_id
                 )
+
+                try:
+                    reserve_stock(product, qty, store=store, batch_id=item_batch_id)
+                except ValueError as stock_err:
+                    transaction.set_rollback(True)
+                    return Response({'error': str(stock_err)}, status=status.HTTP_400_BAD_REQUEST)
+                handle_pick_adjustment(product, qty, store=store, batch_id=item_batch_id)
 
                 price, effective_mrp, comm_amt, v_payout = _finalize_item_mrp_and_commission(
                     product, price, qty, cost_price, item_vendor, comm_rate, comm_amt, v_payout, batch_mrp
@@ -1221,7 +1249,7 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.Li
                     'is_vendor_settled': False
                 })
                 
-            # Generate Unique Invoice Number using store's own short prefix (never hardcoded ED-)
+            # Generate sequential GST-compliant invoice number (Rule 46 CGST Rules)
             today = timezone.localtime(timezone.now())
             uid_short = uuid.uuid4().hex[:6].upper()
             store_prefix = store.get_effective_invoice_prefix() if hasattr(store, 'get_effective_invoice_prefix') else 'STR'
@@ -1229,30 +1257,57 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.Li
                 invoice_number = str(passed_inv).strip()[:50]
                 order_id = f"{store_prefix}-POS-{uid_short}"
             else:
-                invoice_number = f"{store_prefix}-POS-{today.strftime('%Y%m%d')}-{uid_short}"
+                invoice_number = store.generate_next_invoice_number(channel='POS')
                 order_id = f"{store_prefix}-POS-{uid_short}"
 
-            # Calculate Cart Subtotal and Total Cost for Margin Protection
+            # Calculate Cart Subtotal, Conservative Cost & True Store Profit (consignment = commission only!)
             cart_subtotal = Decimal(str(total_amount)).quantize(Decimal('0.01'))
             total_cart_cost = Decimal('0.00')
+            cart_gross_profit = Decimal('0.00')
             for oi in order_items:
-                c_p = oi.get('cost_price')
-                if not c_p or c_p <= 0:
-                    c_p = (Decimal(str(oi['price'])) * Decimal('0.85')).quantize(Decimal('0.01'))
-                total_cart_cost += (Decimal(str(c_p)) * Decimal(str(oi['quantity'])))
+                qty_d = Decimal(str(oi['quantity']))
+                price_d = Decimal(str(oi['price']))
+                line_sub = (price_d * qty_d).quantize(Decimal('0.01'))
+                if is_consignment_vendor(oi.get('vendor')):
+                    comm_d = Decimal(str(oi.get('commission_amount') or '0.00'))
+                    cart_gross_profit += comm_d
+                    total_cart_cost += max(Decimal('0.00'), line_sub - comm_d)
+                else:
+                    c_p = oi.get('cost_price')
+                    # Conservative cost floor: missing cost_price treated as cost = selling_price (zero phantom profit)
+                    unit_c = Decimal(str(c_p)) if (c_p and Decimal(str(c_p)) > Decimal('0.00')) else price_d
+                    line_cost = (unit_c * qty_d).quantize(Decimal('0.01'))
+                    total_cart_cost += line_cost
+                    cart_gross_profit += max(Decimal('0.00'), line_sub - line_cost)
 
-            cart_gross_profit = max(Decimal('0.00'), cart_subtotal - total_cart_cost)
+            cart_gross_profit = max(Decimal('0.00'), cart_gross_profit).quantize(Decimal('0.01'))
+
+            # Optional Coupon Code on POS Checkout (margin-floor protected!)
+            pos_coupon_code = str(request.data.get('coupon_code') or '').strip()
+            applied_pos_coupon = None
+            coupon_discount_pos = Decimal('0.00')
+            if pos_coupon_code:
+                c_disc, c_obj, c_err = _resolve_coupon_discount(pos_coupon_code, store, cart_subtotal)
+                if c_err:
+                    transaction.set_rollback(True)
+                    return Response({'error': c_err}, status=status.HTTP_400_BAD_REQUEST)
+                coupon_discount_pos = min(c_disc, cart_gross_profit).quantize(Decimal('0.01'))
+                applied_pos_coupon = c_obj
 
             # Evaluate POS Discount Tier & Margin Protection Guarantee (Zero Loss Rule)
             applied_tier = None
-            pos_discount = Decimal('0.00')
+            pos_discount = coupon_discount_pos
             req_tier_id = request.data.get('pos_discount_tier_id')
             req_discount_amt = request.data.get('discount_amount')
 
             from ..models import PosDiscountTier
             if req_tier_id:
                 try:
-                    applied_tier = PosDiscountTier.objects.filter(id=int(req_tier_id), is_active=True).first()
+                    applied_tier = PosDiscountTier.objects.filter(
+                        id=int(req_tier_id), is_active=True
+                    ).filter(
+                        django_models.Q(store_id=store.id) | django_models.Q(store__isnull=True, tenant_id=store.tenant_id)
+                    ).first()
                 except (ValueError, TypeError):
                     applied_tier = None
 
@@ -1270,20 +1325,16 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.Li
                 else:
                     raw_disc = Decimal(str(applied_tier.discount_value))
 
-                # ZERO LOSS MARGIN PROTECTION RULES
-                # 1. Total order sale price cannot be lower than total cost price
-                # 2. Cart profit cannot fall below min_profit_required
-                # 3. Discount cannot take more than max_profit_share_pct of gross profit
-                if cart_gross_profit < applied_tier.min_profit_required:
+                rem_profit_for_tier = max(Decimal('0.00'), cart_gross_profit - pos_discount)
+                if rem_profit_for_tier < applied_tier.min_profit_required:
                     safe_discount = Decimal('0.00')
                 else:
-                    max_by_share = (cart_gross_profit * (applied_tier.max_profit_share_pct / Decimal('100.00'))).quantize(Decimal('0.01'))
-                    max_by_min_profit = cart_gross_profit - applied_tier.min_profit_required
-                    max_by_cost = max(Decimal('0.00'), cart_subtotal - total_cart_cost)
-                    safe_discount = min(raw_disc, max_by_share, max_by_min_profit, max_by_cost)
+                    max_by_share = (rem_profit_for_tier * (applied_tier.max_profit_share_pct / Decimal('100.00'))).quantize(Decimal('0.01'))
+                    max_by_min_profit = rem_profit_for_tier - applied_tier.min_profit_required
+                    safe_discount = min(raw_disc, max_by_share, max_by_min_profit, rem_profit_for_tier)
                     safe_discount = max(Decimal('0.00'), safe_discount).quantize(Decimal('0.01'))
 
-                pos_discount = safe_discount
+                pos_discount = (pos_discount + safe_discount).quantize(Decimal('0.01'))
 
             # Evaluate Customer Phone Cumulative Milestone Loyalty Suggestion (Profit-Floor Protected)
             loyalty_milestone_id = _parse_pos_int(request.data.get('loyalty_milestone_id'))
@@ -1329,6 +1380,9 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.Li
                         'is_consignment': is_consignment_vendor(oi.get('vendor')),
                     })
 
+                # Lock customer row before evaluating loyalty to prevent concurrent double-claim of the same milestone
+                find_loyalty_customer(customer_phone, lock=True, tenant=store.tenant)
+
                 loyalty_eval = evaluate_pos_loyalty(
                     store=store,
                     customer_phone=customer_phone,
@@ -1345,7 +1399,10 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.Li
                         status=status.HTTP_400_BAD_REQUEST,
                     )
 
-                max_loyalty_safe = Decimal(str(loyalty_eval.get('max_safe_discount') or '0.00')).quantize(Decimal('0.01'))
+                max_loyalty_safe = max(
+                    Decimal('0.00'),
+                    Decimal(str(loyalty_eval.get('max_safe_discount') or '0.00')) - pos_discount,
+                ).quantize(Decimal('0.01'))
                 sugg_loyalty_disc = Decimal(str(loyalty_eval.get('suggested_discount') or '0.00')).quantize(Decimal('0.01'))
                 if req_loyalty_disc is not None:
                     if req_loyalty_disc < Decimal('0.00'):
@@ -1369,7 +1426,7 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.Li
                 return Response({'error': 'Invalid handling fee amount.'}, status=status.HTTP_400_BAD_REQUEST)
             handling_fee = handling_fee.quantize(Decimal('0.01'))
 
-            # Optional Cashier Custom Discount
+            # Optional Cashier Custom Discount (strictly enforce cost-profit floor unless Manager PIN override granted)
             if req_discount_amt is not None and str(req_discount_amt).strip() != '':
                 raw_custom = _to_finite_decimal(req_discount_amt)
                 if raw_custom is None or raw_custom < Decimal('0.00'):
@@ -1378,19 +1435,35 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.Li
                 raw_custom = raw_custom.quantize(Decimal('0.01'))
                 if raw_custom > Decimal('0.00'):
                     if applied_loyalty_milestone and loyalty_eval is not None:
-                        max_floor_remaining = max(
+                        max_allowed = max(
                             Decimal('0.00'),
                             Decimal(str(loyalty_eval.get('max_safe_discount') or '0.00')) - pos_discount,
                         )
-                        extra_disc = min(raw_custom, max_floor_remaining).quantize(Decimal('0.01'))
-                        pos_discount += extra_disc
-                    elif not applied_tier:
-                        max_custom_safe = max(Decimal('0.00'), cart_subtotal - total_cart_cost)
-                        pos_discount = min(raw_custom, max_custom_safe).quantize(Decimal('0.01'))
                     else:
-                        max_remaining_safe = max(Decimal('0.00'), cart_subtotal - total_cart_cost - pos_discount)
-                        extra_disc = min(raw_custom, max_remaining_safe).quantize(Decimal('0.01'))
-                        pos_discount += extra_disc
+                        max_allowed = max(Decimal('0.00'), cart_gross_profit - pos_discount)
+                    if raw_custom > max_allowed + Decimal('0.01'):
+                        disc_override_ok = False
+                        if override_token:
+                            try:
+                                from accounting.views import consume_manager_override_token
+                                ok_d, _ = consume_manager_override_token(override_token, store.id, action='DISCOUNT_OVERRIDE')
+                                disc_override_ok = bool(ok_d)
+                            except Exception:
+                                disc_override_ok = False
+                        if disc_override_ok:
+                            pos_discount = min(cart_subtotal, pos_discount + raw_custom).quantize(Decimal('0.01'))
+                        else:
+                            transaction.set_rollback(True)
+                            return Response(
+                                {
+                                    'error': f'Custom discount ₹{raw_custom:.2f} exceeds safe profit margin floor (max allowed: ₹{max_allowed:.2f}). Reduce discount or authorize with Manager PIN.',
+                                    'max_safe_discount': float(max_allowed),
+                                    'code': 'DISCOUNT_EXCEEDS_MARGIN_FLOOR',
+                                },
+                                status=status.HTTP_400_BAD_REQUEST,
+                            )
+                    else:
+                        pos_discount = (pos_discount + min(raw_custom, max_allowed)).quantize(Decimal('0.01'))
 
             # Optional Round-Off Adjustment (strictly finite and bounded)
             round_off = _to_finite_decimal(request.data.get('round_off'), default=Decimal('0.00'))
@@ -1421,6 +1494,7 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.Li
                 order_items.append(pos_gift_oi)
                 savings_amount = Decimal(str(savings_amount)) + pos_gift_mrp_savings
                 
+            ALLOWED_POS_METHODS = {'CASH', 'UPI', 'CARD', 'CHEQUE', 'PAY_LATER'}
             if payments_data:
                 if not isinstance(payments_data, list):
                     transaction.set_rollback(True)
@@ -1435,9 +1509,13 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.Li
                     if p_amt is None or p_amt < Decimal('0.00') or (final_total_amount > Decimal('0.00') and p_amt <= Decimal('0.00')):
                         transaction.set_rollback(True)
                         return Response({'error': 'Each split payment amount must be a positive finite number.'}, status=status.HTTP_400_BAD_REQUEST)
+                    pm_clean = str(p.get('method') or 'CASH').strip().upper()
+                    if pm_clean not in ALLOWED_POS_METHODS:
+                        transaction.set_rollback(True)
+                        return Response({'error': f"Unsupported payment method '{pm_clean}'."}, status=status.HTTP_400_BAD_REQUEST)
                     sum_payments += p_amt
                     normalized_payments.append({
-                        'method': p.get('method', 'CASH'),
+                        'method': pm_clean,
                         'amount': p_amt.quantize(Decimal('0.01')),
                         'transaction_id': p.get('transaction_id'),
                     })
@@ -1445,10 +1523,14 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.Li
                     transaction.set_rollback(True)
                     return Response({'error': f'Payment sum (₹{sum_payments:.2f}) does not match final payable amount (₹{final_total_amount:.2f}).'}, status=status.HTTP_400_BAD_REQUEST)
                 payments_data = normalized_payments
-                payment_method_str = 'MIXED' if len(payments_data) > 1 else payments_data[0].get('method', 'CASH')
+                payment_method_str = 'MIXED' if len(payments_data) > 1 else payments_data[0]['method']
             else:
-                payment_method_str = payment_method
-                payments_data = [{'method': payment_method, 'amount': final_total_amount}]
+                pm_clean = str(payment_method or 'CASH').strip().upper()
+                if pm_clean not in ALLOWED_POS_METHODS:
+                    transaction.set_rollback(True)
+                    return Response({'error': f"Unsupported payment method '{pm_clean}'."}, status=status.HTTP_400_BAD_REQUEST)
+                payment_method_str = pm_clean
+                payments_data = [{'method': pm_clean, 'amount': final_total_amount}]
 
             # Pre-calculate pay later amount to validate customer credit limit before order creation
             pay_later_amount = Decimal('0.00')
@@ -1464,12 +1546,12 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.Li
                 customer_check = _find_pos_customer(customer_phone, clean_phone, customer_name, lock=False, tenant=store.tenant)
 
             if pay_later_amount > 0:
-                if len(clean_phone) < 10:
+                if len(clean_phone) < 7:
                     transaction.set_rollback(True)
                     return Response({
-                        'error': 'Valid 10-digit customer mobile number is required for Pay Later billing (including Split payments with Pay Later).'
+                        'error': 'Valid customer mobile number (at least 7 digits) is required for Pay Later billing (including Split payments with Pay Later).'
                     }, status=status.HTTP_400_BAD_REQUEST)
-                if customer_check and customer_check.credit_limit is not None:
+                if customer_check and customer_check.credit_limit is not None and not credit_override_approved:
                     curr_due = customer_check.total_due if customer_check.total_due is not None else Decimal('0.00')
                     new_due = curr_due + Decimal(str(pay_later_amount))
                     if new_due > customer_check.credit_limit:
@@ -1482,7 +1564,8 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.Li
                                 f"Current Due: ₹{curr_due:.2f}, "
                                 f"New Bill: ₹{pay_later_amount:.2f}. "
                                 f"Available Credit Remaining: ₹{avail:.2f}."
-                            )
+                            ),
+                            'code': 'CREDIT_LIMIT_EXCEEDED',
                         }, status=status.HTTP_400_BAD_REQUEST)
 
             final_order_name = customer_name or (customer_check.name if customer_check else (f"Customer {clean_phone[-4:]}" if clean_phone else "Walk-in Customer"))
@@ -1543,6 +1626,8 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.Li
                 counter_name=eff_counter,
                 pos_shift=active_shift,
                 order_type='OFFLINE',
+                client_bill_id=client_bill_id,
+                coupon=applied_pos_coupon,
                 customer_name=final_order_name,
                 customer_phone=final_order_phone,
                 total_amount=final_total_amount,
@@ -1599,7 +1684,7 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.Li
                 if pay_later_amount > 0 and customer and customer.credit_limit is not None:
                     curr_due_locked = customer.total_due if customer.total_due is not None else Decimal('0.00')
                     new_due_locked = curr_due_locked + Decimal(str(pay_later_amount))
-                    if new_due_locked > customer.credit_limit:
+                    if new_due_locked > customer.credit_limit and not credit_override_approved:
                         avail = max(Decimal('0.00'), customer.credit_limit - curr_due_locked)
                         transaction.set_rollback(True)
                         return Response({
@@ -1609,7 +1694,8 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.Li
                                 f"Current Due: ₹{curr_due_locked:.2f}, "
                                 f"New Bill: ₹{pay_later_amount:.2f}. "
                                 f"Available Credit Remaining: ₹{avail:.2f}."
-                            )
+                            ),
+                            'code': 'CREDIT_LIMIT_EXCEEDED',
                         }, status=status.HTTP_400_BAD_REQUEST)
 
                 if not customer:
@@ -1638,10 +1724,12 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.Li
                         name=final_n
                     )
                 else:
-                    if customer_name and customer.name != customer_name:
+                    # Protect master PosCustomer.name from casual POS checkout typos; only fill if blank or auto-generated placeholder
+                    existing_nm = str(customer.name or '').strip()
+                    if customer_name and (not existing_nm or existing_nm.startswith('Customer ')):
                         customer.name = customer_name
                     if customer_phone and str(customer.phone).startswith('PL') and clean_phone:
-                        if not PosCustomer.objects.filter(phone=clean_phone).exclude(id=customer.id).exists():
+                        if not PosCustomer.objects.filter(tenant_id=store.tenant_id, phone=clean_phone).exclude(id=customer.id).exists():
                             customer.phone = clean_phone
 
                 if 'credit_limit' in request.data and (
@@ -1741,7 +1829,7 @@ class OrderViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.Li
         Guarantees idempotency via unique offline invoice numbers.
         """
         allowed_roles = ['EMPLOYEE', 'STORE_SUPERVISOR', 'ADMIN', 'MANAGER', 'CEO', 'CASHIER']
-        if request.user.role not in allowed_roles:
+        if request.user.role not in allowed_roles and not request.user.is_superuser:
             return Response({'error': 'Only authorized store staff can sync offline POS orders.'}, status=status.HTTP_403_FORBIDDEN)
 
         orders_list = request.data.get('orders', [])

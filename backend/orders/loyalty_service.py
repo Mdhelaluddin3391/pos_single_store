@@ -39,12 +39,15 @@ def is_consignment_vendor(vendor):
     return getattr(vendor, 'vendor_type', 'CONSIGNMENT_PARTNER') == 'CONSIGNMENT_PARTNER'
 
 
-def find_loyalty_customer(customer_phone, customer_name=None, lock=False):
-    """Find PosCustomer by exact or normalized phone number (never by name alone)."""
+def find_loyalty_customer(customer_phone, customer_name=None, lock=False, tenant=None):
+    """Find PosCustomer by exact or normalized phone number scoped to tenant (never cross-tenant)."""
     clean_phone = normalize_phone(customer_phone)
     if not clean_phone:
         return None
-    qs = PosCustomer.objects.select_for_update() if lock else PosCustomer.objects
+    qs = PosCustomer.objects.select_for_update() if lock else PosCustomer.objects.all()
+    if tenant is not None:
+        tid = tenant.id if hasattr(tenant, 'id') else tenant
+        qs = qs.filter(tenant_id=tid)
     raw_trimmed = str(customer_phone or '').strip()
     cust = qs.filter(Q(phone=raw_trimmed) | Q(phone=clean_phone)).first()
     if not cust and len(clean_phone) > 10 and clean_phone.startswith('91'):
@@ -52,7 +55,7 @@ def find_loyalty_customer(customer_phone, customer_name=None, lock=False):
     return cust
 
 
-def compute_customer_realized_history(customer, phone=None):
+def compute_customer_realized_history(customer, phone=None, tenant=None):
     """
     Compute a customer's realized store-owned lifetime spend, gross profit, and discounts given.
 
@@ -108,10 +111,15 @@ def compute_customer_realized_history(customer, phone=None):
     else:
         order_q = Q(pk__in=[])
 
-    orders = list(
+    orders_qs = (
         Order.objects.filter(order_q, order_type='OFFLINE')
         .exclude(status='CANCELLED')
-        .order_by('created_at', 'id')
+    )
+    eff_tid = getattr(customer, 'tenant_id', None) or (tenant.id if hasattr(tenant, 'id') else tenant)
+    if eff_tid:
+        orders_qs = orders_qs.filter(Q(tenant_id=eff_tid) | Q(store__tenant_id=eff_tid))
+    orders = list(
+        orders_qs.order_by('created_at', 'id')
         .prefetch_related('items__vendor', 'items__customer_returns', 'payments')
     )
 
@@ -275,10 +283,10 @@ def sync_customer_loyalty_cache(customer):
 
 
 def get_store_milestones(store):
-    """Fetch active milestones for this store (or global null-store milestones), ordered ascending."""
+    """Fetch active milestones for this store (or tenant-scoped global null-store milestones), ordered ascending."""
     qs = PosLoyaltyMilestone.objects.filter(is_active=True)
     if store:
-        qs = qs.filter(Q(store=store) | Q(store__isnull=True))
+        qs = qs.filter(Q(store=store) | Q(store__isnull=True, tenant_id=store.tenant_id))
     else:
         qs = qs.filter(store__isnull=True)
     return list(qs.order_by('spend_threshold', 'id'))

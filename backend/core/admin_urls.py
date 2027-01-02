@@ -1,10 +1,11 @@
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
-from rest_framework_simplejwt.views import TokenRefreshView
+from users.store_pairing_views import StoreAwareTokenRefreshView
 from .admin_views import (
     AdminDashboardView,
     AdminUserViewSet,
     AdminOrderViewSet,
+    AdminCouponViewSet,
     AdminProductViewSet,
     AdminFMCGMasterViewSet,
     AdminStoreViewSet,
@@ -32,6 +33,7 @@ from .admin_views import (
     AdminCashBankTransferViewSet,
     AdminStaffPayrollViewSet,
     AdminAuditLogViewSet,
+    AdminRbacPolicyView,
     TenantSettingsView,
     AdminClientConfigView,
 )
@@ -47,6 +49,7 @@ router.register(r'staff-payroll', AdminStaffPayrollViewSet, basename='admin-staf
 router.register(r'transport-expenses', AdminTransportExpenseViewSet, basename='admin-transport-expense')
 router.register(r'users', AdminUserViewSet, basename='admin-user')
 router.register(r'orders', AdminOrderViewSet, basename='admin-order')
+router.register(r'coupons', AdminCouponViewSet, basename='admin-coupon')
 router.register(r'returns', AdminCustomerReturnExchangeViewSet, basename='admin-return')
 router.register(r'products', AdminProductViewSet, basename='admin-product')
 router.register(r'skus', AdminProductViewSet, basename='admin-sku')
@@ -99,12 +102,13 @@ from core.backup_views import (
 )
 
 urlpatterns = [
-    path('token/refresh/', TokenRefreshView.as_view(), name='admin-token-refresh'),
+    path('token/refresh/', StoreAwareTokenRefreshView.as_view(), name='admin-token-refresh'),
     path('backups/status/', BackupStatusView.as_view(), name='admin-backup-status'),
     path('backups/download/', BackupDownloadView.as_view(), name='admin-backup-download'),
     path('backups/run-now/', BackupRunNowView.as_view(), name='admin-backup-run-now'),
     path('client-config/', AdminClientConfigView.as_view(), name='admin-client-config'),
     path('tenant-settings/', TenantSettingsView.as_view(), name='admin-tenant-settings'),
+    path('rbac-policy/', AdminRbacPolicyView.as_view(), name='admin-rbac-policy'),
     path('dashboard/', AdminDashboardView.as_view(), name='admin-dashboard'),
     path('analytics/overview/', AnalyticsOverviewView.as_view(), name='admin-analytics-overview'),
     path('analytics/brands/', AnalyticsBrandsView.as_view(), name='admin-analytics-brands'),

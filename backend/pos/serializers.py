@@ -5,6 +5,15 @@ from .models import PosItem, PosItemBatch
 class PosItemBatchSerializer(serializers.ModelSerializer):
     vendor_name = serializers.CharField(source='vendor.name', read_only=True, default='')
 
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        req = self.context.get('request') if isinstance(self.context, dict) else None
+        if req and getattr(req, 'user', None):
+            from core.permissions import can_user_view_cost
+            if not can_user_view_cost(req.user, store=getattr(getattr(instance, 'pos_item', None), 'store', None)):
+                data['purchase_cost'] = None
+        return data
+
     class Meta:
         model = PosItemBatch
         fields = [
@@ -44,6 +53,15 @@ class PosItemSerializer(serializers.ModelSerializer):
             )
         except Exception:
             return []
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        req = self.context.get('request') if isinstance(self.context, dict) else None
+        if req and getattr(req, 'user', None):
+            from core.permissions import can_user_view_cost
+            if not can_user_view_cost(req.user, store=getattr(instance, 'store', None)):
+                data['purchase_cost'] = None
+        return data
 
     class Meta:
         model = PosItem

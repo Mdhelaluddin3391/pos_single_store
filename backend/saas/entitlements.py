@@ -6,7 +6,7 @@ from django.utils import timezone
 
 INTERNAL_STAFF_ROLES = (
     'ADMIN', 'CEO', 'MANAGER', 'STORE_SUPERVISOR', 'INVENTORY_MANAGER',
-    'ACCOUNTANT', 'CATALOG_MANAGER', 'EMPLOYEE', 'CASHIER',
+    'PICKER_PACKER', 'ACCOUNTANT', 'CATALOG_MANAGER', 'EMPLOYEE', 'CASHIER',
 )
 
 PLAN_SEEDS = [
@@ -291,7 +291,7 @@ def check_can_create_store(tenant_id, store_type, *, exclude_store_id=None):
     return True, None
 
 
-def check_can_create_staff(tenant_id, role):
+def check_can_create_staff(tenant_id, role, *, exclude_user_id=None):
     """Check subscription status and max_staff limit (always unlimited when max_staff=-1)."""
     if str(role or '').upper() not in INTERNAL_STAFF_ROLES:
         return True, None
@@ -305,9 +305,18 @@ def check_can_create_staff(tenant_id, role):
         return False, 'Your trial or subscription plan has expired. Please renew to add new staff accounts.'
     p = sub.plan
     if p.max_staff and p.max_staff > 0:
-        usage = get_tenant_usage(tenant_id)
-        if usage['active_staff'] >= p.max_staff:
-            return False, f'Active staff limit reached ({usage["active_staff"]}/{p.max_staff}) on "{p.name}".'
+        from users.models import User
+        qs = User.objects.filter(
+            is_active=True,
+            role__in=INTERNAL_STAFF_ROLES,
+        ).filter(
+            Q(tenant_id=tenant_id) | Q(store__tenant_id=tenant_id) | Q(registered_stores__tenant_id=tenant_id)
+        )
+        if exclude_user_id:
+            qs = qs.exclude(id=exclude_user_id)
+        current_staff = qs.distinct().count()
+        if current_staff >= p.max_staff:
+            return False, f'Active staff limit reached ({current_staff}/{p.max_staff}) on "{p.name}".'
     return True, None
 
 

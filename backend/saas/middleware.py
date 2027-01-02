@@ -16,13 +16,20 @@ ALLOWED_PREFIXES = (
     '/api/auth/reset-password/',
     '/api/auth/change-password/',
     '/api/auth/logout/',
+    '/api/auth/logout-all/',
+    '/api/auth/accept-terms/',
+    '/api/auth/workspace/',
     '/api/admin/token/refresh/',
+    '/api/admin/backups/status/',
+    '/api/admin/backups/download/',
     '/api/health/',
     '/api/core/health/',
     '/api/saas/site/',
     '/api/saas/plans/',
+    '/api/saas/app/version/',
     '/api/saas/signup/',
     '/api/saas/my-subscription/',
+    '/api/saas/billing/google-play/verify/',
     '/api/saas/support/',
     '/api/saas/webhooks/',
     '/api/vendors/partner-portal/',
@@ -51,8 +58,12 @@ OFFLINE_POS_ONLY_PREFIXES = (
     '/api/admin/pos-loyalty-milestones/',
     '/api/admin/pos-loyalty-redemptions/',
     '/api/orders/pos_customers/',
+    '/api/orders/pos_checkout/',
     '/api/orders/pos_remote_scan/',
     '/api/orders/pos_display_sync/',
+    '/api/orders/terminals/',
+    '/api/orders/customer_returns/',
+    '/api/auth/store-app/',
 )
 
 # Strictly MULTI-BRANCH / MEGA HUB prefixes
@@ -97,11 +108,13 @@ class TenantSubscriptionMiddleware:
                     except Exception:
                         user = None
 
+            user_role = str(getattr(user, 'role', '') or '').upper()
+            is_tenant_actor = bool(getattr(user, 'is_internal_staff', False) or user_role in ('PARTNER', 'RIDER'))
             if (
                 user
                 and getattr(user, 'is_authenticated', False)
                 and not is_global_admin(user)
-                and getattr(user, 'is_internal_staff', False)
+                and is_tenant_actor
             ):
                 tid = resolve_user_tenant_id(user)
                 if tid:

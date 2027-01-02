@@ -98,11 +98,14 @@ class POSShiftSerializer(serializers.ModelSerializer):
         pay_later_sales = by_method.get('PAY_LATER', Decimal('0.00'))
         total_sales = sum(by_method.values(), Decimal('0.00'))
 
-        tx_in = obj.transactions.filter(transaction_type='CASH_IN').aggregate(s=Sum('amount'))['s'] or Decimal('0.00')
-        tx_out = obj.transactions.filter(transaction_type='CASH_OUT').aggregate(s=Sum('amount'))['s'] or Decimal('0.00')
-        cash_refunds = obj.transactions.filter(
-            transaction_type='CASH_OUT', reason__icontains='refund'
-        ).aggregate(s=Sum('amount'))['s'] or Decimal('0.00')
+        # Use prefetched transactions in memory when available to eliminate 3 SQL queries per shift
+        txs = list(obj.transactions.all())
+        tx_in = sum((Decimal(str(t.amount or 0)) for t in txs if t.transaction_type == 'CASH_IN'), Decimal('0.00'))
+        tx_out = sum((Decimal(str(t.amount or 0)) for t in txs if t.transaction_type == 'CASH_OUT'), Decimal('0.00'))
+        cash_refunds = sum(
+            (Decimal(str(t.amount or 0)) for t in txs if t.transaction_type == 'CASH_OUT' and 'refund' in str(t.reason or '').lower()),
+            Decimal('0.00'),
+        )
 
         opening_float = Decimal(str(obj.opening_float or 0))
         computed_expected = opening_float + total_cash_sales + tx_in - tx_out

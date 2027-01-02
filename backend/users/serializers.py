@@ -16,6 +16,7 @@ class UserSerializer(serializers.ModelSerializer):
     can_delete_taxonomy = serializers.SerializerMethodField()
     can_edit_selling_price = serializers.SerializerMethodField()
     can_view_cost = serializers.SerializerMethodField()
+    capabilities = serializers.SerializerMethodField()
 
     class Meta:
         model = User
@@ -27,8 +28,12 @@ class UserSerializer(serializers.ModelSerializer):
             'terms_accepted_version', 'terms_accepted_at',
             'requires_terms_acceptance', 'tenant_name', 'tenant_slug', 'subscription',
             'can_create_taxonomy', 'can_manage_taxonomy', 'can_delete_taxonomy',
-            'can_edit_selling_price', 'can_view_cost',
+            'can_edit_selling_price', 'can_view_cost', 'capabilities',
         )
+
+    def get_capabilities(self, obj):
+        from core.permissions import resolve_user_capabilities
+        return resolve_user_capabilities(obj, store=getattr(obj, 'store', None))
 
     def get_can_edit_selling_price(self, obj):
         from core.permissions import can_user_edit_selling_price

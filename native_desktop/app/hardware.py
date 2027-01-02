@@ -381,7 +381,12 @@ def push_pole_display_state(
 def open_cash_drawer(printer_name: str | None = None) -> tuple[bool, str]:
     cfg = load_config()
     p_name = (printer_name or cfg.get("printer_name") or "").strip() or None
-    pulse = b"\x1b\x70\x00\x19\xfa\x1b\x70\x01\x19\xfa"
+    proto = str(cfg.get("receipt_protocol") or "auto").strip().lower()
+    is_star = proto == "star" or (
+        proto == "auto" and thermal and hasattr(thermal, "detect_receipt_protocol")
+        and thermal.detect_receipt_protocol(p_name or "") == "star"
+    )
+    pulse = b"\x07" if is_star else b"\x1b\x70\x00\x19\xfa\x1b\x70\x01\x19\xfa"
     return _dispatch_raw(pulse, p_name, label="Cash drawer pulse")
 
 
@@ -432,6 +437,12 @@ def print_barcode_labels(
     gap_mm: int = 2,
     columns: int = 1,
     store_name: str = "",
+    dpi: int = 203,
+    offset_x_mm: int = 0,
+    offset_y_mm: int = 0,
+    darkness: int | None = None,
+    speed: int | None = None,
+    media_sensor: str = "gap",
 ) -> tuple[bool, str]:
     if not barcode_labels:
         return False, "barcode_labels module not found."
@@ -449,6 +460,12 @@ def print_barcode_labels(
             columns=columns,
             paper_width=cfg.get("paper_width") or "58mm",
             store_name=store_name or cfg.get("receipt_header") or "",
+            dpi=dpi,
+            offset_x_mm=offset_x_mm,
+            offset_y_mm=offset_y_mm,
+            darkness=darkness,
+            speed=speed,
+            media_sensor=media_sensor,
         )
         return _dispatch_raw(raw, p_name, label=f"Barcode labels ({used_proto})")
     except Exception as exc:
@@ -536,6 +553,24 @@ def list_pending_offline_bills(limit: int = 100) -> list[dict]:
         return offline_store.list_pending_bills(limit=limit, db_path=str(get_offline_db_path())) or []
     except Exception:
         return []
+
+
+def retry_dead_letter_offline_bill(client_bill_id: str) -> bool:
+    if not offline_store or not hasattr(offline_store, "retry_dead_letter_bill"):
+        return False
+    try:
+        return bool(offline_store.retry_dead_letter_bill(client_bill_id, db_path=str(get_offline_db_path())))
+    except Exception:
+        return False
+
+
+def discard_offline_bill(client_bill_id: str) -> bool:
+    if not offline_store or not hasattr(offline_store, "discard_offline_bill"):
+        return False
+    try:
+        return bool(offline_store.discard_offline_bill(client_bill_id, db_path=str(get_offline_db_path())))
+    except Exception:
+        return False
 
 
 def get_offline_stats() -> dict:

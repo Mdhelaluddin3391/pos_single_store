@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { View, Text, TouchableOpacity, ScrollView, TextInput, ActivityIndicator, Image, Alert } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Package, ScanBarcode, ArrowLeft, Save, Info, Box, RotateCcw, ChevronDown, Check, Search, X, Store, Handshake, Building, Truck } from 'lucide-react-native';
@@ -25,6 +25,8 @@ export default function InboundPage({ navigation, route }) {
   const [loading, setLoading] = useState(false);
   const [productData, setProductData] = useState(null);
   const [submitLoading, setSubmitLoading] = useState(false);
+  const submitLockRef = useRef(false);
+  const putawayLockRef = useRef(false);
 
   // PO Checklist State (Mega Store Hub PO Dock Receiving)
   const [openPOs, setOpenPOs] = useState([]);
@@ -155,7 +157,7 @@ export default function InboundPage({ navigation, route }) {
   };
 
   const handleConfirmPutaway = async () => {
-    if (!activePutawayItem) return;
+    if (!activePutawayItem || putawayLockRef.current) return;
     if (isBinTrackingEnabled && !putawayBinBarcode.trim()) {
       Alert.alert("Bin Barcode Required", "Please scan or enter the target shelf bin barcode.");
       return;
@@ -170,6 +172,7 @@ export default function InboundPage({ navigation, route }) {
       return;
     }
 
+    putawayLockRef.current = true;
     setExecutingPutaway(true);
     try {
       const res = await api.procurement.executePutaway({
@@ -187,6 +190,7 @@ export default function InboundPage({ navigation, route }) {
       playScanError();
       Alert.alert("Put-Away Failed", err.response?.data?.error || err.message || "Failed to put away stock.");
     } finally {
+      putawayLockRef.current = false;
       setExecutingPutaway(false);
     }
   };
@@ -440,8 +444,8 @@ export default function InboundPage({ navigation, route }) {
     if (!cleanCode) return;
 
     const upperCode = cleanCode.toUpperCase();
-    // Auto-route Box/Tote QR scans straight into Box Verification
-    if (upperCode.startsWith('BOX-')) {
+    // Auto-route Box/Tote QR scans only when Mega Hub replenishment mode is enabled
+    if (hasMegaHub && upperCode.startsWith('BOX-')) {
       setWmsMode('BOX_INWARD');
       setBarcode('');
       await handleFetchBoxManifest(upperCode);
@@ -556,6 +560,7 @@ export default function InboundPage({ navigation, route }) {
   };
 
   const handleSubmit = async () => {
+    if (submitLockRef.current || submitLoading) return;
     const parsedTotal = parseFloat(totalQuantity);
     if (isNaN(parsedTotal) || parsedTotal <= 0) {
       Alert.alert("Error", "Please enter valid total quantity.");
@@ -620,6 +625,7 @@ export default function InboundPage({ navigation, route }) {
     const isPosItem = Boolean(productData?.is_pos_item || String(productData?.id || '').startsWith('pos_'));
     const resolvedPosItemId = productData?.pos_item_id || (isPosItem ? String(productData.id).replace(/^pos_/, '') : null);
     if (isPosItem && resolvedPosItemId) {
+      submitLockRef.current = true;
       setSubmitLoading(true);
       try {
         const parsedMrp = parseFloat(mrp);
@@ -646,6 +652,7 @@ export default function InboundPage({ navigation, route }) {
         Alert.alert("POS Inbound Error", serverMsg);
         useToastStore.getState().showToast(serverMsg, 'error');
       } finally {
+        submitLockRef.current = false;
         setSubmitLoading(false);
       }
       return;
@@ -653,6 +660,7 @@ export default function InboundPage({ navigation, route }) {
 
     if (!directPutawayEnabled) {
       // Stage 1: Dock Gate Inward (GRN) - Received into Staging Area
+      submitLockRef.current = true;
       setSubmitLoading(true);
       try {
         const parsedMrp = parseFloat(mrp);
@@ -704,6 +712,7 @@ export default function InboundPage({ navigation, route }) {
         const serverMsg = error.response?.data?.error || error.message || 'Failed to submit dock receiving.';
         Alert.alert("Receiving Error", serverMsg);
       } finally {
+        submitLockRef.current = false;
         setSubmitLoading(false);
       }
       return;
@@ -714,6 +723,7 @@ export default function InboundPage({ navigation, route }) {
       return;
     }
 
+    submitLockRef.current = true;
     setSubmitLoading(true);
     try {
       const parsedMrp = parseFloat(mrp);
@@ -749,6 +759,7 @@ export default function InboundPage({ navigation, route }) {
       Alert.alert("Inbound Error", serverMsg);
       useToastStore.getState().showToast(serverMsg, 'error');
     } finally {
+      submitLockRef.current = false;
       setSubmitLoading(false);
     }
   };
@@ -1554,7 +1565,7 @@ export default function InboundPage({ navigation, route }) {
                     }}
                   >
                     <Text style={{ color: costPending ? '#60A5FA' : '#94A3B8', fontSize: 11, fontWeight: 'bold' }}>
-                      {costPending ? 'Challan / Price Pending ON' : 'Skip Cost (Challan Only)'}
+                      {costPending ? 'Price Pending ON' : 'Defer Cost (Delivery Note Only)'}
                     </Text>
                   </TouchableOpacity>
                 </View>

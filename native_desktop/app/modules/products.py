@@ -193,6 +193,12 @@ class ProductFormDialog(FreeDialog):
 
         self.barcode_in = QLineEdit(str(d.get("barcode") or ""))
         self.barcode_in.setPlaceholderText("EAN-13 / GTIN (auto-generated if blank)")
+        bc_wrap = QWidget()
+        bc_row = QHBoxLayout(bc_wrap)
+        bc_row.setContentsMargins(0, 0, 0, 0)
+        bc_row.setSpacing(6)
+        bc_row.addWidget(self.barcode_in, 1)
+        bc_row.addWidget(make_btn("Auto EAN-13", "", self._gen_ean13))
         self.sku_in = QLineEdit(str(d.get("sku") or ""))
         self.sku_in.setPlaceholderText("Defaults to GTIN (editable anytime)")
         self.barcode_in.textChanged.connect(lambda t: None if self.sku_in.isModified() or self.item else self.sku_in.setText(t))
@@ -201,7 +207,7 @@ class ProductFormDialog(FreeDialog):
         self.unit_in.addItems(["pcs", "kg", "g", "L", "ml", "pack", "box", "dozen"])
         if d.get("unit"):
             self.unit_in.setCurrentText(str(d["unit"]))
-        grid.addLayout(_field("Primary GTIN", self.barcode_in), 0, 0)
+        grid.addLayout(_field("Primary GTIN", bc_wrap), 0, 0)
         grid.addLayout(_field("SKU ID (defaults to GTIN, editable)", self.sku_in), 0, 1)
 
         self.cat_cb = QComboBox()
@@ -225,6 +231,15 @@ class ProductFormDialog(FreeDialog):
             idx = self.brand_cb.findData(d.get("brand"))
             if idx >= 0:
                 self.brand_cb.setCurrentIndex(idx)
+
+        self.vendor_cb = QComboBox()
+        self.vendor_cb.addItem("— Default / Self —", None)
+        for v in (getattr(parent, "vendors", None) or []):
+            self.vendor_cb.addItem(str(v.get("name") or ""), v.get("id"))
+        if d.get("vendor"):
+            idx = self.vendor_cb.findData(d.get("vendor"))
+            if idx >= 0:
+                self.vendor_cb.setCurrentIndex(idx)
 
         row_idx = 1
         if self._use_categories and self._use_brands:
@@ -262,9 +277,11 @@ class ProductFormDialog(FreeDialog):
         grid.addLayout(_field("Return Window", self.ret_days_in), row_idx, 1)
         row_idx += 1
         self.kw_in = QLineEdit(str(d.get("search_keywords") or ""))
-        self.kw_in.setPlaceholderText("e.g. chawal, basmati, rice, biriyani (comma-separated)")
+        self.kw_in.setPlaceholderText("e.g. organic, basmati, long grain, whole wheat (comma-separated)")
         grid.addLayout(_field("Unit", self.unit_in), row_idx, 0)
-        grid.addLayout(_field("Search Keywords (POS & Hinglish)", self.kw_in), row_idx, 1)
+        grid.addLayout(_field("Supplier / Vendor", self.vendor_cb), row_idx, 1)
+        row_idx += 1
+        grid.addLayout(_field("Search Keywords (POS & Hinglish)", self.kw_in), row_idx, 0, 1, 2)
 
         lay.addLayout(grid)
 
@@ -302,8 +319,18 @@ class ProductFormDialog(FreeDialog):
         row = QHBoxLayout()
         row.addStretch()
         row.addWidget(make_btn("Cancel", "", self.reject))
-        row.addWidget(make_btn("Save Product Master", "PrimaryBtn", self._save))
+        self.save_btn = make_btn("Save Product Master", "PrimaryBtn", self._save)
+        row.addWidget(self.save_btn)
         lay.addLayout(row)
+
+    def _gen_ean13(self):
+        import random
+        body12 = "23" + "".join(str(random.randint(0, 9)) for _ in range(10))
+        chk = (10 - (sum(int(ch) * (1 if i % 2 == 0 else 3) for i, ch in enumerate(body12)) % 10)) % 10
+        code = body12 + str(chk)
+        self.barcode_in.setText(code)
+        if not self.sku_in.text().strip():
+            self.sku_in.setText(code)
 
     def _save(self):
         name = self.name_in.text().strip()
@@ -330,6 +357,7 @@ class ProductFormDialog(FreeDialog):
             "is_loose_item": is_loose_val,
             "is_returnable": self.returnable_cb.isChecked(),
             "return_window_days": int(self.ret_days_in.value()) if self.returnable_cb.isChecked() else 0,
+            "vendor": self.vendor_cb.currentData(),
         }
         if self._use_categories:
             payload["category"] = self.cat_cb.currentData()
@@ -338,21 +366,22 @@ class ProductFormDialog(FreeDialog):
         sid = load_config().get("active_store_id")
         if sid and not self.item:
             payload["store"] = sid
-            # Keep Store Pricing cleanly defaulted to MRP until owner sets custom Selling Price
             payload["selling_price"] = mrp
+        self.save_btn.setEnabled(False)
         if self.item:
+            item_pk = self.item.get("pos_item_id") or self.item.get("id")
             run_async(
                 api.patch,
                 on_success=lambda _: (show_info(self, "Updated", f"Product '{name}' updated."), self.accept()),
-                on_error=lambda m: show_error(self, "Save Failed", m),
-                path=f"/pos/items/{self.item['id']}/",
+                on_error=lambda m: (self.save_btn.setEnabled(True), show_error(self, "Save Failed", m)),
+                path=f"/pos/items/{item_pk}/",
                 json_body=payload,
             )
         else:
             run_async(
                 api.post,
                 on_success=lambda _: (show_info(self, "Created", f"Product '{name}' added.\nSet Selling Price in 'Store Pricing' & receive stock in 'Inventory & GRN'."), self.accept()),
-                on_error=lambda m: show_error(self, "Create Failed", m),
+                on_error=lambda m: (self.save_btn.setEnabled(True), show_error(self, "Create Failed", m)),
                 path="/pos/items/",
                 json_body=payload,
             )
@@ -563,38 +592,64 @@ class StorePricingDialog(FreeDialog):
 
         row = QHBoxLayout(); row.addStretch()
         row.addWidget(make_btn("Cancel", "", self.reject))
-        row.addWidget(make_btn("Save Pricing", "SuccessBtn", self._save))
+        self.save_btn = make_btn("Save Pricing", "SuccessBtn", self._save)
+        row.addWidget(self.save_btn)
         lay.addLayout(row)
 
     def _calc_margin(self):
         mrp = self.mrp_in.value()
         cost = self.cost_in.value()
         sell = self.sell_in.value()
-        prof = sell - cost
-        pct = (prof / sell * 100.0) if sell > 0 else 0.0
+        gst = float(self.item.get("gst_rate") or 0)
+        net_ex_gst = sell / (1.0 + gst / 100.0) if gst > 0 else sell
+        prof = net_ex_gst - cost
+        pct = (prof / net_ex_gst * 100.0) if net_ex_gst > 0 else 0.0
         disc_mrp = max(0.0, mrp - sell)
-        if cost > 0 and sell < cost:
-            self.margin_lbl.setText(f"WARNING: Below cost by {fmt_inr(abs(prof))}!")
+        if mrp > 0 and sell > mrp + 0.005:
+            self.margin_lbl.setText(f"BLOCKED (Legal Metrology): Selling {fmt_inr(sell)} exceeds MRP {fmt_inr(mrp)}!")
+            self.margin_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #FCA5A5; background: #450A0A; border: 1px solid #DC2626; padding: 6px 10px; border-radius: 7px;")
+        elif cost > 0 and net_ex_gst < cost:
+            self.margin_lbl.setText(f"WARNING: Below cost by {fmt_inr(abs(prof))} (after {gst:g}% GST)!")
             self.margin_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #FCA5A5; background: #450A0A; border: 1px solid #991B1B; padding: 6px 10px; border-radius: 7px;")
         else:
-            self.margin_lbl.setText(f"Margin: {fmt_inr(prof)} ({pct:.1f}%)   ·   Customer saves vs MRP: {fmt_inr(disc_mrp)}")
+            gst_note = f" (ex-{gst:g}% GST)" if gst > 0 else ""
+            self.margin_lbl.setText(f"Net Margin{gst_note}: {fmt_inr(prof)} ({pct:.1f}%)   ·   Customer saves: {fmt_inr(disc_mrp)}")
             self.margin_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #4ADE80; background: #0D2E20; border: 1px solid #166534; padding: 6px 10px; border-radius: 7px;")
 
+    def _gen_ean13(self):
+        import random
+        body12 = "23" + "".join(str(random.randint(0, 9)) for _ in range(10))
+        chk = (10 - (sum(int(ch) * (1 if i % 2 == 0 else 3) for i, ch in enumerate(body12)) % 10)) % 10
+        code = body12 + str(chk)
+        self.barcode_in.setText(code)
+        if not self.sku_in.text().strip():
+            self.sku_in.setText(code)
+
     def _save(self):
-        sell = float(self.sell_in.value())
+        sell = round(float(self.sell_in.value()), 2)
+        mrp = round(float(self.mrp_in.value()), 2)
+        cost = round(float(self.cost_in.value()), 2)
         if sell <= 0:
             show_error(self, "Validation", "Selling price must be greater than 0.")
             return
+        if mrp > 0 and sell > mrp + 0.005:
+            show_error(self, "Legal Metrology Violation", f"Selling price ({fmt_inr(sell)}) cannot exceed printed MRP ({fmt_inr(mrp)}).")
+            return
+        if cost > 0 and sell < cost:
+            if not confirm(self, "Selling Below Cost", f"Selling price ({fmt_inr(sell)}) is lower than purchase cost ({fmt_inr(cost)}).\nProceed with loss-leader pricing?"):
+                return
         payload = {
-            "mrp": float(self.mrp_in.value()),
-            "purchase_cost": float(self.cost_in.value()),
+            "mrp": mrp if mrp > 0 else sell,
+            "purchase_cost": cost,
             "selling_price": sell,
         }
+        item_pk = self.item.get("pos_item_id") or self.item.get("id")
+        self.save_btn.setEnabled(False)
         run_async(
             api.patch,
             on_success=lambda _: (show_info(self, "Pricing Saved", f"Updated pricing for '{self.item.get('name')}'."), self.accept()),
-            on_error=lambda m: show_error(self, "Save Failed", m),
-            path=f"/pos/items/{self.item['id']}/",
+            on_error=lambda m: (self.save_btn.setEnabled(True), show_error(self, "Save Failed", m)),
+            path=f"/pos/items/{item_pk}/",
             json_body=payload,
         )
 
@@ -605,6 +660,10 @@ class ProductsModule(QWidget):
         self.items: list[dict] = []
         self.categories: list[dict] = []
         self.brands: list[dict] = []
+        self.vendors: list[dict] = []
+        self._page: int = 1
+        self._total_pages: int = 1
+        self._total_count: int = 0
         self._loose_enabled: bool = bool(load_config().get("loose_items_enabled", False))
 
         root = QVBoxLayout(self)
@@ -616,9 +675,13 @@ class ProductsModule(QWidget):
             "Clean separation: Master data here · Selling Price in Store Pricing · Stock/Expiry in Inventory & GRN",
         )
         actions.addWidget(make_btn("Add Product", "PrimaryBtn", self._add_item, icon_name="plus"))
+        actions.addWidget(make_btn("Bulk Import CSV…", "", self._open_bulk_import_dialog))
+        actions.addWidget(make_btn("Bulk Reprice…", "", self._open_bulk_reprice_dialog))
         actions.addWidget(make_btn("Manage GTINs", "", self._manage_gtins, icon_name="barcode"))
+        actions.addWidget(make_btn("Print Sticker", "", self._quick_print_sticker, icon_name="printer"))
         actions.addWidget(make_btn("Export CSV…", "", self._export_csv))
         actions.addWidget(make_btn("Edit", "", self._edit_selected))
+        actions.addWidget(make_btn("Archive / Restore", "", self._toggle_archive_selected))
         actions.addWidget(make_btn("Delete", "DangerBtn", self._delete_selected))
         actions.addWidget(make_btn("Refresh", "", lambda: self.on_show(force=True), icon_name="refresh"))
         root.addLayout(hdr)
@@ -630,8 +693,8 @@ class ProductsModule(QWidget):
         self._meta_loaded = False
         self._search_timer = QTimer(self)
         self._search_timer.setSingleShot(True)
-        self._search_timer.setInterval(120)
-        self._search_timer.timeout.connect(self._render)
+        self._search_timer.setInterval(220)
+        self._search_timer.timeout.connect(lambda: self._go_page(1))
         self._price_search_timer = QTimer(self)
         self._price_search_timer.setSingleShot(True)
         self._price_search_timer.setInterval(120)
@@ -647,10 +710,32 @@ class ProductsModule(QWidget):
         l1 = QVBoxLayout(t1)
         l1.setContentsMargins(10, 10, 10, 10)
         l1.setSpacing(8)
+        f_bar = QHBoxLayout()
+        f_bar.setSpacing(8)
         self.search_in = QLineEdit()
         self.search_in.setPlaceholderText("Search product master by name, GTIN, SKU, category, or brand…")
         self.search_in.textChanged.connect(lambda _: self._search_timer.start())
-        l1.addWidget(self.search_in)
+        self.cat_filter_cb = QComboBox()
+        self.cat_filter_cb.addItem("All Categories", None)
+        self.cat_filter_cb.currentIndexChanged.connect(lambda _: self._render())
+        self.brand_filter_cb = QComboBox()
+        self.brand_filter_cb.addItem("All Brands", None)
+        self.brand_filter_cb.currentIndexChanged.connect(lambda _: self._render())
+        self.hygiene_cb = QComboBox()
+        self.hygiene_cb.addItem("All Health", "")
+        self.hygiene_cb.addItem("⚠ Loss-Making (Sell < Cost)", "loss")
+        self.hygiene_cb.addItem("⚠ Zero / Missing Cost", "zero_cost")
+        self.hygiene_cb.addItem("⚠ Missing HSN", "no_hsn")
+        self.hygiene_cb.addItem("⚠ Missing Barcode", "no_barcode")
+        self.hygiene_cb.currentIndexChanged.connect(lambda _: self._render())
+        self.show_archived_cb = QCheckBox("Show Archived")
+        self.show_archived_cb.toggled.connect(lambda _: self._go_page(1))
+        f_bar.addWidget(self.search_in, 2)
+        f_bar.addWidget(self.cat_filter_cb, 1)
+        f_bar.addWidget(self.brand_filter_cb, 1)
+        f_bar.addWidget(self.hygiene_cb, 1)
+        f_bar.addWidget(self.show_archived_cb)
+        l1.addLayout(f_bar)
         self.table = make_table(
             ["Product Name", "GTIN", "SKU ID", "Extra GTINs", "Category", "Brand", "Unit", "MRP", "GST %", "HSN", "Returnable", "Loose"],
             stretch_cols=[0],
@@ -658,6 +743,19 @@ class ProductsModule(QWidget):
         self.table.setColumnHidden(11, not self._loose_enabled)
         self.table.doubleClicked.connect(lambda _: self._edit_selected())
         l1.addWidget(self.table, 1)
+        pg_bar = QHBoxLayout()
+        self.pg_info_lbl = QLabel("Showing 0 products")
+        self.pg_info_lbl.setStyleSheet("font-size: 11.5px; color: #94A3B8;")
+        self.pg_prev_btn = make_btn("‹ Prev", "", lambda: self._go_page(self._page - 1))
+        self.pg_lbl = QLabel("Page 1 of 1")
+        self.pg_lbl.setStyleSheet("font-size: 11.5px; font-weight: 700; padding: 0 6px;")
+        self.pg_next_btn = make_btn("Next ›", "", lambda: self._go_page(self._page + 1))
+        pg_bar.addWidget(self.pg_info_lbl)
+        pg_bar.addStretch()
+        pg_bar.addWidget(self.pg_prev_btn)
+        pg_bar.addWidget(self.pg_lbl)
+        pg_bar.addWidget(self.pg_next_btn)
+        l1.addLayout(pg_bar)
         self.tabs.addTab(t1, "Products Master")
 
         # Tab 2: Categories & Brands (dynamically controlled by Settings -> Store Profile toggles)
@@ -679,9 +777,11 @@ class ProductsModule(QWidget):
         cat_bar.addWidget(cat_lbl)
         cat_bar.addStretch()
         cat_bar.addWidget(make_btn("Add Category", "PrimaryBtn", self._add_cat, icon_name="plus"))
+        cat_bar.addWidget(make_btn("Edit", "", self._edit_cat))
         cat_bar.addWidget(make_btn("Delete", "DangerBtn", self._delete_cat))
         cat_v.addLayout(cat_bar)
         self.cat_tbl = make_table(["Category", "Parent", "Items"], stretch_cols=[0, 1])
+        self.cat_tbl.doubleClicked.connect(lambda _: self._edit_cat())
         cat_v.addWidget(self.cat_tbl, 1)
 
         self._brand_panel = QWidget()
@@ -694,9 +794,11 @@ class ProductsModule(QWidget):
         br_bar.addWidget(br_lbl)
         br_bar.addStretch()
         br_bar.addWidget(make_btn("Add Brand", "PrimaryBtn", self._add_brand, icon_name="plus"))
+        br_bar.addWidget(make_btn("Edit", "", self._edit_brand))
         br_bar.addWidget(make_btn("Delete", "DangerBtn", self._delete_brand))
         br_v.addLayout(br_bar)
         self.brand_tbl = make_table(["Brand", "Items"], stretch_cols=[0])
+        self.brand_tbl.doubleClicked.connect(lambda _: self._edit_brand())
         br_v.addWidget(self.brand_tbl, 1)
 
         cb_row.addWidget(self._cat_panel, 1)
@@ -714,6 +816,7 @@ class ProductsModule(QWidget):
         self.price_search.setPlaceholderText("Search by product name or barcode to update selling price / margin…")
         self.price_search.textChanged.connect(lambda _: self._price_search_timer.start())
         pb.addWidget(self.price_search, 1)
+        pb.addWidget(make_btn("Price History", "", self._show_price_history))
         pb.addWidget(make_btn("Edit Pricing", "SuccessBtn", self._edit_pricing))
         l3.addLayout(pb)
         self.price_tbl = make_table(
@@ -797,6 +900,10 @@ class ProductsModule(QWidget):
         if not self.tabs.isTabVisible(self.tabs.currentIndex()):
             self.tabs.setCurrentIndex(0)
 
+    def _go_page(self, page: int):
+        self._page = max(1, min(max(1, self._total_pages), page))
+        self.on_show(force=False)
+
     def on_show(self, force: bool = False):
         sid = load_config().get("active_store_id")
         self._apply_feature_flags()
@@ -804,12 +911,24 @@ class ProductsModule(QWidget):
         if not self.items:
             cached = lookup_offline_catalog("", limit=5000)
             if cached:
-                self.items = [it for it in cached if it.get("pos_item_id") or it.get("id")]
+                normed = []
+                for it in cached:
+                    if it.get("pos_item_id") or it.get("id"):
+                        row = dict(it)
+                        if row.get("pos_item_id") and not str(row.get("id") or "").isdigit():
+                            row["id"] = row["pos_item_id"]
+                        normed.append(row)
+                self.items = normed
                 self._dirty_master = self._dirty_pricing = self._dirty_loose = True
                 self._on_tab_changed(self.tabs.currentIndex())
-        params = {"page_size": 1000}
+        params: dict = {"page": self._page, "page_size": 200}
         if sid:
             params["store"] = sid
+        q = self.search_in.text().strip() if hasattr(self, "search_in") else ""
+        if q:
+            params["search"] = q
+        if hasattr(self, "show_archived_cb") and self.show_archived_cb.isChecked():
+            params["include_inactive"] = "true"
         run_async(api.get, on_success=self._on_loaded, on_error=lambda m: show_error(self, "Products Error", m), path="/pos/items/", params=params)
         if force or not self._meta_loaded:
             self._meta_loaded = True
@@ -819,6 +938,7 @@ class ProductsModule(QWidget):
                 run_async(api.get, on_success=self._on_cats, on_error=lambda _: None, path="/admin/categories/")
             if self._use_brands:
                 run_async(api.get, on_success=self._on_brands, on_error=lambda _: None, path="/admin/brands/")
+            run_async(api.get, on_success=lambda d: setattr(self, "vendors", unwrap_list(d)), on_error=lambda _: None, path="/admin/vendors/active_list/")
 
     def _on_store_cfg(self, data):
         if isinstance(data, dict):
@@ -830,7 +950,21 @@ class ProductsModule(QWidget):
                 self._dirty_loose = True
 
     def _on_loaded(self, data):
-        self.items = unwrap_list(data)
+        if isinstance(data, dict) and "results" in data:
+            self.items = list(data.get("results") or [])
+            self._total_count = int(data.get("count") or len(self.items))
+            self._total_pages = max(1, int(data.get("total_pages") or 1))
+            self._page = int(data.get("current_page") or self._page)
+        else:
+            self.items = unwrap_list(data)
+            self._total_count = len(self.items)
+            self._total_pages = 1
+            self._page = 1
+        if hasattr(self, "pg_info_lbl"):
+            self.pg_info_lbl.setText(f"Showing {len(self.items)} of {self._total_count:,} products")
+            self.pg_lbl.setText(f"Page {self._page} of {self._total_pages}")
+            self.pg_prev_btn.setEnabled(self._page > 1)
+            self.pg_next_btn.setEnabled(self._page < self._total_pages)
         self._dirty_master = True
         self._dirty_pricing = True
         self._dirty_loose = True
@@ -840,6 +974,18 @@ class ProductsModule(QWidget):
         self.categories = unwrap_list(data)
         by_id = {c.get("id"): c.get("name") for c in self.categories}
         sorted_cats = sorted(self.categories, key=lambda c: str(c.get("full_path") or c.get("name") or "").lower())
+        if hasattr(self, "cat_filter_cb"):
+            prev = self.cat_filter_cb.currentData()
+            self.cat_filter_cb.blockSignals(True)
+            self.cat_filter_cb.clear()
+            self.cat_filter_cb.addItem("All Categories", None)
+            for c in sorted_cats:
+                self.cat_filter_cb.addItem(str(c.get("full_path") or c.get("name") or ""), c.get("name"))
+            if prev:
+                idx = self.cat_filter_cb.findData(prev)
+                if idx >= 0:
+                    self.cat_filter_cb.setCurrentIndex(idx)
+            self.cat_filter_cb.blockSignals(False)
         self.cat_tbl.setUpdatesEnabled(False)
         try:
             self.cat_tbl.setRowCount(len(sorted_cats))
@@ -855,6 +1001,18 @@ class ProductsModule(QWidget):
 
     def _on_brands(self, data):
         self.brands = unwrap_list(data)
+        if hasattr(self, "brand_filter_cb"):
+            prev = self.brand_filter_cb.currentData()
+            self.brand_filter_cb.blockSignals(True)
+            self.brand_filter_cb.clear()
+            self.brand_filter_cb.addItem("All Brands", None)
+            for b in self.brands:
+                self.brand_filter_cb.addItem(str(b.get("name") or ""), b.get("name"))
+            if prev:
+                idx = self.brand_filter_cb.findData(prev)
+                if idx >= 0:
+                    self.brand_filter_cb.setCurrentIndex(idx)
+            self.brand_filter_cb.blockSignals(False)
         self.brand_tbl.setUpdatesEnabled(False)
         try:
             self.brand_tbl.setRowCount(len(self.brands))
@@ -868,16 +1026,38 @@ class ProductsModule(QWidget):
     def _render(self):
         self._dirty_master = False
         q = self.search_in.text().strip().lower()
+        cf = self.cat_filter_cb.currentData() if hasattr(self, "cat_filter_cb") else None
+        bf = self.brand_filter_cb.currentData() if hasattr(self, "brand_filter_cb") else None
+        hf = self.hygiene_cb.currentData() if hasattr(self, "hygiene_cb") else ""
+        def _hygiene_ok(it):
+            if not hf:
+                return True
+            cost = float(it.get("purchase_cost") or 0)
+            sp = float(it.get("selling_price") or it.get("mrp") or 0)
+            if hf == "loss":
+                return cost > 0 and sp < cost
+            if hf == "zero_cost":
+                return cost <= 0
+            if hf == "no_hsn":
+                return not str(it.get("hsn_code") or "").strip()
+            if hf == "no_barcode":
+                return not str(it.get("barcode") or "").strip()
+            return True
         rows = [
             it for it in self.items
-            if not q
-            or q in str(it.get("name") or "").lower()
-            or q in str(it.get("barcode") or "").lower()
-            or q in str(it.get("sku") or "").lower()
-            or any(q in str(g).lower() for g in (it.get("extra_gtins") or []))
-            or q in str(it.get("category_name") or "").lower()
-            or q in str(it.get("brand_name") or "").lower()
-            or q in str(it.get("search_keywords") or "").lower()
+            if (not cf or str(it.get("category_name") or "") == cf)
+            and (not bf or str(it.get("brand_name") or "") == bf)
+            and _hygiene_ok(it)
+            and (
+                not q
+                or q in str(it.get("name") or "").lower()
+                or q in str(it.get("barcode") or "").lower()
+                or q in str(it.get("sku") or "").lower()
+                or any(q in str(g).lower() for g in (it.get("extra_gtins") or []))
+                or q in str(it.get("category_name") or "").lower()
+                or q in str(it.get("brand_name") or "").lower()
+                or q in str(it.get("search_keywords") or "").lower()
+            )
         ]
         self.table.setUpdatesEnabled(False)
         try:
@@ -886,7 +1066,9 @@ class ProductsModule(QWidget):
                 ret = bool(it.get("is_returnable", True))
                 ret_txt = f"Yes ({it.get('return_window_days', 7)}d)" if ret else "No"
                 extras = it.get("extra_gtins") or []
-                set_cell(self.table, i, 0, it.get("name") or "—", bold=True, user_data=it)
+                is_act = bool(it.get("is_active", True))
+                nm_disp = str(it.get("name") or "—") + ("" if is_act else "  [ARCHIVED]")
+                set_cell(self.table, i, 0, nm_disp, bold=is_act, color=None if is_act else "#94A3B8", user_data=it)
                 set_cell(self.table, i, 1, it.get("barcode") or "—")
                 set_cell(self.table, i, 2, it.get("sku") or it.get("barcode") or "—")
                 set_cell(self.table, i, 3, f"+{len(extras)}" if extras else "—", align_right=True, bold=bool(extras), color="#16A34A" if extras else None)
@@ -1060,8 +1242,8 @@ class ProductsModule(QWidget):
         parent_cb = QComboBox()
         parent_cb.addItem("— Top-Level (Main Category) —", None)
         for c in sorted(self.categories, key=lambda x: str(x.get("full_path") or x.get("name") or "").lower()):
-            if not c.get("parent"):
-                parent_cb.addItem(str(c.get("name") or ""), c.get("id"))
+            if str(c.get("level") or "L1").upper() in ("L1", "L2"):
+                parent_cb.addItem(str(c.get("full_path") or c.get("name") or ""), c.get("id"))
         form.addRow("Category Name *:", name_in)
         form.addRow("Parent Category:", parent_cb)
         lay.addLayout(form)
@@ -1075,6 +1257,18 @@ class ProductsModule(QWidget):
             if parent_cb.currentData():
                 body["parent"] = parent_cb.currentData()
             run_async(api.post, on_success=lambda _: self.on_show(force=True), on_error=lambda m: show_error(self, "Error", m), path="/admin/categories/", json_body=body)
+
+    def _edit_cat(self):
+        r = self.cat_tbl.currentRow()
+        if r < 0:
+            show_info(self, "Select Category", "Select a category row to edit.")
+            return
+        cat = self.cat_tbl.item(r, 0).data(Qt.ItemDataRole.UserRole)
+        if not cat:
+            return
+        new_name, ok = prompt_text(self, "Edit Category", "Category name:", str(cat.get("name") or ""))
+        if ok and new_name.strip():
+            run_async(api.patch, on_success=lambda _: self.on_show(force=True), on_error=lambda m: show_error(self, "Error", m), path=f"/admin/categories/{cat['id']}/", json_body={"name": new_name.strip()})
 
     def _delete_cat(self):
         r = self.cat_tbl.currentRow()
@@ -1091,6 +1285,18 @@ class ProductsModule(QWidget):
         if ok and name.strip():
             run_async(api.post, on_success=lambda _: self.on_show(force=True), on_error=lambda m: show_error(self, "Error", m), path="/admin/brands/", json_body={"name": name.strip()})
 
+    def _edit_brand(self):
+        r = self.brand_tbl.currentRow()
+        if r < 0:
+            show_info(self, "Select Brand", "Select a brand row to edit.")
+            return
+        br = self.brand_tbl.item(r, 0).data(Qt.ItemDataRole.UserRole)
+        if not br:
+            return
+        new_name, ok = prompt_text(self, "Edit Brand", "Brand name:", str(br.get("name") or ""))
+        if ok and new_name.strip():
+            run_async(api.patch, on_success=lambda _: self.on_show(force=True), on_error=lambda m: show_error(self, "Error", m), path=f"/admin/brands/{br['id']}/", json_body={"name": new_name.strip()})
+
     def _delete_brand(self):
         r = self.brand_tbl.currentRow()
         if r < 0:
@@ -1101,13 +1307,58 @@ class ProductsModule(QWidget):
             return
         run_async(api.delete, on_success=lambda _: self.on_show(force=True), on_error=lambda m: show_error(self, "Delete Blocked", m), path=f"/admin/brands/{br['id']}/")
 
+    def _toggle_archive_selected(self):
+        it = self._selected()
+        if not it:
+            show_info(self, "Select Product", "Select a product row first.")
+            return
+        cur_active = bool(it.get("is_active", True))
+        verb = "Archive" if cur_active else "Restore"
+        if not confirm(self, f"{verb} Product", f"{verb} '{it.get('name')}'?"):
+            return
+        item_pk = it.get("pos_item_id") or it.get("id")
+        run_async(
+            api.patch,
+            on_success=lambda _: (show_info(self, f"Product {verb}d", f"'{it.get('name')}' updated."), self.on_show()),
+            on_error=lambda m: show_error(self, "Update Failed", m),
+            path=f"/pos/items/{item_pk}/",
+            json_body={"is_active": not cur_active},
+        )
+
+    def _quick_print_sticker(self):
+        it = self._selected()
+        if not it:
+            show_info(self, "Select Product", "Select a product row first to print a barcode sticker.")
+            return
+        code = str(it.get("barcode") or it.get("sku") or "").strip()
+        if not code:
+            show_error(self, "Missing GTIN", "This product has no barcode yet.")
+            return
+        qty, ok = QInputDialog.getInt(self, "Print Barcode Stickers", f"Copies for '{it.get('name')}':", 1, 1, 200, 1)
+        if not ok:
+            return
+        label = {
+            "name": str(it.get("name") or "Product"),
+            "barcode": code,
+            "sku": str(it.get("sku") or ""),
+            "mrp": str(it.get("mrp") or ""),
+            "price": str(it.get("selling_price") or it.get("mrp") or ""),
+            "copies": int(qty),
+        }
+        run_async(
+            lambda: print_barcode_labels([label]),
+            on_success=lambda r: show_info(self, "Printed", r[1]) if r[0] else show_error(self, "Print Failed", r[1]),
+            on_error=lambda m: show_error(self, "Print Error", m),
+        )
+
     def _delete_selected(self):
         it = self._selected()
         if not it:
             return
         if not confirm(self, "Delete Product", f"Delete '{it.get('name')}'?"):
             return
-        run_async(api.delete, on_success=lambda _: self.on_show(), on_error=lambda m: show_error(self, "Delete Failed", m), path=f"/pos/items/{it['id']}/")
+        item_pk = it.get("pos_item_id") or it.get("id")
+        run_async(api.delete, on_success=lambda _: self.on_show(), on_error=lambda m: show_error(self, "Delete Failed", m), path=f"/pos/items/{item_pk}/")
 
     def _export_csv(self):
         path, _ = QFileDialog.getSaveFileName(self, "Export Products CSV", "exidash_products.csv", "CSV Files (*.csv)")
@@ -1122,3 +1373,229 @@ class ProductsModule(QWidget):
             show_info(self, "Exported", f"Products saved to:\n{path}")
         except Exception as exc:
             show_error(self, "Export Error", str(exc))
+
+    def _open_bulk_import_dialog(self):
+        """Bulk CSV Product Import Wizard with downloadable template + dry-run validation preview."""
+        dlg = FreeDialog(self)
+        dlg.setWindowTitle("Bulk CSV Product Import Wizard")
+        dlg.resize(740, 480)
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(10)
+        top = QHBoxLayout()
+        info_lbl = QLabel("Columns: name, barcode, sku, unit, mrp, selling_price, purchase_cost, gst_rate, hsn_code")
+        info_lbl.setStyleSheet("font-size: 11.5px; color: #94A3B8;")
+        top.addWidget(info_lbl, 1)
+        top.addWidget(make_btn("Download Template CSV", "", lambda: _dl_tpl()))
+        top.addWidget(make_btn("Choose CSV File…", "PrimaryBtn", lambda: _load_csv()))
+        lay.addLayout(top)
+
+        pv_tbl = make_table(["Row", "Name", "Barcode", "MRP", "Sell ₹", "GST %", "Validation"], stretch_cols=[1, 6], row_height=30)
+        lay.addWidget(pv_tbl, 1)
+        status_lbl = QLabel("Load a CSV file to run dry-run validation before importing.")
+        status_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #93C5FD;")
+        lay.addWidget(status_lbl)
+
+        parsed_valid: list[dict] = []
+
+        def _dl_tpl():
+            p, _ = QFileDialog.getSaveFileName(dlg, "Save Template CSV", "exidash_products_template.csv", "CSV Files (*.csv)")
+            if not p:
+                return
+            with open(p, "w", newline="", encoding="utf-8-sig") as fh:
+                w = csv.writer(fh)
+                w.writerow(["name", "barcode", "sku", "unit", "mrp", "selling_price", "purchase_cost", "gst_rate", "hsn_code"])
+                w.writerow(["Tata Salt 1 kg", "8904043901015", "8904043901015", "kg", "30", "28", "24", "0", "250100"])
+            show_info(dlg, "Template Saved", f"Template saved to:\n{p}")
+
+        def _load_csv():
+            p, _ = QFileDialog.getOpenFileName(dlg, "Select Products CSV", "", "CSV Files (*.csv)")
+            if not p:
+                return
+            parsed_valid.clear()
+            rows_ui = []
+            try:
+                with open(p, "r", encoding="utf-8-sig") as fh:
+                    for idx, r in enumerate(csv.DictReader(fh), 2):
+                        nm = str(r.get("name") or "").strip()
+                        bc = str(r.get("barcode") or "").strip()
+                        sku = str(r.get("sku") or bc).strip()
+                        unit = str(r.get("unit") or "pcs").strip() or "pcs"
+                        try:
+                            mrp = float(r.get("mrp") or 0)
+                            sp = float(r.get("selling_price") or mrp)
+                            cost = float(r.get("purchase_cost") or 0)
+                            gst = float(r.get("gst_rate") or 0)
+                        except ValueError:
+                            rows_ui.append((idx, nm, bc, "—", "—", "—", "Invalid number", False))
+                            continue
+                        err = ""
+                        if not nm:
+                            err = "Missing name"
+                        elif mrp <= 0 or sp <= 0:
+                            err = "MRP & Selling must be > 0"
+                        elif sp > mrp:
+                            err = "Selling > MRP (Legal Metrology)"
+                        elif gst not in (0, 0.25, 3, 5, 12, 18, 28):
+                            err = f"Invalid GST slab ({gst}%)"
+                        if err:
+                            rows_ui.append((idx, nm, bc, fmt_inr(mrp), fmt_inr(sp), f"{gst:g}%", f"✗ {err}", False))
+                        else:
+                            parsed_valid.append({
+                                "name": nm, "barcode": bc, "sku": sku, "unit": unit,
+                                "mrp": mrp, "selling_price": sp, "purchase_cost": cost,
+                                "gst_rate": gst, "hsn_code": str(r.get("hsn_code") or "").strip(), "quantity": 0,
+                                "store_id": load_config().get("active_store_id"),
+                            })
+                            rows_ui.append((idx, nm, bc, fmt_inr(mrp), fmt_inr(sp), f"{gst:g}%", "✓ Ready", True))
+            except Exception as exc:
+                show_error(dlg, "CSV Read Error", str(exc))
+                return
+            pv_tbl.setRowCount(len(rows_ui))
+            for ri, (rno, nm, bc, m_s, s_s, g_s, v_s, ok_v) in enumerate(rows_ui):
+                set_cell(pv_tbl, ri, 0, str(rno))
+                set_cell(pv_tbl, ri, 1, nm, bold=True)
+                set_cell(pv_tbl, ri, 2, bc or "(auto)")
+                set_cell(pv_tbl, ri, 3, m_s, align_right=True)
+                set_cell(pv_tbl, ri, 4, s_s, align_right=True)
+                set_cell(pv_tbl, ri, 5, g_s, align_right=True)
+                set_cell(pv_tbl, ri, 6, v_s, bold=True, color="#4ADE80" if ok_v else "#F87171")
+            status_lbl.setText(f"Dry-run complete: {len(parsed_valid)} valid row(s), {len(rows_ui) - len(parsed_valid)} skipped.")
+            imp_btn.setEnabled(len(parsed_valid) > 0)
+
+        def _commit():
+            if not parsed_valid:
+                return
+            imp_btn.setEnabled(False)
+            batch = list(parsed_valid)
+
+            def _do():
+                ok_c, errs = 0, []
+                for item in batch:
+                    try:
+                        api.post("/pos/items/quick_create/", json_body=item)
+                        ok_c += 1
+                    except Exception as exc:
+                        errs.append(f"{item['name']}: {exc}")
+                return ok_c, errs
+
+            run_async(
+                _do,
+                on_success=lambda res: (
+                    show_info(dlg, "Bulk Import Complete", f"Imported {res[0]} product(s)." + (f"\nErrors ({len(res[1])}):\n" + "\n".join(res[1][:5]) if res[1] else "")),
+                    dlg.accept(),
+                    self.on_show(force=True),
+                ),
+                on_error=lambda m: (imp_btn.setEnabled(True), show_error(dlg, "Import Failed", m)),
+            )
+
+        br = QHBoxLayout(); br.addStretch()
+        br.addWidget(make_btn("Close", "", dlg.reject))
+        imp_btn = make_btn("Import Valid Products", "SuccessBtn", _commit)
+        imp_btn.setEnabled(False)
+        br.addWidget(imp_btn)
+        lay.addLayout(br)
+        dlg.exec()
+
+    def _open_bulk_reprice_dialog(self):
+        """Bulk Reprice all currently visible/filtered products with Legal Metrology MRP guard."""
+        if not self.items:
+            show_info(self, "Bulk Reprice", "No products loaded to reprice.")
+            return
+        dlg = FreeDialog(self)
+        dlg.setWindowTitle(f"Bulk Reprice ({len(self.items)} Loaded Products)")
+        dlg.setFixedWidth(460)
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(10)
+        form = QFormLayout()
+        mode_cb = QComboBox()
+        mode_cb.addItem("Discount off MRP (MRP − X%)", "mrp_minus_pct")
+        mode_cb.addItem("Increase Selling Price by +X% (capped at MRP)", "sp_plus_pct")
+        mode_cb.addItem("Decrease Selling Price by −X%", "sp_minus_pct")
+        mode_cb.addItem("Reset Selling Price = MRP", "set_mrp")
+        pct_in = QDoubleSpinBox(); pct_in.setRange(0.0, 90.0); pct_in.setDecimals(1); pct_in.setSuffix(" %"); pct_in.setValue(5.0)
+        form.addRow("Rule:", mode_cb)
+        form.addRow("Percentage:", pct_in)
+        lay.addLayout(form)
+        br = QHBoxLayout(); br.addStretch()
+        br.addWidget(make_btn("Cancel", "", dlg.reject))
+        run_b = make_btn("Apply Bulk Reprice", "PrimaryBtn", lambda: _apply())
+        br.addWidget(run_b)
+        lay.addLayout(br)
+
+        def _apply():
+            if not confirm(dlg, "Confirm Bulk Reprice", f"Update selling prices for up to {len(self.items)} loaded product(s)?"):
+                return
+            run_b.setEnabled(False)
+            rule = str(mode_cb.currentData())
+            pct = float(pct_in.value())
+            targets = list(self.items)
+
+            def _do():
+                ok_c = 0
+                for it in targets:
+                    mrp = float(it.get("mrp") or 0)
+                    sp = float(it.get("selling_price") or mrp)
+                    if mrp <= 0 and sp <= 0:
+                        continue
+                    if rule == "mrp_minus_pct" and mrp > 0:
+                        new_sp = round(mrp * (1.0 - pct / 100.0), 2)
+                    elif rule == "sp_plus_pct":
+                        new_sp = round(sp * (1.0 + pct / 100.0), 2)
+                    elif rule == "sp_minus_pct":
+                        new_sp = round(sp * (1.0 - pct / 100.0), 2)
+                    else:
+                        new_sp = mrp
+                    if mrp > 0:
+                        new_sp = min(new_sp, mrp)
+                    if new_sp <= 0:
+                        continue
+                    pk = it.get("pos_item_id") or it.get("id")
+                    try:
+                        api.patch(f"/pos/items/{pk}/", json_body={"selling_price": new_sp})
+                        ok_c += 1
+                    except Exception:
+                        pass
+                return ok_c
+
+            run_async(
+                _do,
+                on_success=lambda n: (show_info(dlg, "Bulk Reprice Done", f"Updated selling prices on {n} product(s)."), dlg.accept(), self.on_show(force=True)),
+                on_error=lambda m: (run_b.setEnabled(True), show_error(dlg, "Bulk Reprice Error", m)),
+            )
+
+        dlg.exec()
+
+    def _show_price_history(self):
+        r = self.price_tbl.currentRow()
+        if r < 0:
+            show_info(self, "Price History", "Select a product row in Store Pricing first.")
+            return
+        it = self.price_tbl.item(r, 0).data(Qt.ItemDataRole.UserRole)
+        if not isinstance(it, dict):
+            return
+        name = str(it.get("name") or "")
+
+        def _show(data):
+            logs = [
+                l for l in unwrap_list(data)
+                if "PRICE" in str(l.get("action") or "").upper()
+                or name.lower() in str(l.get("summary") or "").lower()
+            ]
+            if not logs:
+                show_info(self, f"Price History — {name}", "No recorded price change audit entries for this product yet.")
+                return
+            lines = [
+                f"{str(l.get('created_at') or '')[:16].replace('T', ' ')} · {l.get('actor_name') or 'Staff'} · {l.get('summary') or l.get('action')}"
+                for l in logs[:25]
+            ]
+            show_info(self, f"Price History — {name}", "\n".join(lines))
+
+        run_async(
+            api.get,
+            on_success=_show,
+            on_error=lambda m: show_error(self, "Price History Error", m),
+            path="/admin/audit-logs/",
+            params={"search": name[:30], "page_size": 50},
+        )

@@ -7,11 +7,47 @@ from django.db.models import Q, Sum
 from django.utils import timezone
 
 CASH_EXPENSE_MODES = ('CASH_DRAWER', 'CASH', 'PETTY_CASH', 'STAFF_PAID')
+SAFE_EXPENSE_MODES = ('STORE_SAFE',)
 BANK_EXPENSE_MODES = ('BANK_TRANSFER', 'UPI', 'CHEQUE', 'ONLINE', 'OTHER')
 ONLINE_ORDER_PAYMENT_KEYS = (
     'UPI', 'CARD', 'ONLINE', 'RAZORPAY', 'NET_BANKING', 'NETBANKING',
     'BANK_TRANSFER', 'NEFT', 'IMPS', 'RTGS', 'CHEQUE', 'GIFT_CARD',
 )
+
+
+def compute_opening_safe_balance(store, before_date, channel='CONSOLIDATED'):
+    """Carry forward cumulative Store Safe (Cash Vault) balance strictly prior to `before_date`."""
+    from core.models import CashBankTransfer, StoreExpense
+
+    tr_qs = CashBankTransfer.objects.filter(transfer_date__lt=before_date)
+    if store:
+        tr_qs = tr_qs.filter(Q(store=store) | Q(store__isnull=True))
+    bal = Decimal('0.00')
+    for tr in tr_qs:
+        amt = allocate_amount_for_channel(tr.amount, tr, channel)
+        if amt <= Decimal('0.00'):
+            continue
+        if tr.transfer_type in ('SAFE_DROP', 'BANK_TO_SAFE'):
+            bal += amt
+        elif tr.transfer_type in ('SAFE_TO_BANK', 'SAFE_TO_DRAWER'):
+            bal -= amt
+        elif tr.transfer_type == 'CAPITAL_ADDED' and tr.account_mode == 'STORE_SAFE':
+            bal += amt
+        elif tr.transfer_type == 'OWNER_DRAWING' and tr.account_mode == 'STORE_SAFE':
+            bal -= amt
+
+    exp_qs = StoreExpense.objects.filter(
+        payment_mode__in=SAFE_EXPENSE_MODES, paid_amount__gt=0
+    ).filter(
+        Q(paid_date__lt=before_date) | Q(paid_date__isnull=True, expense_date__lt=before_date)
+    )
+    if store:
+        exp_qs = exp_qs.filter(Q(store=store) | Q(store__isnull=True))
+    for exp in exp_qs:
+        amt = allocate_amount_for_channel(exp.paid_amount, exp, channel)
+        if amt > Decimal('0.00'):
+            bal -= amt
+    return bal.quantize(Decimal('0.01'))
 
 
 def get_month_bounds(period):
@@ -325,7 +361,7 @@ def build_monthly_passbook(recon, mode_filter='ALL'):
                 'bank_out': Decimal('0.00'),
             })
 
-    # 3. Store Operating Expenses (channel-weighted for ONLINE / POS / CONSOLIDATED)
+    # 3. Store Operating Expenses (channel-weighted; 3-tier: Cash Drawer / Store Safe / Bank)
     expenses_q = StoreExpense.objects.filter(billing_period=period, paid_amount__gt=0).select_related('category')
     if store:
         expenses_q = expenses_q.filter(Q(store=store) | Q(store__isnull=True))
@@ -336,6 +372,7 @@ def build_monthly_passbook(recon, mode_filter='ALL'):
             continue
         weight = expense_channel_weight(exp, channel)
         is_cash = exp.payment_mode in CASH_EXPENSE_MODES
+        is_safe = exp.payment_mode in SAFE_EXPENSE_MODES
         eff_date = exp.paid_date or exp.expense_date
         pct_str = f"{(weight * Decimal('100')).normalize():f}%"
         entries.append({
@@ -349,12 +386,20 @@ def build_monthly_passbook(recon, mode_filter='ALL'):
             'voucher_number': exp.bill_number or '',
             'cash_in': Decimal('0.00'),
             'cash_out': amt if is_cash else Decimal('0.00'),
+            'safe_in': Decimal('0.00'),
+            'safe_out': amt if is_safe else Decimal('0.00'),
             'bank_in': Decimal('0.00'),
-            'bank_out': Decimal('0.00') if is_cash else amt,
+            'bank_out': Decimal('0.00') if (is_cash or is_safe) else amt,
         })
 
-    # 4. Inbound Transport Freight (shared supply-chain in CONSOLIDATED)
-    if channel == 'CONSOLIDATED':
+    include_store_level_books = (
+        channel == 'CONSOLIDATED'
+        or bool(store and store.store_type in ('SUPER_STORE', 'RETAIL_STORE') and channel == 'POS')
+        or bool(store and store.store_type == 'DARK_STORE' and channel == 'ONLINE')
+    )
+
+    # 4. Inbound Transport Freight
+    if include_store_level_books:
         transport_q = InboundTransportExpense.objects.filter(trip_date__gte=start_dt.date(), trip_date__lte=end_date)
         if store:
             transport_q = transport_q.filter(store=store)
@@ -376,8 +421,8 @@ def build_monthly_passbook(recon, mode_filter='ALL'):
                 'bank_out': Decimal('0.00') if is_cash else amt,
             })
 
-    # 5. Consignment Vendor Settlements & 6. Distributor Bill Payments (Consolidated Supply Chain)
-    if channel == 'CONSOLIDATED':
+    # 5. Consignment Vendor Settlements & 6. Distributor Bill Payments
+    if include_store_level_books:
         settlements_q = VendorSettlement.objects.filter(status='SETTLED', settled_at__gte=start_dt, settled_at__lt=next_start_dt).select_related('vendor')
         if store:
             settlements_q = settlements_q.filter(Q(store=store) | Q(store__isnull=True))
@@ -489,9 +534,23 @@ def build_monthly_passbook(recon, mode_filter='ALL'):
                 continue
             ord_obj = r_items[0].order
             pm = (getattr(ord_obj, 'payment_method', '') or '').upper()
-            is_bank = any(k in pm for k in ONLINE_ORDER_PAYMENT_KEYS)
-            is_cash = pm in ('CASH', 'COD')
-            if not is_bank and not is_cash:
+            cash_out_ref = Decimal('0.00')
+            bank_out_ref = Decimal('0.00')
+            if pm in ('MIXED', 'SPLIT'):
+                pays = list(OrderPayment.objects.filter(order_id=oid))
+                c_part = sum(Decimal(str(p.amount or 0)) for p in pays if (p.payment_method or '').upper() in ('CASH', 'COD'))
+                b_part = sum(Decimal(str(p.amount or 0)) for p in pays if any(k in (p.payment_method or '').upper() for k in ONLINE_ORDER_PAYMENT_KEYS))
+                denom = c_part + b_part
+                if denom > Decimal('0.00'):
+                    cash_out_ref = (net_ref * c_part / denom).quantize(Decimal('0.01'))
+                    bank_out_ref = (net_ref - cash_out_ref).quantize(Decimal('0.01'))
+                else:
+                    cash_out_ref = net_ref
+            elif any(k in pm for k in ONLINE_ORDER_PAYMENT_KEYS):
+                bank_out_ref = net_ref
+            elif pm in ('CASH', 'COD'):
+                cash_out_ref = net_ref
+            else:
                 continue
             entries.append({
                 'sort_key': _to_local_sort_key(r_items[0].created_at),
@@ -501,12 +560,12 @@ def build_monthly_passbook(recon, mode_filter='ALL'):
                 'party': ord_obj.customer_name or ord_obj.customer_phone or 'Customer',
                 'category': 'Customer Refund',
                 'cash_in': Decimal('0.00'),
-                'cash_out': net_ref if is_cash else Decimal('0.00'),
+                'cash_out': cash_out_ref,
                 'bank_in': Decimal('0.00'),
-                'bank_out': net_ref if is_bank else Decimal('0.00'),
+                'bank_out': bank_out_ref,
             })
 
-    # 8. Contra Transfers, Safe Drops, Owner Drawings & Capital (exact channel allocation for SHARED)
+    # 8. 3-Tier Treasury Transfers: Drawer <-> Safe <-> Bank / Owner Drawings / Capital
     transfers_q = CashBankTransfer.objects.filter(transfer_date__gte=start_dt.date(), transfer_date__lte=end_date)
     if store:
         transfers_q = transfers_q.filter(Q(store=store) | Q(store__isnull=True))
@@ -514,7 +573,7 @@ def build_monthly_passbook(recon, mode_filter='ALL'):
         amt = allocate_amount_for_channel(tr.amount, tr, channel)
         if amt <= Decimal('0.00'):
             continue
-        cash_in = bank_in = cash_out = bank_out = Decimal('0.00')
+        cash_in = safe_in = bank_in = cash_out = safe_out = bank_out = Decimal('0.00')
         if tr.transfer_type == 'CASH_TO_BANK':
             cash_out = amt
             bank_in = amt
@@ -523,14 +582,28 @@ def build_monthly_passbook(recon, mode_filter='ALL'):
             cash_in = amt
         elif tr.transfer_type == 'SAFE_DROP':
             cash_out = amt
+            safe_in = amt
+        elif tr.transfer_type == 'SAFE_TO_BANK':
+            safe_out = amt
+            bank_in = amt
+        elif tr.transfer_type == 'SAFE_TO_DRAWER':
+            safe_out = amt
+            cash_in = amt
+        elif tr.transfer_type == 'BANK_TO_SAFE':
+            bank_out = amt
+            safe_in = amt
         elif tr.transfer_type == 'OWNER_DRAWING':
             if tr.account_mode == 'BANK':
                 bank_out = amt
+            elif tr.account_mode == 'STORE_SAFE':
+                safe_out = amt
             else:
                 cash_out = amt
         elif tr.transfer_type == 'CAPITAL_ADDED':
             if tr.account_mode == 'BANK':
                 bank_in = amt
+            elif tr.account_mode == 'STORE_SAFE':
+                safe_in = amt
             else:
                 cash_in = amt
 
@@ -547,6 +620,8 @@ def build_monthly_passbook(recon, mode_filter='ALL'):
             'voucher_number': vch,
             'cash_in': cash_in,
             'cash_out': cash_out,
+            'safe_in': safe_in,
+            'safe_out': safe_out,
             'bank_in': bank_in,
             'bank_out': bank_out,
         })
@@ -566,18 +641,25 @@ def build_monthly_passbook(recon, mode_filter='ALL'):
             'bank_out': Decimal('0.00'),
         })
 
-    # Sort chronologically and compute running balances
+    # Sort chronologically and compute 3-tier running balances (Drawer, Store Safe, Bank)
     entries.sort(key=lambda e: e['sort_key'])
 
+    opening_safe = compute_opening_safe_balance(store, start_dt.date(), channel=channel)
     running_cash = Decimal(str(recon.opening_cash_drawer or 0))
+    running_safe = opening_safe
     running_bank = Decimal(str(recon.opening_bank_balance or 0))
     mode = (mode_filter or 'ALL').upper()
 
     formatted_entries = []
     for idx, entry in enumerate(entries, start=1):
+        s_in = entry.get('safe_in', Decimal('0.00'))
+        s_out = entry.get('safe_out', Decimal('0.00'))
         running_cash += entry['cash_in'] - entry['cash_out']
+        running_safe += s_in - s_out
         running_bank += entry['bank_in'] - entry['bank_out']
         if mode == 'CASH' and entry['cash_in'] == 0 and entry['cash_out'] == 0:
+            continue
+        if mode == 'SAFE' and s_in == 0 and s_out == 0:
             continue
         if mode == 'BANK' and entry['bank_in'] == 0 and entry['bank_out'] == 0:
             continue
@@ -592,9 +674,12 @@ def build_monthly_passbook(recon, mode_filter='ALL'):
             'voucher_number': entry.get('voucher_number', ''),
             'cash_in': float(entry['cash_in']),
             'cash_out': float(entry['cash_out']),
+            'safe_in': float(s_in),
+            'safe_out': float(s_out),
             'bank_in': float(entry['bank_in']),
             'bank_out': float(entry['bank_out']),
             'running_cash': float(running_cash),
+            'running_safe': float(running_safe),
             'running_bank': float(running_bank),
         })
 
@@ -603,8 +688,10 @@ def build_monthly_passbook(recon, mode_filter='ALL'):
         'period': period,
         'channel': channel,
         'opening_cash': float(recon.opening_cash_drawer or 0),
+        'opening_safe': float(opening_safe),
         'opening_bank': float(recon.opening_bank_balance or 0),
         'closing_cash': float(running_cash),
+        'closing_safe': float(running_safe),
         'closing_bank': float(running_bank),
         'withdrawal_breakdown': tr_summary.get('by_purpose', []),
         'total_entries': len(formatted_entries),

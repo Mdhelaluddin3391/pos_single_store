@@ -16,6 +16,7 @@ from rest_framework.views import APIView
 
 from core.permissions import IsManagerOrAdmin
 from core.utils.audit import record_audit_log
+from core.utils.security import get_trusted_client_ip
 from core.utils.stores import is_global_admin, resolve_user_tenant_id
 from saas.entitlements import (
     compute_subscription_timing,
@@ -488,7 +489,7 @@ class MySubscriptionSelectPlanView(APIView):
                     status=status.HTTP_402_PAYMENT_REQUIRED,
                 )
 
-        # Prevent downgrading below current active facility counts
+        # Prevent downgrading below current active facility, counter, or staff counts
         usage = get_tenant_usage(tid)
         if plan.max_super_stores == 0 and usage['super_stores'] > 0:
             return Response({'error': f'Cannot switch to {plan.name}: you have {usage["super_stores"]} active Super Store(s).'}, status=status.HTTP_400_BAD_REQUEST)
@@ -496,6 +497,11 @@ class MySubscriptionSelectPlanView(APIView):
             return Response({'error': f'Cannot switch to {plan.name}: you have {usage["dark_stores"]} active Dark Store(s).'}, status=status.HTTP_400_BAD_REQUEST)
         if plan.max_mega_stores == 0 and usage['mega_stores'] > 0:
             return Response({'error': f'Cannot switch to {plan.name}: you have {usage["mega_stores"]} active Mega Store Hub(s).'}, status=status.HTTP_400_BAD_REQUEST)
+        max_counters = int(getattr(plan, 'max_counters', 0) or 0)
+        if max_counters > 0 and usage.get('active_counters', 0) > max_counters:
+            return Response({'error': f'Cannot switch to {plan.name}: you have {usage["active_counters"]} active counter(s), limit is {max_counters}.'}, status=status.HTTP_400_BAD_REQUEST)
+        if plan.max_staff and plan.max_staff > 0 and usage.get('active_staff', 0) > plan.max_staff:
+            return Response({'error': f'Cannot switch to {plan.name}: you have {usage["active_staff"]} active staff member(s), limit is {plan.max_staff}.'}, status=status.HTTP_400_BAD_REQUEST)
 
         old_plan_code = sub.plan.code
         sub.plan = plan
@@ -625,6 +631,27 @@ class MySubscriptionVerifyPaymentView(APIView):
         ).first()
         if not inv:
             return Response({'error': 'Matching Razorpay invoice not found for your workspace.'}, status=status.HTTP_404_NOT_FOUND)
+
+        if inv.status == 'VOID':
+            return Response({'error': 'This invoice has been voided and cannot be activated.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        # Verify authoritative payment amount, currency & status with Razorpay API when available
+        try:
+            from saas.payment_gateways import fetch_razorpay_payment
+            rzp_pay = fetch_razorpay_payment(payment_id)
+            if isinstance(rzp_pay, dict):
+                pay_status = str(rzp_pay.get('status') or '').lower()
+                pay_currency = str(rzp_pay.get('currency') or '').upper()
+                pay_amount_paise = int(rzp_pay.get('amount') or 0)
+                expected_paise = int((Decimal(str(inv.amount)) * 100).quantize(Decimal('1')))
+                if pay_status not in ('captured', 'authorized'):
+                    return Response({'error': f'Payment is not captured (status: {pay_status or "unknown"}).'}, status=status.HTTP_400_BAD_REQUEST)
+                if pay_currency and pay_currency != str(inv.currency or 'INR').upper():
+                    return Response({'error': 'Payment currency mismatch.'}, status=status.HTTP_400_BAD_REQUEST)
+                if pay_amount_paise and abs(pay_amount_paise - expected_paise) > 1:
+                    return Response({'error': 'Payment amount does not match invoice total.'}, status=status.HTTP_400_BAD_REQUEST)
+        except Exception:
+            pass
 
         inv, activated = activate_invoice_payment(
             inv.id,
@@ -766,6 +793,14 @@ class MySubscriptionStripeVerifyView(APIView):
         meta = sess.get('metadata') or {}
         if meta.get('tenant_id') and str(meta['tenant_id']) != str(tid):
             return Response({'error': 'Stripe session does not match your workspace.'}, status=status.HTTP_403_FORBIDDEN)
+
+        expected_minor = int((Decimal(str(inv.amount)) * 100).quantize(Decimal('1')))
+        sess_amount = sess.get('amount_total')
+        sess_currency = str(sess.get('currency') or '').upper()
+        if sess_amount is not None and abs(int(sess_amount) - expected_minor) > 1:
+            return Response({'error': 'Stripe payment amount mismatch.'}, status=status.HTTP_400_BAD_REQUEST)
+        if sess_currency and sess_currency != str(inv.currency or 'USD').upper():
+            return Response({'error': 'Stripe payment currency mismatch.'}, status=status.HTTP_400_BAD_REQUEST)
 
         pay_intent = str(sess.get('payment_intent') or session_id)
         inv, _ = activate_invoice_payment(
@@ -956,6 +991,17 @@ class RazorpaySubscriptionWebhookView(APIView):
         except Exception:
             return Response({'error': 'Invalid JSON payload.'}, status=status.HTTP_400_BAD_REQUEST)
 
+        # Deduplicate repeated Razorpay webhook deliveries using X-Razorpay-Event-Id
+        from django.core.cache import cache
+        event_id = str(request.headers.get('X-Razorpay-Event-Id') or '').strip()
+        if event_id:
+            dedup_key = f'rzp_wh_evt:{event_id[:120]}'
+            try:
+                if not cache.add(dedup_key, '1', timeout=86400):
+                    return Response({'status': 'duplicate_ignored', 'event_id': event_id})
+            except Exception:
+                pass
+
         event = str(payload.get('event') or '').strip()
         p_body = payload.get('payload') or {}
 
@@ -965,9 +1011,19 @@ class RazorpaySubscriptionWebhookView(APIView):
             order_entity = (p_body.get('order') or {}).get('entity') or {}
             rzp_order_id = str(payment_entity.get('order_id') or order_entity.get('id') or '').strip()
             rzp_pay_id = str(payment_entity.get('id') or '').strip()
+            pay_status = str(payment_entity.get('status') or '').lower()
+            if payment_entity and pay_status and pay_status != 'captured':
+                return Response({'status': 'ignored', 'reason': f'payment status {pay_status}'})
             if rzp_order_id:
                 inv = TenantInvoice.objects.filter(gateway='RAZORPAY', gateway_order_id=rzp_order_id).first()
                 if inv:
+                    expected_paise = int((Decimal(str(inv.amount)) * 100).quantize(Decimal('1')))
+                    raw_amt = payment_entity.get('amount') or order_entity.get('amount_paid') or order_entity.get('amount')
+                    raw_curr = str(payment_entity.get('currency') or order_entity.get('currency') or '').upper()
+                    if raw_amt is not None and abs(int(raw_amt) - expected_paise) > 1:
+                        return Response({'error': 'Webhook payment amount mismatch.'}, status=status.HTTP_400_BAD_REQUEST)
+                    if raw_curr and raw_curr != str(inv.currency or 'INR').upper():
+                        return Response({'error': 'Webhook payment currency mismatch.'}, status=status.HTTP_400_BAD_REQUEST)
                     inv, _ = activate_invoice_payment(
                         inv.id,
                         payment_ref=rzp_pay_id or rzp_order_id,
@@ -982,29 +1038,39 @@ class RazorpaySubscriptionWebhookView(APIView):
         if not rzp_sub_id:
             return Response({'status': 'ignored', 'reason': 'no subscription id'})
 
-        sub = TenantSubscription.objects.select_related('tenant', 'plan').filter(
-            razorpay_subscription_id=rzp_sub_id
-        ).first()
-        if not sub:
-            return Response({'status': 'ignored', 'reason': 'subscription not found'})
-
         now = timezone.now()
-        if event in ('subscription.activated', 'subscription.charged', 'subscription.resumed'):
-            days = 365 if sub.billing_cycle == 'YEARLY' else 30
-            base = sub.current_period_end if (sub.current_period_end and sub.current_period_end > now) else now
-            sub.status = 'ACTIVE'
-            sub.current_period_end = base + timedelta(days=days)
-            sub.save(update_fields=['status', 'current_period_end', 'updated_at'])
+        with transaction.atomic():
+            sub = (
+                TenantSubscription.objects.select_for_update(of=('self',))
+                .select_related('tenant', 'plan')
+                .filter(razorpay_subscription_id=rzp_sub_id)
+                .first()
+            )
+            if not sub:
+                return Response({'status': 'ignored', 'reason': 'subscription not found'})
 
-            if event == 'subscription.charged':
-                payment_entity = (p_body.get('payment') or {}).get('entity') or {}
-                pay_id = str(payment_entity.get('id') or '').strip()
-                if not pay_id or not TenantInvoice.objects.filter(payment_ref=pay_id).exists():
+            if event in ('subscription.activated', 'subscription.charged', 'subscription.resumed'):
+                days = 365 if sub.billing_cycle == 'YEARLY' else 30
+                if event == 'subscription.charged':
+                    payment_entity = (p_body.get('payment') or {}).get('entity') or {}
+                    pay_id = str(payment_entity.get('id') or '').strip()
+                    pay_status = str(payment_entity.get('status') or '').lower()
+                    if payment_entity and pay_status and pay_status != 'captured':
+                        return Response({'status': 'ignored', 'reason': f'payment status {pay_status}'})
+                    if pay_id and TenantInvoice.objects.filter(payment_ref=pay_id).exists():
+                        return Response({'status': 'already_processed', 'event': event, 'payment_id': pay_id})
+
+                    base = sub.current_period_end if (sub.current_period_end and sub.current_period_end > now) else now
+                    sub.status = 'ACTIVE'
+                    sub.current_period_end = base + timedelta(days=days)
+                    sub.save(update_fields=['status', 'current_period_end', 'updated_at'])
+
                     raw_amt = payment_entity.get('amount')
                     amt = (Decimal(str(raw_amt)) / Decimal('100')) if raw_amt else (
                         sub.plan.price_yearly if sub.billing_cycle == 'YEARLY' else sub.plan.price_monthly
                     )
-                    today = timezone.localdate()
+                    period_start = timezone.localtime(base).date()
+                    period_end = timezone.localtime(sub.current_period_end).date()
                     TenantInvoice.objects.create(
                         tenant=sub.tenant,
                         subscription=sub,
@@ -1015,19 +1081,25 @@ class RazorpaySubscriptionWebhookView(APIView):
                         amount=amt,
                         currency='INR',
                         status='PAID',
-                        period_start=today,
-                        period_end=today + timedelta(days=days),
+                        period_start=period_start,
+                        period_end=period_end,
                         paid_at=now,
                         payment_ref=pay_id or rzp_sub_id,
                         gateway_payment_id=pay_id,
                         notes=f'Auto-recorded via Razorpay event {event}',
                     )
-        elif event == 'subscription.pending':
-            sub.status = 'PAST_DUE'
-            sub.save(update_fields=['status', 'updated_at'])
-        elif event in ('subscription.halted', 'subscription.cancelled'):
-            sub.status = 'SUSPENDED'
-            sub.save(update_fields=['status', 'updated_at'])
+                else:
+                    base = sub.current_period_end if (sub.current_period_end and sub.current_period_end > now) else now
+                    sub.status = 'ACTIVE'
+                    if not sub.current_period_end or sub.current_period_end <= now:
+                        sub.current_period_end = base + timedelta(days=days)
+                    sub.save(update_fields=['status', 'current_period_end', 'updated_at'])
+            elif event == 'subscription.pending':
+                sub.status = 'PAST_DUE'
+                sub.save(update_fields=['status', 'updated_at'])
+            elif event in ('subscription.halted', 'subscription.cancelled'):
+                sub.status = 'SUSPENDED'
+                sub.save(update_fields=['status', 'updated_at'])
 
         return Response({'status': 'ok', 'event': event, 'subscription_status': sub.status})
 
@@ -1064,6 +1136,14 @@ class StripeSubscriptionWebhookView(APIView):
         inv = TenantInvoice.objects.filter(gateway='STRIPE', gateway_order_id=session_id).first()
         if not inv:
             return Response({'status': 'ignored', 'reason': 'invoice not found'})
+
+        expected_minor = int((Decimal(str(inv.amount)) * 100).quantize(Decimal('1')))
+        sess_amount = session_obj.get('amount_total')
+        sess_currency = str(session_obj.get('currency') or '').upper()
+        if sess_amount is not None and abs(int(sess_amount) - expected_minor) > 1:
+            return Response({'error': 'Stripe webhook amount mismatch.'}, status=status.HTTP_400_BAD_REQUEST)
+        if sess_currency and sess_currency != str(inv.currency or 'USD').upper():
+            return Response({'error': 'Stripe webhook currency mismatch.'}, status=status.HTTP_400_BAD_REQUEST)
 
         inv, _ = activate_invoice_payment(
             inv.id,
@@ -1785,11 +1865,7 @@ class PublicTenantSignupView(APIView):
             )
 
         terms_ver = getattr(django_settings, 'EXIDASH_TERMS_VERSION', '2026.1')
-        client_ip = (
-            (request.META.get('HTTP_X_FORWARDED_FOR') or '').split(',')[0].strip()
-            or request.META.get('REMOTE_ADDR')
-            or ''
-        )
+        client_ip = get_trusted_client_ip(request) or ''
 
         # Anti-abuse check (disposable email, Gmail alias stripping, GSTIN, phone, device_id, IP throttle)
         from saas.anti_abuse import check_trial_eligibility
@@ -1993,11 +2069,7 @@ class PublicTrialVerifyInitiateView(APIView):
         city = str(data.get('city') or '').strip()
         state = str(data.get('state') or '').strip()
         device_id = str(data.get('device_id') or request.META.get('HTTP_X_EXIDASH_DEVICE') or '').strip()
-        client_ip = (
-            (request.META.get('HTTP_X_FORWARDED_FOR') or '').split(',')[0].strip()
-            or request.META.get('REMOTE_ADDR')
-            or ''
-        )
+        client_ip = get_trusted_client_ip(request) or ''
 
         if not business_name or len(business_name) < 2:
             return Response({'error': 'Business name is required.'}, status=status.HTTP_400_BAD_REQUEST)
@@ -2241,7 +2313,8 @@ class GooglePlayBillingVerifyView(APIView):
 
         product_id = str(request.data.get('product_id') or '').strip().lower()
         purchase_token = str(request.data.get('purchase_token') or '').strip()
-        package_name = str(request.data.get('package_name') or 'com.exidash.business').strip()
+        # Lock package name strictly to ExiDash official package (never trust client-supplied package_name)
+        package_name = 'com.exidash.business'
 
         if product_id not in GOOGLE_PLAY_PRODUCT_MAP or not purchase_token:
             return Response({'error': 'Valid Google Play product_id and purchase_token are required.'}, status=status.HTTP_400_BAD_REQUEST)
@@ -2263,6 +2336,25 @@ class GooglePlayBillingVerifyView(APIView):
         if not plan or not tid:
             return Response({'error': 'Plan or tenant workspace not found.'}, status=status.HTTP_404_NOT_FOUND)
 
+        token_ref = purchase_token[:120]
+        existing_inv = TenantInvoice.objects.filter(gateway_payment_id=token_ref).first()
+        if existing_inv:
+            if existing_inv.tenant_id != tid:
+                return Response(
+                    {'error': 'This Google Play purchase has already been claimed by another workspace.', 'code': 'PURCHASE_TOKEN_ALREADY_CLAIMED'},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            sub = get_tenant_subscription(tid, auto_create=True)
+            return Response({
+                'success': True,
+                'already_processed': True,
+                'plan_code': sub.plan.code,
+                'plan_name': sub.plan.name,
+                'status': sub.status,
+                'current_period_end': sub.current_period_end.isoformat() if sub.current_period_end else None,
+                'invoice_number': existing_inv.invoice_number,
+            })
+
         try:
             from google.oauth2 import service_account
             from googleapiclient.discovery import build
@@ -2277,6 +2369,9 @@ class GooglePlayBillingVerifyView(APIView):
                 packageName=package_name, subscriptionId=product_id, token=purchase_token
             ).execute()
             expiry_ms = int(res.get('expiryTimeMillis') or 0)
+            payment_state = res.get('paymentState')
+            if payment_state is not None and int(payment_state) != 1:
+                return Response({'error': 'Google Play subscription payment is not confirmed/received.'}, status=status.HTTP_400_BAD_REQUEST)
             if not expiry_ms or expiry_ms <= int(timezone.now().timestamp() * 1000):
                 return Response({'error': 'Google Play subscription is expired or invalid.'}, status=status.HTTP_400_BAD_REQUEST)
         except Exception as exc:
@@ -2284,31 +2379,47 @@ class GooglePlayBillingVerifyView(APIView):
 
         from datetime import datetime, timezone as dt_tz
         period_end = datetime.fromtimestamp(expiry_ms / 1000.0, tz=dt_tz.utc)
-        sub = get_tenant_subscription(tid, auto_create=True)
-        sub.plan = plan
-        sub.billing_cycle = billing_cycle
-        sub.status = 'ACTIVE'
-        sub.current_period_end = period_end
-        sub.save(update_fields=['plan', 'billing_cycle', 'status', 'current_period_end', 'updated_at'])
+        with transaction.atomic():
+            existing_locked = TenantInvoice.objects.select_for_update().filter(gateway_payment_id=token_ref).first()
+            if existing_locked:
+                if existing_locked.tenant_id != tid:
+                    return Response({'error': 'Purchase token already claimed by another workspace.'}, status=status.HTTP_409_CONFLICT)
+                sub = get_tenant_subscription(tid, auto_create=True)
+                return Response({
+                    'success': True,
+                    'already_processed': True,
+                    'plan_code': sub.plan.code,
+                    'plan_name': sub.plan.name,
+                    'status': sub.status,
+                    'current_period_end': sub.current_period_end.isoformat() if sub.current_period_end else None,
+                    'invoice_number': existing_locked.invoice_number,
+                })
 
-        amount, currency = get_plan_price_for_currency(plan, billing_cycle, 'INR')
-        inv = TenantInvoice.objects.create(
-            tenant=sub.tenant,
-            subscription=sub,
-            plan=plan,
-            billing_cycle=billing_cycle,
-            gateway='MANUAL',
-            gateway_payment_id=purchase_token[:120],
-            payment_ref=f'PLAY:{product_id}',
-            invoice_number=generate_invoice_number('EXI-GP'),
-            amount=amount,
-            currency=currency,
-            status='PAID',
-            period_start=timezone.localdate(),
-            period_end=period_end.date(),
-            paid_at=timezone.now(),
-            notes=f'Verified Google Play Billing subscription ({product_id})',
-        )
+            sub = get_tenant_subscription(tid, auto_create=True)
+            sub.plan = plan
+            sub.billing_cycle = billing_cycle
+            sub.status = 'ACTIVE'
+            sub.current_period_end = period_end
+            sub.save(update_fields=['plan', 'billing_cycle', 'status', 'current_period_end', 'updated_at'])
+
+            amount, currency = get_plan_price_for_currency(plan, billing_cycle, 'INR')
+            inv = TenantInvoice.objects.create(
+                tenant=sub.tenant,
+                subscription=sub,
+                plan=plan,
+                billing_cycle=billing_cycle,
+                gateway='MANUAL',
+                gateway_payment_id=token_ref,
+                payment_ref=f'PLAY:{product_id}',
+                invoice_number=generate_invoice_number('EXI-GP'),
+                amount=amount,
+                currency=currency,
+                status='PAID',
+                period_start=timezone.localdate(),
+                period_end=timezone.localtime(period_end).date(),
+                paid_at=timezone.now(),
+                notes=f'Verified Google Play Billing subscription ({product_id})',
+            )
         return Response({
             'success': True,
             'plan_code': plan.code,

@@ -14,6 +14,7 @@ from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
+from core.permissions import IsStaffOrAdmin
 from core.utils.stores import resolve_authorized_store_id
 from orders.models import Order, POSShift, PosTerminal
 
@@ -153,7 +154,7 @@ def _parse_date(raw: str | None, fallback: datetime.date) -> datetime.date:
 
 class PosTerminalViewSet(viewsets.ModelViewSet):
     """CRUD + Heartbeat + Counter-wise & Cashier-wise Reports for POS Terminals."""
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaffOrAdmin]
     serializer_class = PosTerminalSerializer
 
     def get_queryset(self):
@@ -290,9 +291,23 @@ class PosTerminalViewSet(viewsets.ModelViewSet):
         cashier = None
         raw_cid = request.data.get('assigned_cashier')
         if raw_cid and str(raw_cid).isdigit():
-            cashier = get_user_model().objects.filter(id=int(raw_cid)).first()
+            cashier = (
+                get_user_model().objects.filter(
+                    id=int(raw_cid), is_active=True, tenant_id=store.tenant_id
+                )
+                .filter(Q(store_id=store.id) | Q(registered_stores=store) | Q(role='ADMIN'))
+                .first()
+            )
+            if not cashier:
+                return Response({'error': 'Assigned cashier not found in this store.'}, status=status.HTTP_400_BAD_REQUEST)
 
+        from warehouse.models import Store as _StoreModel
+        from saas.entitlements import check_can_create_or_activate_counter
         with transaction.atomic():
+            _StoreModel.objects.select_for_update().filter(id=store.id).first()
+            ok_cnt, cnt_err = check_can_create_or_activate_counter(store.tenant_id, store.id)
+            if not ok_cnt:
+                return Response({'error': cnt_err, 'code': 'COUNTER_LIMIT_REACHED'}, status=status.HTTP_403_FORBIDDEN)
             term = PosTerminal.objects.create(
                 store=store,
                 terminal_id=tid,
@@ -307,6 +322,9 @@ class PosTerminalViewSet(viewsets.ModelViewSet):
             sync_store_counters_config(store)
 
         return Response(PosTerminalSerializer(term).data, status=status.HTTP_201_CREATED)
+
+    def update(self, request, *args, **kwargs):
+        return self.partial_update(request, *args, **kwargs)
 
     def partial_update(self, request, *args, **kwargs):
         if not _is_manager(request.user):
@@ -328,7 +346,10 @@ class PosTerminalViewSet(viewsets.ModelViewSet):
         if 'register_label' in data:
             term.register_label = str(data.get('register_label') or '').strip()[:50]
         if 'invoice_prefix_override' in data:
-            term.invoice_prefix_override = str(data.get('invoice_prefix_override') or '').strip().upper()[:24]
+            raw_pref = str(data.get('invoice_prefix_override') or '').strip().upper()[:12]
+            if raw_pref and not re.match(r'^[A-Z0-9-]{2,12}$', raw_pref):
+                return Response({'error': 'Invoice prefix override must be 2–12 alphanumeric/hyphen characters.'}, status=status.HTTP_400_BAD_REQUEST)
+            term.invoice_prefix_override = raw_pref
         if 'lock_to_assigned_cashier' in data:
             term.lock_to_assigned_cashier = bool(data.get('lock_to_assigned_cashier'))
         if 'assigned_cashier' in data:
@@ -336,22 +357,34 @@ class PosTerminalViewSet(viewsets.ModelViewSet):
             if raw_cid in (None, '', 0, '0'):
                 term.assigned_cashier = None
             elif str(raw_cid).isdigit():
-                term.assigned_cashier = get_user_model().objects.filter(id=int(raw_cid)).first()
-        if 'is_active' in data:
-            next_active = bool(data.get('is_active'))
-            if next_active and not term.is_active:
-                from saas.entitlements import check_can_create_or_activate_counter
-                ok_cnt, cnt_err = check_can_create_or_activate_counter(store.tenant_id, store.id, exclude_terminal_id=term.pk)
-                if not ok_cnt:
-                    return Response({'error': cnt_err, 'code': 'COUNTER_LIMIT_REACHED'}, status=status.HTTP_403_FORBIDDEN)
-            if not next_active and term.is_active:
-                active_others = PosTerminal.objects.filter(store=store, is_active=True).exclude(pk=term.pk).count()
-                if active_others < 1:
-                    return Response({'error': 'At least one active POS counter is required.'}, status=status.HTTP_400_BAD_REQUEST)
-            term.is_active = next_active
+                found_c = (
+                    get_user_model().objects.filter(
+                        id=int(raw_cid), is_active=True, tenant_id=store.tenant_id
+                    )
+                    .filter(Q(store_id=store.id) | Q(registered_stores=store) | Q(role='ADMIN'))
+                    .first()
+                )
+                if not found_c:
+                    return Response({'error': 'Assigned cashier not found in this store.'}, status=status.HTTP_400_BAD_REQUEST)
+                term.assigned_cashier = found_c
+        from warehouse.models import Store as _StoreModel
+        with transaction.atomic():
+            _StoreModel.objects.select_for_update().filter(id=store.id).first()
+            if 'is_active' in data:
+                next_active = bool(data.get('is_active'))
+                if next_active and not term.is_active:
+                    from saas.entitlements import check_can_create_or_activate_counter
+                    ok_cnt, cnt_err = check_can_create_or_activate_counter(store.tenant_id, store.id, exclude_terminal_id=term.pk)
+                    if not ok_cnt:
+                        return Response({'error': cnt_err, 'code': 'COUNTER_LIMIT_REACHED'}, status=status.HTTP_403_FORBIDDEN)
+                if not next_active and term.is_active:
+                    active_others = PosTerminal.objects.filter(store=store, is_active=True).exclude(pk=term.pk).count()
+                    if active_others < 1:
+                        return Response({'error': 'At least one active POS counter is required.'}, status=status.HTTP_400_BAD_REQUEST)
+                term.is_active = next_active
 
-        term.save()
-        sync_store_counters_config(store)
+            term.save()
+            sync_store_counters_config(store)
         return Response(PosTerminalSerializer(term).data)
 
     def destroy(self, request, *args, **kwargs):
@@ -395,21 +428,23 @@ class PosTerminalViewSet(viewsets.ModelViewSet):
         conflict_msg = ''
         if term:
             now_dt = timezone.now()
-            if (
-                fp
-                and term.device_fingerprint
-                and term.device_fingerprint != fp
-                and term.last_seen_at
-                and (now_dt - term.last_seen_at).total_seconds() <= 60
-            ):
+            if fp and term.device_fingerprint and term.device_fingerprint != fp:
+                # Never silently hijack a bound counter PC from another device
                 session_conflict = True
-                conflict_msg = f'Terminal {term.terminal_id} ({term.name}) is already active on PC "{term.device_fingerprint}".'
-            update_fields = ['last_seen_at']
-            term.last_seen_at = now_dt
-            if fp and (not term.device_fingerprint or not session_conflict):
-                term.device_fingerprint = fp
-                update_fields.append('device_fingerprint')
-            term.save(update_fields=update_fields)
+                conflict_msg = (
+                    f'Terminal {term.terminal_id} ({term.name}) is bound to another PC '
+                    f'("{term.device_fingerprint}"). Ask a Manager to unbind it first.'
+                )
+            else:
+                update_fields = []
+                if not term.last_seen_at or (now_dt - term.last_seen_at).total_seconds() >= 90:
+                    term.last_seen_at = now_dt
+                    update_fields.append('last_seen_at')
+                if fp and not term.device_fingerprint:
+                    term.device_fingerprint = fp
+                    update_fields.append('device_fingerprint')
+                if update_fields:
+                    term.save(update_fields=update_fields)
 
         locked_out = False
         lock_msg = ''
@@ -541,6 +576,9 @@ class PosTerminalViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['get'], url_path='report')
     def report(self, request):
         """Counter-wise & Cashier-wise performance report (Sales, Returns, Payment Split, Avg Bill)."""
+        role = str(getattr(request.user, 'role', '') or '').upper()
+        if not (getattr(request.user, 'is_superuser', False) or role in ('ADMIN', 'CEO', 'MANAGER', 'STORE_SUPERVISOR', 'ACCOUNTANT')):
+            return Response({'error': 'Permission denied.'}, status=status.HTTP_403_FORBIDDEN)
         sid, err = resolve_authorized_store_id(request)
         if err:
             return err
@@ -555,6 +593,8 @@ class PosTerminalViewSet(viewsets.ModelViewSet):
         end_date = _parse_date(request.query_params.get('end_date'), today)
         if end_date < start_date:
             start_date, end_date = end_date, start_date
+        if (end_date - start_date).days > 366:
+            start_date = end_date - datetime.timedelta(days=366)
 
         orders_qs = (
             Order.objects.filter(
@@ -565,6 +605,7 @@ class PosTerminalViewSet(viewsets.ModelViewSet):
             )
             .exclude(status__in=['CANCELLED', 'FAILED'])
             .select_related('cashier')
+            .prefetch_related('payments')
         )
 
         # Build lookup from terminal name -> metadata
@@ -581,6 +622,7 @@ class PosTerminalViewSet(viewsets.ModelViewSet):
                 'label': label,
                 'bills': 0,
                 'returns': 0,
+                'return_refunds': Decimal('0.00'),
                 'gross_sales': Decimal('0.00'),
                 'discounts': Decimal('0.00'),
                 'cash': Decimal('0.00'),
@@ -590,7 +632,7 @@ class PosTerminalViewSet(viewsets.ModelViewSet):
                 'other': Decimal('0.00'),
             }
 
-        for o in orders_qs:
+        for o in orders_qs.iterator(chunk_size=500):
             cname = (o.counter_name or 'Counter 1').strip() or 'Counter 1'
             ck = cname.lower()
             cb = by_counter.setdefault(ck, {**_blank(cname), **(term_meta.get(ck) or {'terminal_id': '—', 'code': '', 'is_active': True})})
@@ -602,16 +644,28 @@ class PosTerminalViewSet(viewsets.ModelViewSet):
             amt = Decimal(str(o.total_amount or '0.00'))
             disc = Decimal(str(o.discount_amount or '0.00'))
             pm = str(o.payment_method or '').upper()
-            is_ret = str(o.status or '').upper() == 'RETURNED'
+            pay_rows = list(o.payments.all())
 
             for bucket in (cb, ub):
-                if is_ret:
-                    bucket['returns'] += 1
+                bucket['bills'] += 1
+                bucket['gross_sales'] += amt
+                bucket['discounts'] += disc
+                if pay_rows:
+                    if len(pay_rows) > 1 or 'MIXED' in pm or 'SPLIT' in pm:
+                        bucket['split'] += amt
+                    for pr in pay_rows:
+                        p_amt = Decimal(str(pr.amount or '0.00'))
+                        p_m = str(pr.payment_method or '').upper()
+                        if p_m in ('CASH', 'COD'):
+                            bucket['cash'] += p_amt
+                        elif 'UPI' in p_m or 'CARD' in p_m or 'ONLINE' in p_m or 'BANK' in p_m or 'RAZORPAY' in p_m:
+                            bucket['upi_card'] += p_amt
+                        elif p_m == 'PAY_LATER':
+                            bucket['pay_later'] += p_amt
+                        else:
+                            bucket['other'] += p_amt
                 else:
-                    bucket['bills'] += 1
-                    bucket['gross_sales'] += amt
-                    bucket['discounts'] += disc
-                    if pm == 'CASH':
+                    if pm in ('CASH', 'COD'):
                         bucket['cash'] += amt
                     elif 'UPI' in pm or 'CARD' in pm or 'ONLINE' in pm:
                         bucket['upi_card'] += amt
@@ -622,23 +676,49 @@ class PosTerminalViewSet(viewsets.ModelViewSet):
                     else:
                         bucket['other'] += amt
 
+        # Include actual CustomerReturnExchange rows (Order.status is DELIVERED on returns!)
+        from orders.models import CustomerReturnExchange
+        ret_qs = CustomerReturnExchange.objects.filter(
+            order__store=store,
+            order__order_type='OFFLINE',
+            action='RETURN',
+            created_at__date__gte=start_date,
+            created_at__date__lte=end_date,
+        ).select_related('order', 'order__cashier')
+        for ret in ret_qs.iterator(chunk_size=500):
+            o = ret.order
+            cname = (o.counter_name or 'Counter 1').strip() or 'Counter 1'
+            ck = cname.lower()
+            cb = by_counter.setdefault(ck, {**_blank(cname), **(term_meta.get(ck) or {'terminal_id': '—', 'code': '', 'is_active': True})})
+            cashier_lbl = (o.cashier.name or o.cashier.phone or o.cashier.email) if o.cashier_id and o.cashier else 'Unassigned'
+            uk = str(o.cashier_id or 'none')
+            ub = by_cashier.setdefault(uk, {**_blank(cashier_lbl), 'role': getattr(o.cashier, 'role', '') if o.cashier_id and o.cashier else ''})
+            ref_amt = Decimal(str(ret.refund_amount or '0.00'))
+            for bucket in (cb, ub):
+                bucket['returns'] += 1
+                bucket['return_refunds'] += ref_amt
+
         def _finalize(rows: list[dict]) -> list[dict]:
             out = []
             for r in rows:
                 bills = r['bills']
                 gross = float(r['gross_sales'].quantize(Decimal('0.01')))
+                refunds = float(r['return_refunds'].quantize(Decimal('0.01')))
+                net = round(max(0.0, gross - refunds), 2)
                 out.append({
                     **r,
                     'gross_sales': gross,
+                    'return_refunds': refunds,
+                    'net_sales': net,
                     'discounts': float(r['discounts'].quantize(Decimal('0.01'))),
                     'cash': float(r['cash'].quantize(Decimal('0.01'))),
                     'upi_card': float(r['upi_card'].quantize(Decimal('0.01'))),
                     'pay_later': float(r['pay_later'].quantize(Decimal('0.01'))),
                     'split': float(r['split'].quantize(Decimal('0.01'))),
                     'other': float(r['other'].quantize(Decimal('0.01'))),
-                    'avg_bill': round(gross / bills, 2) if bills > 0 else 0.0,
+                    'avg_bill': round(net / bills, 2) if bills > 0 else 0.0,
                 })
-            return sorted(out, key=lambda x: (-x['gross_sales'], x['label'].lower()))
+            return sorted(out, key=lambda x: (-x['net_sales'], x['label'].lower()))
 
         return Response({
             'store_id': store.id,

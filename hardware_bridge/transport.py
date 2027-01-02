@@ -299,8 +299,6 @@ def _windows_write_usbprint(raw_bytes: bytes, target: str) -> tuple[bool, str]:
             if d["target"].lower() == norm or d["device_path"].lower() == norm:
                 chosen = d
                 break
-        if chosen is None and len(devs) == 1:
-            chosen = devs[0]
     if not chosen:
         return False, f"Direct USB printer '{target}' is currently unplugged."
 
@@ -652,7 +650,7 @@ def check_direct_transport_status(target: str | None) -> tuple[str, str] | None:
     if ser_port:
         if os.name == "nt":
             avail = {d["device_path"].upper() for d in enumerate_serial_printers()}
-            if not avail or ser_port.upper() in avail:
+            if avail and ser_port.upper() in avail:
                 return "connected", f"Serial/BT Ready ({ser_port} @ {baud})"
             return "disconnected", f"Port {ser_port} not found"
         else:

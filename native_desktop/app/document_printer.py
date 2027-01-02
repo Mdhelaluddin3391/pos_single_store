@@ -86,6 +86,7 @@ def _configure_qprinter(
     printer_name: str | None = None,
     paper_size: str = "A4",
     pdf_path: str | None = None,
+    orientation: str = "portrait",
 ) -> None:
     if pdf_path:
         printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
@@ -96,9 +97,14 @@ def _configure_qprinter(
         if clean:
             printer.setPrinterName(clean)
     ps_id = _PAGE_SIZES.get(str(paper_size or "A4"), QPageSize.PageSizeId.A4)
+    orient = (
+        QPageLayout.Orientation.Landscape
+        if str(orientation or "").lower() == "landscape"
+        else QPageLayout.Orientation.Portrait
+    )
     layout = QPageLayout(
         QPageSize(ps_id),
-        QPageLayout.Orientation.Portrait,
+        orient,
         QMarginsF(10, 10, 10, 10),
         QPageLayout.Unit.Millimeter,
     )
@@ -307,9 +313,15 @@ def build_customer_statement_html(
     st = _store_header_meta(store)
     cname = _esc(customer.get("name") or "Customer")
     phone = _esc(customer.get("phone") or "—")
-    bal = float(customer.get("credit_balance") or 0)
-    lim = float(customer.get("credit_limit") or 0)
-    avail = max(0.0, lim - bal) if lim > 0 else 0.0
+    bal = float(
+        customer.get("total_due")
+        if customer.get("total_due") is not None
+        else (customer.get("credit_balance") or 0)
+    )
+    lim_raw = customer.get("credit_limit")
+    has_lim = lim_raw is not None
+    lim = float(lim_raw) if has_lim else 0.0
+    avail = max(0.0, lim - bal) if has_lim else 0.0
     now_str = datetime.now().strftime("%d %b %Y, %I:%M %p")
 
     rows = []
@@ -340,8 +352,8 @@ def build_customer_statement_html(
     <table class='kpi-tbl' width='100%'><tr>
       <td><div class='kpi-lbl'>Customer</div><div class='kpi-val'>{cname}</div><div class='muted'>Ph: {phone}</div></td>
       <td><div class='kpi-lbl'>Current Due Balance</div><div class='kpi-val' style='color:#B91C1C;'>{_fmt_money(bal)}</div></td>
-      <td><div class='kpi-lbl'>Credit Limit</div><div class='kpi-val'>{_fmt_money(lim) if lim > 0 else 'Unlimited'}</div></td>
-      <td><div class='kpi-lbl'>Available Credit</div><div class='kpi-val' style='color:#15803D;'>{_fmt_money(avail) if lim > 0 else '—'}</div></td>
+      <td><div class='kpi-lbl'>Credit Limit</div><div class='kpi-val'>{_fmt_money(lim) if has_lim else 'Unlimited'}</div></td>
+      <td><div class='kpi-lbl'>Available Credit</div><div class='kpi-val' style='color:#15803D;'>{_fmt_money(avail) if has_lim else '—'}</div></td>
     </tr></table>
 
     <table class='items-tbl' width='100%'>
@@ -412,44 +424,29 @@ def build_report_statement_html(
 # 4. OFFICE BARCODE STICKER SHEET ENGINE (24-UP / 40-UP / 65-UP ON A4/LETTER)
 # ---------------------------------------------------------------------------
 def _draw_code128_bars(painter: QPainter, code: str, rect: QRectF) -> None:
-    """Draws clean high-contrast Code-39/hash scannable-style bars + human readable text."""
-    # Real Code-39 patterns (universally readable by 100% of 1D & 2D retail barcode scanners!)
-    _C39 = {
-        "0": "nnnwwnwnn", "1": "wnnwnnnnw", "2": "nnwwnnnnw", "3": "wnwwnnnnn",
-        "4": "nnnwwnnnw", "5": "wnnwwnnnn", "6": "nnwwwnnnn", "7": "nnnwnnwnw",
-        "8": "wnnwnnwnn", "9": "nnwwnnwnn", "A": "wnnnnwnnw", "B": "nnwnnwnnw",
-        "C": "wnwnnwnnn", "D": "nnnnwwnnw", "E": "wnnnwwnnn", "F": "nnwnwwnnn",
-        "G": "nnnnnwwnw", "H": "wnnnnwwnn", "I": "nnwnnwwnn", "J": "nnnnwwwnn",
-        "K": "wnnnnnnww", "L": "nnwnnnnww", "M": "wnwnnnnwn", "N": "nnnnwnnww",
-        "O": "wnnnwnnwn", "P": "nnwnwnnwn", "Q": "nnnnnnwww", "R": "wnnnnnwwn",
-        "S": "nnwnnnwwn", "T": "nnnnwnwwn", "U": "wwnnnnnnw", "V": "nwwnnnnnw",
-        "W": "wwwnnnnnn", "X": "nwnnwnnnw", "Y": "wwnnwnnnn", "Z": "nwwnwnnnn",
-        "-": "nwnnnnwnw", ".": "wwnnnnwnn", " ": "nwwnnnwnn", "*": "nwnnwnwnn",
-    }
-    clean = "".join(ch for ch in str(code or "").upper() if ch in _C39 and ch != "*")[:20] or "000000"
-    encoded = f"*{clean}*"
-    # Calculate total narrow-bar units (wide = 2.5x narrow)
-    units = 0.0
-    seq: list[tuple[bool, float]] = []
-    for ch in encoded:
-        pat = _C39[ch]
-        for idx, sym in enumerate(pat):
-            is_bar = (idx % 2 == 0)
-            w = 2.5 if sym == "w" else 1.0
-            seq.append((is_bar, w))
-            units += w
-        seq.append((False, 1.0))  # inter-character gap
-        units += 1.0
-
-    unit_w = rect.width() / max(units, 1.0)
-    x = rect.left()
+    """Draws real ISO/IEC 15417 Code-128B / GS1 EAN-13 scannable bars onto QPainter."""
+    from .utils.barcode_encoder import encode_barcode_bits
+    bits = encode_barcode_bits(str(code or "000000"))
+    if not bits:
+        return
+    # Add 10-module quiet zone on each side for reliable 1D laser & camera decoding
+    pad_mods = 8
+    total_mods = len(bits) + 2 * pad_mods
+    mod_w = rect.width() / max(1, total_mods)
+    x0 = rect.left() + pad_mods * mod_w
     painter.setPen(Qt.PenStyle.NoPen)
     painter.setBrush(QColor("#000000"))
-    for is_bar, w in seq:
-        bw = w * unit_w
-        if is_bar:
-            painter.drawRect(QRectF(x, rect.top(), max(1.0, bw), rect.height()))
-        x += bw
+    i = 0
+    n = len(bits)
+    while i < n:
+        if bits[i] == "1":
+            j = i + 1
+            while j < n and bits[j] == "1":
+                j += 1
+            painter.drawRect(QRectF(x0 + i * mod_w, rect.top(), max(0.7, (j - i) * mod_w), rect.height()))
+            i = j
+        else:
+            i += 1
 
 
 def render_sticker_sheet_to_printer(
@@ -632,6 +629,13 @@ class DocumentPreviewDialog(FreeDialog):
         self.paper_cb.setCurrentText(str(cfg.get("document_paper_size") or "A4"))
         self.paper_cb.currentTextChanged.connect(self._refresh_preview)
         cl.addWidget(self.paper_cb)
+
+        self.orient_cb = QComboBox()
+        self.orient_cb.addItem("Portrait", "portrait")
+        self.orient_cb.addItem("Landscape", "landscape")
+        if str(getattr(self, "_default_orientation", "portrait")).lower() == "landscape":
+            self.orient_cb.setCurrentIndex(1)
+        cl.addWidget(self.orient_cb)
         root.addWidget(ctrl)
 
         # Crisp white paper preview canvas
@@ -678,7 +682,12 @@ class DocumentPreviewDialog(FreeDialog):
             return
         try:
             printer = QPrinter(QPrinter.PrinterMode.HighResolution)
-            _configure_qprinter(printer, printer_name=target, paper_size=self.paper_cb.currentText())
+            _configure_qprinter(
+                printer,
+                printer_name=target,
+                paper_size=self.paper_cb.currentText(),
+                orientation=str(self.orient_cb.currentData() or "portrait"),
+            )
             _print_html_to_qprinter(self._current_html(), printer)
             show_info(self, "Sent to Printer", f"Document sent to '{target}' ({self.paper_cb.currentText()}).")
         except Exception as exc:
@@ -691,6 +700,7 @@ class DocumentPreviewDialog(FreeDialog):
                 printer,
                 printer_name=self.printer_cb.currentText().strip(),
                 paper_size=self.paper_cb.currentText(),
+                orientation=str(self.orient_cb.currentData() or "portrait"),
             )
             dlg = QPrintDialog(printer, self)
             dlg.setWindowTitle("Print Document")
@@ -708,7 +718,12 @@ class DocumentPreviewDialog(FreeDialog):
             path += ".pdf"
         try:
             printer = QPrinter(QPrinter.PrinterMode.HighResolution)
-            _configure_qprinter(printer, paper_size=self.paper_cb.currentText(), pdf_path=path)
+            _configure_qprinter(
+                printer,
+                paper_size=self.paper_cb.currentText(),
+                pdf_path=path,
+                orientation=str(self.orient_cb.currentData() or "portrait"),
+            )
             _print_html_to_qprinter(self._current_html(), printer)
             show_info(self, "PDF Saved", f"Document saved cleanly to:\n{path}")
         except Exception as exc:
@@ -748,6 +763,7 @@ def open_report_statement_dialog(
     rows: list[list[Any]],
     store: dict | None = None,
     default_filename: str = "ExiDash_Statement.pdf",
+    orientation: str = "portrait",
     parent=None,
 ) -> None:
     dlg = DocumentPreviewDialog(
@@ -756,7 +772,284 @@ def open_report_statement_dialog(
         default_filename=default_filename,
         parent=parent,
     )
+    if str(orientation or "").lower() == "landscape" or len(columns) >= 7:
+        dlg.orient_cb.setCurrentIndex(1)
     dlg.exec()
+
+
+# ---------------------------------------------------------------------------
+# 7. ENTERPRISE PROCUREMENT, GRN, RETURNS, PAY-LATER & SHIFT PRINT BUILDERS
+# ---------------------------------------------------------------------------
+def build_grn_voucher_html(grn: dict, store: dict | None = None) -> str:
+    st = _store_header_meta(store)
+    grn_no = _esc(grn.get("grn_number") or grn.get("id") or "GRN")
+    vendor = _esc(grn.get("vendor_name") or (grn.get("vendor") or {}).get("name") or "Direct Supplier")
+    inv_no = _esc(grn.get("distributor_invoice_number") or grn.get("invoice_number") or "—")
+    po_no = _esc(grn.get("po_number") or "Direct Inward")
+    dt = _esc(_fmt_dt(grn.get("created_at") or grn.get("received_at")))
+    items = grn.get("items") or []
+    rows = []
+    tot_amt = 0.0
+    for idx, it in enumerate(items, 1):
+        qty = float(it.get("received_quantity") or it.get("quantity") or 0)
+        dmg = float(it.get("damaged_quantity") or 0)
+        rate = float(it.get("purchase_price") or it.get("unit_cost") or 0)
+        mrp = float(it.get("mrp") or 0)
+        line = qty * rate
+        tot_amt += line
+        rows.append(
+            f"<tr><td>{idx}</td><td><b>{_esc(it.get('product_name') or it.get('name'))}</b></td>"
+            f"<td>{_esc(it.get('batch_number') or '—')}</td><td>{_esc(it.get('expiry_date') or '—')}</td>"
+            f"<td class='num'>{qty:g}</td><td class='num'>{dmg:g}</td>"
+            f"<td class='num'>{_fmt_money(mrp)}</td><td class='num'>{_fmt_money(rate)}</td>"
+            f"<td class='num'><b>{_fmt_money(line)}</b></td></tr>"
+        )
+    return (
+        f"<!doctype html><html><head><meta charset='utf-8'>{_base_css()}</head><body>"
+        f"<table class='header-tbl'><tr><td><div class='store-name'>{_esc(st['name'])}</div>"
+        f"<div class='muted'>{_esc(st['address'])} {'· GSTIN: ' + _esc(st['gstin']) if st['gstin'] else ''}</div></td>"
+        f"<td class='doc-badge'>GOODS RECEIPT NOTE (GRN)<div class='muted'>#{grn_no}</div></td></tr></table>"
+        f"<table class='meta-tbl'><tr><td><b>Supplier:</b> {vendor}<br><b>Supplier Invoice #:</b> {inv_no}</td>"
+        f"<td><b>PO Reference:</b> {po_no}<br><b>Received Date:</b> {dt}</td></tr></table>"
+        f"<table class='items-tbl'><thead><tr><th>#</th><th>Item Description</th><th>Batch</th><th>Expiry</th>"
+        f"<th class='num'>Good Qty</th><th class='num'>Damaged</th><th class='num'>MRP</th><th class='num'>Rate</th><th class='num'>Total</th></tr></thead>"
+        f"<tbody>{''.join(rows)}</tbody></table>"
+        f"<table class='totals-tbl' align='right'><tr class='grand'><td>Net GRN Value</td><td class='num'>{_fmt_money(grn.get('total_amount') or tot_amt)}</td></tr></table>"
+        f"<table class='sign-tbl'><tr><td>_________________________<br>Received &amp; Verified By</td>"
+        f"<td style='text-align:right;'>_________________________<br>Store Manager Signature</td></tr></table></body></html>"
+    )
+
+
+def open_grn_voucher_dialog(grn: dict, store: dict | None = None, parent=None) -> None:
+    gn = str(grn.get("grn_number") or grn.get("id") or "GRN").replace("/", "-")
+    DocumentPreviewDialog(f"GRN Voucher — {gn}", lambda _ps: build_grn_voucher_html(grn, store), f"GRN_{gn}.pdf", parent=parent).exec()
+
+
+def build_return_receipt_html(ret: dict, store: dict | None = None) -> str:
+    st = _store_header_meta(store)
+    inv_no = _esc(ret.get("invoice_number") or ret.get("order_id") or "—")
+    ret_id = _esc(ret.get("id") or "RET")
+    dt = _esc(_fmt_dt(ret.get("created_at")))
+    items = ret.get("items") or [ret]
+    rows = []
+    tot_ref = 0.0
+    for idx, it in enumerate(items, 1):
+        q = float(it.get("quantity") or 1)
+        amt = float(it.get("refund_amount") or it.get("amount") or 0)
+        tot_ref += amt
+        rows.append(
+            f"<tr><td>{idx}</td><td><b>{_esc(it.get('product_name') or it.get('item_name') or 'Returned Item')}</b></td>"
+            f"<td>{_esc(it.get('action') or it.get('return_type') or 'RETURN')}</td>"
+            f"<td>{_esc(it.get('condition') or 'GOOD')}</td>"
+            f"<td class='num'>{q:g}</td><td class='num'><b>{_fmt_money(amt)}</b></td></tr>"
+        )
+    return (
+        f"<!doctype html><html><head><meta charset='utf-8'>{_base_css()}</head><body>"
+        f"<table class='header-tbl'><tr><td><div class='store-name'>{_esc(st['name'])}</div>"
+        f"<div class='muted'>{_esc(st['address'])} {'· GSTIN: ' + _esc(st['gstin']) if st['gstin'] else ''}</div></td>"
+        f"<td class='doc-badge'>RETURN / PROVISIONAL CREDIT NOTE<div class='muted'>Ref #{ret_id}</div></td></tr></table>"
+        f"<table class='meta-tbl'><tr><td><b>Original Invoice:</b> {inv_no}<br><b>Customer:</b> {_esc(ret.get('customer_name') or 'Walk-in Customer')}</td>"
+        f"<td><b>Return Date:</b> {dt}<br><b>Refund Mode:</b> {_esc(ret.get('refund_mode') or 'ORIGINAL')}</td></tr></table>"
+        f"<table class='items-tbl'><thead><tr><th>#</th><th>Item Description</th><th>Action</th><th>Condition</th><th class='num'>Qty</th><th class='num'>Refund Value</th></tr></thead>"
+        f"<tbody>{''.join(rows)}</tbody></table>"
+        f"<table class='totals-tbl' align='right'><tr class='grand'><td>Total Refund / Credit</td><td class='num'>{_fmt_money(ret.get('total_refund') or tot_ref)}</td></tr></table>"
+        f"<div class='footer-box'><b>Reason:</b> {_esc(ret.get('reason') or 'Customer return')}</div>"
+        f"<table class='sign-tbl'><tr><td>_________________________<br>Customer Signature</td>"
+        f"<td style='text-align:right;'>_________________________<br>Authorized Signatory</td></tr></table></body></html>"
+    )
+
+
+def open_return_receipt_dialog(ret: dict, store: dict | None = None, parent=None) -> None:
+    rid = str(ret.get("id") or ret.get("order_id") or "Return").replace("/", "-")
+    DocumentPreviewDialog(f"Return / Credit Note — {rid}", lambda _ps: build_return_receipt_html(ret, store), f"Return_{rid}.pdf", parent=parent).exec()
+
+
+def build_purchase_order_html(po: dict, store: dict | None = None) -> str:
+    st = _store_header_meta(store)
+    po_no = _esc(po.get("po_number") or f"PO-{po.get('id')}")
+    vnd = po.get("vendor") if isinstance(po.get("vendor"), dict) else {}
+    vname = _esc(vnd.get("name") or po.get("vendor_name") or "Supplier")
+    vphone = _esc(vnd.get("phone") or po.get("vendor_phone") or "—")
+    vgst = _esc(vnd.get("gstin") or po.get("vendor_gstin") or "—")
+    vaddr = _esc(vnd.get("address") or "")
+    dt = _esc(_fmt_dt(po.get("created_at")))
+    exp_dt = _esc(str(po.get("expected_delivery_date") or "—")[:10])
+    items = po.get("items") or []
+    rows = []
+    tot = 0.0
+    for idx, it in enumerate(items, 1):
+        qty = float(it.get("quantity_ordered") or it.get("quantity") or 0)
+        rcvd = float(it.get("quantity_received") or 0)
+        cost = float(it.get("estimated_unit_cost") or it.get("unit_cost") or 0)
+        line = qty * cost
+        tot += line
+        rows.append(
+            f"<tr><td>{idx}</td><td><b>{_esc(it.get('product_name') or it.get('name'))}</b></td>"
+            f"<td>{_esc(it.get('barcode') or it.get('sku') or '—')}</td>"
+            f"<td class='num'>{qty:g}</td><td class='num'>{rcvd:g}</td>"
+            f"<td class='num'>{_fmt_money(cost)}</td><td class='num'><b>{_fmt_money(line)}</b></td></tr>"
+        )
+    return (
+        f"<!doctype html><html><head><meta charset='utf-8'>{_base_css()}</head><body>"
+        f"<table class='header-tbl'><tr><td><div class='store-name'>{_esc(st['name'])}</div>"
+        f"<div class='muted'>{_esc(st['address'])} {'· GSTIN: ' + _esc(st['gstin']) if st['gstin'] else ''}</div></td>"
+        f"<td class='doc-badge'>PURCHASE ORDER<div class='muted'>{po_no}</div></td></tr></table>"
+        f"<table class='meta-tbl'><tr><td><b>Vendor:</b> {vname}<br><b>Phone:</b> {vphone} · <b>GSTIN:</b> {vgst}<br>{vaddr}</td>"
+        f"<td><b>PO Date:</b> {dt}<br><b>Expected Delivery:</b> {exp_dt}<br><b>Status:</b> {_esc(po.get('status') or 'CONFIRMED')}</td></tr></table>"
+        f"<table class='items-tbl'><thead><tr><th>#</th><th>Item Description</th><th>SKU / Barcode</th>"
+        f"<th class='num'>Ordered</th><th class='num'>Received</th><th class='num'>Est. Rate</th><th class='num'>Amount</th></tr></thead>"
+        f"<tbody>{''.join(rows)}</tbody></table>"
+        f"<table class='totals-tbl' align='right'><tr class='grand'><td>Total PO Value</td><td class='num'>{_fmt_money(po.get('total_estimated_cost') or po.get('total_amount') or tot)}</td></tr></table>"
+        f"<div class='footer-box'><b>Notes:</b> {_esc(po.get('notes') or 'Please quote PO number on supplier invoice and delivery note.')}</div>"
+        f"<table class='sign-tbl'><tr><td>_________________________<br>Prepared By</td>"
+        f"<td style='text-align:right;'>_________________________<br>Authorized Signatory</td></tr></table></body></html>"
+    )
+
+
+def open_purchase_order_dialog(po: dict, store: dict | None = None, parent=None) -> None:
+    pno = str(po.get("po_number") or po.get("id") or "PO").replace("/", "-")
+    DocumentPreviewDialog(f"Purchase Order — {pno}", lambda _ps: build_purchase_order_html(po, store), f"{pno}.pdf", parent=parent).exec()
+
+
+def build_vendor_statement_html(vendor: dict, invoices: list[dict], store: dict | None = None) -> str:
+    st = _store_header_meta(store)
+    vname = _esc(vendor.get("name") or "Supplier")
+    tot_billed = sum(float(i.get("total_amount") or 0) for i in invoices)
+    tot_paid = sum(float(i.get("paid_amount") or 0) for i in invoices)
+    tot_bal = sum(float(i.get("remaining_amount") or 0) for i in invoices)
+    rows = []
+    for inv in invoices:
+        rows.append(
+            f"<tr><td>{_esc(str(inv.get('invoice_date') or inv.get('created_at') or '')[:10])}</td>"
+            f"<td><b>{_esc(inv.get('invoice_number') or '—')}</b></td>"
+            f"<td>{_esc(str(inv.get('due_date') or '—')[:10])}</td>"
+            f"<td>{_esc(inv.get('status') or 'UNPAID')}</td>"
+            f"<td class='num'>{_fmt_money(inv.get('total_amount') or 0)}</td>"
+            f"<td class='num'>{_fmt_money(inv.get('paid_amount') or 0)}</td>"
+            f"<td class='num'><b>{_fmt_money(inv.get('remaining_amount') or 0)}</b></td></tr>"
+        )
+    return (
+        f"<!doctype html><html><head><meta charset='utf-8'>{_base_css()}</head><body>"
+        f"<table class='header-tbl'><tr><td><div class='store-name'>{_esc(st['name'])}</div><div class='muted'>{_esc(st['address'])}</div></td>"
+        f"<td class='doc-badge'>SUPPLIER LEDGER STATEMENT<div class='muted'>{_esc(_fmt_dt(None))}</div></td></tr></table>"
+        f"<table class='meta-tbl'><tr><td><b>Supplier:</b> {vname}<br><b>Phone:</b> {_esc(vendor.get('phone') or '—')}</td>"
+        f"<td><b>GSTIN:</b> {_esc(vendor.get('gstin') or '—')}<br><b>Credit Terms:</b> {int(vendor.get('credit_period_days') or 0)} days</td></tr></table>"
+        f"<table class='kpi-tbl'><tr><td><div class='kpi-lbl'>Total Billed</div><div class='kpi-val'>{_fmt_money(tot_billed)}</div></td>"
+        f"<td><div class='kpi-lbl'>Total Paid</div><div class='kpi-val'>{_fmt_money(tot_paid)}</div></td>"
+        f"<td><div class='kpi-lbl'>Net Payable Balance</div><div class='kpi-val' style='color:#DC2626;'>{_fmt_money(tot_bal)}</div></td></tr></table>"
+        f"<table class='items-tbl'><thead><tr><th>Date</th><th>Invoice #</th><th>Due Date</th><th>Status</th>"
+        f"<th class='num'>Bill Amount</th><th class='num'>Paid</th><th class='num'>Balance</th></tr></thead>"
+        f"<tbody>{''.join(rows) or '<tr><td colspan=7 class=center>No invoices recorded.</td></tr>'}</tbody></table></body></html>"
+    )
+
+
+def open_vendor_statement_dialog(vendor: dict, invoices: list[dict], store: dict | None = None, parent=None) -> None:
+    vn = "".join(c if c.isalnum() else "_" for c in str(vendor.get("name") or "Vendor"))[:30]
+    DocumentPreviewDialog(f"Supplier Statement — {vendor.get('name') or 'Vendor'}", lambda _ps: build_vendor_statement_html(vendor, invoices, store), f"{vn}_Statement.pdf", parent=parent).exec()
+
+
+def build_debit_note_html(dn: dict, store: dict | None = None) -> str:
+    st = _store_header_meta(store)
+    dn_no = _esc(dn.get("debit_note_number") or f"DN-{dn.get('id')}")
+    return (
+        f"<!doctype html><html><head><meta charset='utf-8'>{_base_css()}</head><body>"
+        f"<table class='header-tbl'><tr><td><div class='store-name'>{_esc(st['name'])}</div>"
+        f"<div class='muted'>{_esc(st['address'])} {'· GSTIN: ' + _esc(st['gstin']) if st['gstin'] else ''}</div></td>"
+        f"<td class='doc-badge'>SUPPLIER DEBIT NOTE (RTV)<div class='muted'>{dn_no}</div></td></tr></table>"
+        f"<table class='meta-tbl'><tr><td><b>Supplier:</b> {_esc(dn.get('vendor_name') or 'Supplier')}<br><b>Ref Invoice:</b> {_esc(dn.get('reference_invoice') or '—')}</td>"
+        f"<td><b>Date:</b> {_esc(_fmt_dt(dn.get('return_date') or dn.get('created_at')))}<br><b>Status:</b> {_esc(dn.get('status') or 'ISSUED')}</td></tr></table>"
+        f"<table class='items-tbl'><thead><tr><th>Item Description</th><th>Reason</th><th class='num'>Qty</th><th class='num'>Debit Amount</th></tr></thead>"
+        f"<tbody><tr><td><b>{_esc(dn.get('item_summary') or dn.get('product_name') or 'Returned Goods')}</b></td>"
+        f"<td>{_esc(dn.get('reason') or 'Damaged / Expired RTV')}</td>"
+        f"<td class='num'>{float(dn.get('quantity') or 1):g}</td>"
+        f"<td class='num'><b>{_fmt_money(dn.get('total_amount') or 0)}</b></td></tr></tbody></table>"
+        f"<table class='totals-tbl' align='right'><tr class='grand'><td>Total Debit Note Value</td><td class='num'>{_fmt_money(dn.get('total_amount') or 0)}</td></tr></table>"
+        f"<table class='sign-tbl'><tr><td>_________________________<br>Supplier Acknowledgement</td>"
+        f"<td style='text-align:right;'>_________________________<br>Authorized Signatory</td></tr></table></body></html>"
+    )
+
+
+def open_debit_note_dialog(dn: dict, store: dict | None = None, parent=None) -> None:
+    dno = str(dn.get("debit_note_number") or dn.get("id") or "DN").replace("/", "-")
+    DocumentPreviewDialog(f"Debit Note — {dno}", lambda _ps: build_debit_note_html(dn, store), f"{dno}.pdf", parent=parent).exec()
+
+
+def build_partner_settlement_html(settlement: dict, store: dict | None = None) -> str:
+    st = _store_header_meta(store)
+    return (
+        f"<!doctype html><html><head><meta charset='utf-8'>{_base_css()}</head><body>"
+        f"<table class='header-tbl'><tr><td><div class='store-name'>{_esc(st['name'])}</div><div class='muted'>{_esc(st['address'])}</div></td>"
+        f"<td class='doc-badge'>CONSIGNMENT PAYOUT ADVICE<div class='muted'>#{_esc(settlement.get('id') or 'SET')}</div></td></tr></table>"
+        f"<table class='meta-tbl'><tr><td><b>Partner:</b> {_esc(settlement.get('vendor_name') or 'Consignment Partner')}<br><b>Payment Mode:</b> {_esc(settlement.get('payment_mode') or 'BANK')}</td>"
+        f"<td><b>Date:</b> {_esc(_fmt_dt(settlement.get('created_at')))}<br><b>Reference / UTR:</b> {_esc(settlement.get('transaction_reference') or '—')}</td></tr></table>"
+        f"<table class='kpi-tbl'><tr><td><div class='kpi-lbl'>Gross Sales</div><div class='kpi-val'>{_fmt_money(settlement.get('gross_sales') or 0)}</div></td>"
+        f"<td><div class='kpi-lbl'>Store Commission</div><div class='kpi-val'>{_fmt_money(settlement.get('commission_deducted') or settlement.get('commission') or 0)}</div></td>"
+        f"<td><div class='kpi-lbl'>Net Partner Payout</div><div class='kpi-val' style='color:#15803D;'>{_fmt_money(settlement.get('net_payout') or settlement.get('paid_amount') or 0)}</div></td></tr></table>"
+        f"<div class='footer-box'><b>Notes:</b> {_esc(settlement.get('notes') or 'Settled against verified consignment sales net of returns.')}</div></body></html>"
+    )
+
+
+def open_partner_settlement_dialog(settlement: dict, store: dict | None = None, parent=None) -> None:
+    sid = str(settlement.get("id") or "Payout").replace("/", "-")
+    DocumentPreviewDialog(f"Partner Payout Advice — #{sid}", lambda _ps: build_partner_settlement_html(settlement, store), f"Payout_{sid}.pdf", parent=parent).exec()
+
+
+def build_payment_receipt_html(customer: dict, payment: dict, store: dict | None = None) -> str:
+    st = _store_header_meta(store)
+    prev_due = float(payment.get("previous_due") or 0)
+    paid = float(payment.get("amount") or 0)
+    rem = float(payment.get("new_due") if payment.get("new_due") is not None else (prev_due - paid))
+    return (
+        f"<!doctype html><html><head><meta charset='utf-8'>{_base_css()}</head><body>"
+        f"<table class='header-tbl'><tr><td><div class='store-name'>{_esc(st['name'])}</div>"
+        f"<div class='muted'>{_esc(st['address'])} {'· Ph: ' + _esc(st['phone']) if st['phone'] else ''}</div></td>"
+        f"<td class='doc-badge'>PAYMENT RECEIPT<div class='muted'>#{_esc(payment.get('ledger_id') or payment.get('id') or 'RCP')}</div></td></tr></table>"
+        f"<table class='meta-tbl'><tr><td><b>Received From:</b> {_esc(customer.get('name') or 'Customer')}<br><b>Mobile:</b> {_esc(customer.get('phone') or '—')}</td>"
+        f"<td><b>Date:</b> {_esc(_fmt_dt(payment.get('created_at')))}<br><b>Mode:</b> {_esc(payment.get('payment_method') or 'CASH')} · <b>Ref:</b> {_esc(payment.get('reference') or '—')}</td></tr></table>"
+        f"<table class='totals-tbl' align='right'>"
+        f"<tr><td>Previous Outstanding Due</td><td class='num'>{_fmt_money(prev_due)}</td></tr>"
+        f"<tr><td><b>Amount Received</b></td><td class='num' style='color:#15803D;'><b>{_fmt_money(paid)}</b></td></tr>"
+        f"<tr class='grand'><td>Remaining Balance</td><td class='num'>{_fmt_money(rem)}</td></tr></table>"
+        f"<div class='footer-box'><b>Notes:</b> {_esc(payment.get('notes') or 'Pay Later account payment received with thanks.')}</div>"
+        f"<table class='sign-tbl'><tr><td>_________________________<br>Customer Signature</td>"
+        f"<td style='text-align:right;'>_________________________<br>Cashier / Authorized Signatory</td></tr></table></body></html>"
+    )
+
+
+def open_payment_receipt_dialog(customer: dict, payment: dict, store: dict | None = None, parent=None) -> None:
+    rid = str(payment.get("ledger_id") or payment.get("id") or "Receipt").replace("/", "-")
+    DocumentPreviewDialog(f"Payment Receipt — #{rid}", lambda _ps: build_payment_receipt_html(customer, payment, store), f"PaymentReceipt_{rid}.pdf", parent=parent).exec()
+
+
+def build_shift_report_html(shift: dict, store: dict | None = None) -> str:
+    st = _store_header_meta(store)
+    is_closed = str(shift.get("status") or "").upper() == "CLOSED"
+    badge = "Z-REPORT (SHIFT CLOSE)" if is_closed else "X-REPORT (LIVE SHIFT)"
+    variance = float(shift.get("variance") or 0)
+    var_col = "#15803D" if abs(variance) < 0.01 else ("#DC2626" if variance < 0 else "#D97706")
+    return (
+        f"<!doctype html><html><head><meta charset='utf-8'>{_base_css()}</head><body>"
+        f"<table class='header-tbl'><tr><td><div class='store-name'>{_esc(st['name'])}</div><div class='muted'>{_esc(st['address'])}</div></td>"
+        f"<td class='doc-badge'>{badge}<div class='muted'>Shift #{_esc(shift.get('id'))} · {_esc(shift.get('counter_name') or 'Counter 1')}</div></td></tr></table>"
+        f"<table class='meta-tbl'><tr><td><b>Cashier:</b> {_esc(shift.get('cashier_name') or '—')}<br><b>Opened:</b> {_esc(_fmt_dt(shift.get('opening_time')))}</td>"
+        f"<td><b>Status:</b> {_esc(shift.get('status') or 'OPEN')}<br><b>Closed:</b> {_esc(_fmt_dt(shift.get('closing_time')) if shift.get('closing_time') else 'In Progress')}</td></tr></table>"
+        f"<table class='kpi-tbl'><tr><td><div class='kpi-lbl'>Opening Float</div><div class='kpi-val'>{_fmt_money(shift.get('opening_float') or 0)}</div></td>"
+        f"<td><div class='kpi-lbl'>Cash Sales</div><div class='kpi-val'>{_fmt_money(shift.get('cash_sales') or 0)}</div></td>"
+        f"<td><div class='kpi-lbl'>UPI / Card</div><div class='kpi-val'>{_fmt_money(float(shift.get('upi_sales') or 0) + float(shift.get('card_sales') or 0))}</div></td>"
+        f"<td><div class='kpi-lbl'>Variance</div><div class='kpi-val' style='color:{var_col};'>{_fmt_money(variance)}</div></td></tr></table>"
+        f"<table class='items-tbl'><thead><tr><th>Metric</th><th class='num'>Amount / Count</th></tr></thead><tbody>"
+        f"<tr><td>Total Bills</td><td class='num'>{int(shift.get('total_bills') or 0)}</td></tr>"
+        f"<tr><td>Pay Later Recoveries (Cash)</td><td class='num'>{_fmt_money(shift.get('cash_in') or 0)}</td></tr>"
+        f"<tr><td>Cash Payouts / Drops / Refunds</td><td class='num'>{_fmt_money(shift.get('cash_out') or 0)}</td></tr>"
+        f"<tr><td>Expected Closing Cash</td><td class='num'><b>{_fmt_money(shift.get('expected_closing_cash') or 0)}</b></td></tr>"
+        f"<tr><td>Actual Counted Cash</td><td class='num'><b>{_fmt_money(shift.get('actual_closing_cash') or 0)}</b></td></tr>"
+        f"</tbody></table></body></html>"
+    )
+
+
+def open_shift_report_dialog(shift: dict, store: dict | None = None, parent=None) -> None:
+    sid = str(shift.get("id") or "Shift")
+    DocumentPreviewDialog(f"Shift Report — #{sid}", lambda _ps: build_shift_report_html(shift, store), f"Shift_{sid}.pdf", parent=parent).exec()
 
 
 def print_document_test_page(printer_name: str | None = None, paper_size: str = "A4", parent=None) -> tuple[bool, str]:

@@ -1,5 +1,6 @@
-"""Enterprise Cash Register, Store Expenses, Cash↔Bank Transfers, Payroll & Monthly Close."""
-from datetime import date
+"""Enterprise Cash Register, Store Expenses, 3-Tier Treasury (Drawer ↔ Safe ↔ Bank), Payroll, Passbook & Monthly Close."""
+import re
+from datetime import date, datetime
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -41,11 +42,108 @@ from ..widgets.common import (
 from ..workers import run_async
 
 
+def _fmt_local_dt(raw: str | None) -> str:
+    """Convert ISO-8601 UTC/aware timestamps to local display format (YYYY-MM-DD HH:MM)."""
+    s = str(raw or "").strip()
+    if not s:
+        return "—"
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is not None:
+            dt = dt.astimezone()
+        return dt.strftime("%Y-%m-%d %H:%M")
+    except Exception:
+        return s[:16].replace("T", " ")
+
+
+class AccountLedgerDialog(FreeDialog):
+    """Drill-down General Ledger statement for any Chart of Accounts code."""
+
+    def __init__(self, parent, code: str, name: str):
+        super().__init__(parent)
+        self.code = code
+        self.setWindowTitle(f"Account Ledger — {code} · {name}")
+        self.resize(860, 560)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(10)
+
+        top = QHBoxLayout()
+        top.addWidget(QLabel("From:"))
+        self.from_in = QLineEdit()
+        self.from_in.setPlaceholderText("YYYY-MM-DD (optional)")
+        self.from_in.setFixedWidth(135)
+        top.addWidget(self.from_in)
+        top.addWidget(QLabel("To:"))
+        self.to_in = QLineEdit()
+        self.to_in.setPlaceholderText("YYYY-MM-DD (optional)")
+        self.to_in.setFixedWidth(135)
+        top.addWidget(self.to_in)
+        top.addWidget(make_btn("Load Ledger", "PrimaryBtn", self._load))
+        top.addStretch()
+        self.summary_lbl = QLabel("Loading…")
+        self.summary_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #4ADE80;")
+        top.addWidget(self.summary_lbl)
+        lay.addLayout(top)
+
+        self.tbl = make_table(
+            ["Date", "Voucher #", "Type", "Description / Narration", "Debit", "Credit", "Running Bal"],
+            stretch_cols=[3],
+            row_height=30,
+        )
+        lay.addWidget(self.tbl, 1)
+
+        br = QHBoxLayout()
+        br.addStretch()
+        br.addWidget(make_btn("Close", "", self.accept))
+        lay.addLayout(br)
+        self._load()
+
+    def _load(self):
+        params = {}
+        sid = load_config().get("active_store_id")
+        if sid:
+            params["store_id"] = sid
+        if self.from_in.text().strip():
+            params["from_date"] = self.from_in.text().strip()
+        if self.to_in.text().strip():
+            params["to_date"] = self.to_in.text().strip()
+        run_async(
+            api.get,
+            on_success=self._on_data,
+            on_error=lambda m: show_error(self, "Ledger Error", m),
+            path=f"/accounting/accounts/{self.code}/ledger/",
+            params=params,
+        )
+
+    def _on_data(self, data):
+        if not isinstance(data, dict):
+            return
+        op = float(data.get("opening_balance") or 0)
+        cl = float(data.get("closing_balance") or 0)
+        entries = data.get("entries") or []
+        self.summary_lbl.setText(f"Opening: {fmt_inr(op)}   ·   Closing: {fmt_inr(cl)}   ·   {len(entries)} entries")
+        self.tbl.setRowCount(len(entries))
+        for i, e in enumerate(entries):
+            desc = str(e.get("description") or "")
+            nar = str(e.get("narration") or "")
+            full_desc = f"{desc} — {nar}" if (nar and nar != desc) else desc
+            set_cell(self.tbl, i, 0, str(e.get("entry_date") or ""))
+            set_cell(self.tbl, i, 1, str(e.get("entry_number") or ""), bold=True)
+            set_cell(self.tbl, i, 2, str(e.get("reference_type") or ""))
+            set_cell(self.tbl, i, 3, full_desc)
+            dr = float(e.get("debit") or 0)
+            cr = float(e.get("credit") or 0)
+            set_cell(self.tbl, i, 4, fmt_inr(dr) if dr else "—", align_right=True)
+            set_cell(self.tbl, i, 5, fmt_inr(cr) if cr else "—", align_right=True)
+            set_cell(self.tbl, i, 6, fmt_inr(e.get("running_balance") or 0), align_right=True, bold=True)
+
+
 class ExpenseDialog(FreeDialog):
     MODES = (
         ("UPI", "UPI / QR Code"),
         ("CASH_DRAWER", "POS Counter Cash Drawer"),
-        ("STORE_SAFE", "Store Safe / Cash Locker"),
+        ("STORE_SAFE", "Store Safe (Cash Vault)"),
         ("PETTY_CASH", "Store Petty Cash"),
         ("BANK_TRANSFER", "Bank Transfer (Current Account)"),
         ("CHEQUE", "Bank Cheque"),
@@ -66,7 +164,7 @@ class ExpenseDialog(FreeDialog):
         form.setSpacing(9)
 
         self.title_in = QLineEdit(str((expense or {}).get("title") or ""))
-        self.title_in.setPlaceholderText("e.g. Shop Rent, Electricity Bill, Carry Bags, Tea")
+        self.title_in.setPlaceholderText("e.g. Store Rent, Electricity Bill, Packaging Supplies")
 
         self.cat_cb = QComboBox()
         for c in (categories or []):
@@ -134,7 +232,8 @@ class ExpenseDialog(FreeDialog):
         row = QHBoxLayout()
         row.addStretch()
         row.addWidget(make_btn("Cancel", "", self.reject))
-        row.addWidget(make_btn("Save Changes" if is_edit else "Save Expense", "PrimaryBtn", self._save))
+        self.save_btn = make_btn("Save Changes" if is_edit else "Save Expense", "PrimaryBtn", self._save)
+        row.addWidget(self.save_btn)
         lay.addLayout(row)
 
     def _sync_paid_visibility(self):
@@ -146,6 +245,8 @@ class ExpenseDialog(FreeDialog):
             self.paid_in.setValue(0.0)
 
     def _save(self):
+        if not self.save_btn.isEnabled():
+            return
         t = self.title_in.text().strip()
         if not t:
             show_error(self, "Validation", "Title is required.")
@@ -173,11 +274,12 @@ class ExpenseDialog(FreeDialog):
             "store": load_config().get("active_store_id"),
             "channel": "POS",
         }
+        self.save_btn.setEnabled(False)
         if self.expense and self.expense.get("id"):
             run_async(
                 api.patch,
                 on_success=lambda _: (show_info(self, "Updated", "Operating expense updated."), self.accept()),
-                on_error=lambda m: show_error(self, "Update Failed", m),
+                on_error=lambda m: (self.save_btn.setEnabled(True), show_error(self, "Update Failed", m)),
                 path=f"/admin/expenses/{self.expense['id']}/",
                 json_body=payload,
             )
@@ -185,7 +287,7 @@ class ExpenseDialog(FreeDialog):
             run_async(
                 api.post,
                 on_success=lambda _: (show_info(self, "Saved", "Operating expense recorded."), self.accept()),
-                on_error=lambda m: show_error(self, "Save Failed", m),
+                on_error=lambda m: (self.save_btn.setEnabled(True), show_error(self, "Save Failed", m)),
                 path="/admin/expenses/",
                 json_body=payload,
             )
@@ -203,14 +305,14 @@ class TransferDialog(FreeDialog):
 
         self.type_cb = QComboBox()
         for code, lbl in (
-            ("SAFE_DROP", "POS Cash Drawer → Store Safe / Locker"),
-            ("SAFE_TO_BANK", "Store Safe / Locker → Bank Deposit"),
-            ("SAFE_TO_DRAWER", "Store Safe / Locker → POS Drawer (Float)"),
-            ("BANK_TO_SAFE", "Bank → Store Safe / Locker Withdrawal"),
+            ("SAFE_DROP", "POS Cash Drawer → Store Safe"),
+            ("SAFE_TO_BANK", "Store Safe → Bank Deposit"),
+            ("SAFE_TO_DRAWER", "Store Safe → POS Cash Drawer (Float)"),
+            ("BANK_TO_SAFE", "Bank → Store Safe Withdrawal"),
             ("CASH_TO_BANK", "POS Cash Drawer → Bank Deposit"),
             ("BANK_TO_CASH", "Bank → POS Cash Drawer Withdrawal"),
-            ("OWNER_DRAWING", "Owner Drawing / Personal Withdrawal"),
-            ("CAPITAL_ADDED", "Owner Capital Added"),
+            ("OWNER_DRAWING", "Owner Drawing (Personal Withdrawal)"),
+            ("CAPITAL_ADDED", "Owner Capital Contribution"),
         ):
             self.type_cb.addItem(lbl, code)
         idx = self.type_cb.findData(default_type)
@@ -219,7 +321,7 @@ class TransferDialog(FreeDialog):
 
         self.mode_cb = QComboBox()
         self.mode_cb.addItem("POS Cash Drawer", "CASH_DRAWER")
-        self.mode_cb.addItem("Store Safe / Cash Locker", "STORE_SAFE")
+        self.mode_cb.addItem("Store Safe (Cash Vault)", "STORE_SAFE")
         self.mode_cb.addItem("Bank Current Account", "BANK")
 
         self.amt_in = QDoubleSpinBox()
@@ -245,10 +347,14 @@ class TransferDialog(FreeDialog):
         row = QHBoxLayout()
         row.addStretch()
         row.addWidget(make_btn("Cancel", "", self.reject))
-        row.addWidget(make_btn("Record Transfer", "PrimaryBtn", self._save))
+        self.save_btn = make_btn("Record Transfer", "PrimaryBtn", self._save)
+        row.addWidget(self.save_btn)
         lay.addLayout(row)
 
     def _save(self):
+        if not self.save_btn.isEnabled():
+            return
+        self.save_btn.setEnabled(False)
         payload = {
             "store": load_config().get("active_store_id"),
             "channel": "POS",
@@ -263,7 +369,7 @@ class TransferDialog(FreeDialog):
         run_async(
             api.post,
             on_success=lambda _: (show_info(self, "Saved", "Transfer recorded."), self.accept()),
-            on_error=lambda m: show_error(self, "Transfer Failed", m),
+            on_error=lambda m: (self.save_btn.setEnabled(True), show_error(self, "Transfer Failed", m)),
             path="/admin/cash-transfers/",
             json_body=payload,
         )
@@ -273,7 +379,8 @@ class PayrollDialog(FreeDialog):
     def __init__(self, parent=None, staff_list: list[dict] | None = None):
         super().__init__(parent)
         self.setWindowTitle("Record Salary / Advance")
-        self.setFixedWidth(450)
+        self.setFixedWidth(460)
+        self._staff_by_id = {u.get("id"): u for u in (staff_list or []) if u.get("id")}
         lay = QVBoxLayout(self)
         lay.setContentsMargins(20, 18, 20, 18)
         lay.setSpacing(12)
@@ -281,7 +388,9 @@ class PayrollDialog(FreeDialog):
 
         self.staff_cb = QComboBox()
         for u in (staff_list or []):
-            label = f"{u.get('name') or u.get('phone') or 'Staff'} ({u.get('role') or 'STAFF'})"
+            pend = float(u.get("pending_advance") or 0)
+            suffix = f" · Adv: {fmt_inr(pend)}" if pend > 0 else ""
+            label = f"{u.get('name') or u.get('phone') or 'Staff'} ({u.get('role') or 'STAFF'}){suffix}"
             self.staff_cb.addItem(label, u.get("id"))
 
         self.type_cb = QComboBox()
@@ -303,6 +412,11 @@ class PayrollDialog(FreeDialog):
         self.paid_in = QDoubleSpinBox(); self.paid_in.setRange(0.01, 9999999); self.paid_in.setDecimals(2); self.paid_in.setPrefix("₹")
         self.notes_in = QLineEdit()
 
+        self.staff_cb.currentIndexChanged.connect(self._sync_staff_advance)
+        self.type_cb.currentIndexChanged.connect(self._sync_staff_advance)
+        self.gross_in.valueChanged.connect(self._recalc_net)
+        self.adv_in.valueChanged.connect(self._recalc_net)
+
         form.addRow("Staff Member *:", self.staff_cb)
         form.addRow("Entry Type:", self.type_cb)
         form.addRow("Billing Month:", self.period_in)
@@ -316,13 +430,34 @@ class PayrollDialog(FreeDialog):
         row = QHBoxLayout()
         row.addStretch()
         row.addWidget(make_btn("Cancel", "", self.reject))
-        row.addWidget(make_btn("Save Payroll Entry", "PrimaryBtn", self._save))
+        self.save_btn = make_btn("Save Payroll Entry", "PrimaryBtn", self._save)
+        row.addWidget(self.save_btn)
         lay.addLayout(row)
+        self._sync_staff_advance()
+
+    def _sync_staff_advance(self):
+        is_sal = self.type_cb.currentData() == "SALARY_PAYOUT"
+        self.gross_in.setEnabled(is_sal)
+        self.adv_in.setEnabled(is_sal)
+        u = self._staff_by_id.get(self.staff_cb.currentData()) or {}
+        pend = float(u.get("pending_advance") or 0) if is_sal else 0.0
+        self.adv_in.blockSignals(True)
+        self.adv_in.setValue(pend)
+        self.adv_in.blockSignals(False)
+        self._recalc_net()
+
+    def _recalc_net(self):
+        if self.type_cb.currentData() == "SALARY_PAYOUT" and self.gross_in.value() > 0:
+            net = max(0.0, self.gross_in.value() - self.adv_in.value())
+            self.paid_in.setValue(net)
 
     def _save(self):
+        if not self.save_btn.isEnabled():
+            return
         if not self.staff_cb.currentData():
             show_error(self, "Validation", "Select a staff member.")
             return
+        self.save_btn.setEnabled(False)
         payload = {
             "store": load_config().get("active_store_id"),
             "channel": "POS",
@@ -339,31 +474,32 @@ class PayrollDialog(FreeDialog):
         run_async(
             api.post,
             on_success=lambda _: (show_info(self, "Saved", "Payroll entry recorded."), self.accept()),
-            on_error=lambda m: show_error(self, "Payroll Failed", m),
+            on_error=lambda m: (self.save_btn.setEnabled(True), show_error(self, "Payroll Failed", m)),
             path="/admin/staff-payroll/",
             json_body=payload,
         )
 
 
 class ShiftCashTxDialog(FreeDialog):
-    """Record shift-wise Cash In (change float) or Cash Out (petty cash / payout)."""
+    """Record shift-wise Cash In (change float) or Cash Out (petty cash / safe drop / bank deposit / payout)."""
 
     PURPOSES_IN = (
         ("CHANGE_FLOAT", "Change / Float Added"),
-        ("OWNER_CAPITAL", "Owner Cash Deposit"),
+        ("OWNER_CAPITAL", "Owner Capital Contribution"),
         ("OTHER", "Other Cash In"),
     )
     PURPOSES_OUT = (
         ("PETTY_SUPPLIES", "Petty Supplies"),
         ("LOCAL_PURCHASE", "Local Purchase"),
         ("STAFF_ADVANCE", "Staff Advance"),
-        ("SAFE_DROP", "Safe Drop / Locker"),
-        ("OWNER_DRAWING", "Owner Drawing"),
+        ("SAFE_DROP_LOCKER", "Safe Drop → Store Safe"),
+        ("BANK_DEPOSIT", "Bank Cash Deposit"),
+        ("OWNER_PERSONAL_DRAWING", "Owner Drawing"),
         ("REPAIR_MAINTENANCE", "Repair / Maintenance"),
         ("OTHER", "Other Payout"),
     )
 
-    def __init__(self, parent, shift: dict):
+    def __init__(self, parent, shift: dict, default_type: str = "CASH_IN", default_purpose: str | None = None):
         super().__init__(parent)
         self.shift = shift
         m = shift.get("live_metrics") or {}
@@ -385,6 +521,9 @@ class ShiftCashTxDialog(FreeDialog):
         self.type_cb = QComboBox()
         self.type_cb.addItem("Cash In (+ Add to Drawer)", "CASH_IN")
         self.type_cb.addItem("Cash Out (− Withdraw from Drawer)", "CASH_OUT")
+        tidx = self.type_cb.findData(default_type)
+        if tidx >= 0:
+            self.type_cb.setCurrentIndex(tidx)
         self.type_cb.currentIndexChanged.connect(self._on_type_change)
 
         self.purpose_cb = QComboBox()
@@ -425,6 +564,10 @@ class ShiftCashTxDialog(FreeDialog):
         lay.addLayout(row)
 
         self._on_type_change()
+        if default_purpose:
+            pidx = self.purpose_cb.findData(default_purpose)
+            if pidx >= 0:
+                self.purpose_cb.setCurrentIndex(pidx)
 
     def _on_type_change(self):
         tx_type = self.type_cb.currentData()
@@ -456,6 +599,8 @@ class ShiftCashTxDialog(FreeDialog):
         self.preview_lbl.setText(f"Projected Drawer Cash after entry: {fmt_inr(after)}")
 
     def _save(self):
+        if not self.save_btn.isEnabled():
+            return
         tx_type = self.type_cb.currentData()
         amt = float(self.amt_in.value())
         reason = self.reason_in.text().strip()
@@ -483,17 +628,18 @@ class ShiftCashTxDialog(FreeDialog):
             "also_record_expense": bool(tx_type == "CASH_OUT" and not inferred_tt and self.also_exp_chk.isChecked()),
             **({"transfer_type": inferred_tt} if inferred_tt else {}),
         }
+        self.save_btn.setEnabled(False)
         run_async(
             api.post,
             on_success=lambda _: (show_info(self, "Recorded", f"{tx_type.replace('_', ' ')} of {fmt_inr(amt)} saved."), self.accept()),
-            on_error=lambda m: show_error(self, "Failed", m),
+            on_error=lambda m: (self.save_btn.setEnabled(True), show_error(self, "Failed", m)),
             path=f"/admin/pos-shifts/{self.shift['id']}/add_transaction/",
             json_body=payload,
         )
 
 
 class ShiftCashDialog(FreeDialog):
-    DENOMS = (500, 200, 100, 50, 20, 10)
+    DENOMS = (2000, 500, 200, 100, 50, 20, 10)
 
     def __init__(self, parent, mode: str = "OPEN", shift: dict | None = None, suggested_float: float = 0.0, has_previous: bool = False):
         super().__init__(parent)
@@ -688,25 +834,37 @@ class FinanceModule(QWidget):
 
         hdr, actions = make_page_header(
             "Cash, Accounts & Payroll",
-            "Register shifts, expenses, cash↔bank transfers, staff payroll & monthly close",
+            "3-Tier Treasury (Drawer ↔ Safe ↔ Bank), shifts, expenses, payroll & monthly close",
         )
-        actions.addWidget(make_btn("Expense", "PrimaryBtn", self._add_expense, icon_name="plus"))
-        actions.addWidget(make_btn("Transfer", "", lambda: self._add_transfer("CASH_TO_BANK"), icon_name="refresh"))
-        actions.addWidget(make_btn("Payroll", "", self._add_payroll, icon_name="users"))
+        self._user_role = str((load_config().get("user") or {}).get("role") or "").upper()
+        self._is_finance_mgr = self._user_role in ("ADMIN", "CEO", "MANAGER", "ACCOUNTANT", "")
+        self._is_admin = self._user_role in ("ADMIN", "CEO") or bool((load_config().get("user") or {}).get("is_superuser"))
+
+        self.hdr_exp_btn = make_btn("Expense", "PrimaryBtn", self._add_expense, icon_name="plus")
+        self.hdr_tx_btn = make_btn("Transfer", "", lambda: self._add_transfer("CASH_TO_BANK"), icon_name="refresh")
+        self.hdr_pay_btn = make_btn("Payroll", "", self._add_payroll, icon_name="users")
+        actions.addWidget(self.hdr_exp_btn)
+        actions.addWidget(self.hdr_tx_btn)
+        actions.addWidget(self.hdr_pay_btn)
         actions.addWidget(make_btn("Print Statement", "", self._print_statement, icon_name="printer"))
         actions.addWidget(make_btn("Drawer", "", self._drawer, icon_name="cash"))
         actions.addWidget(make_btn("Refresh", "", self.on_show, icon_name="refresh"))
         root.addLayout(hdr)
 
-        kr = QHBoxLayout()
+        self._kpi_wrap = QWidget()
+        kr = QHBoxLayout(self._kpi_wrap)
+        kr.setContentsMargins(0, 0, 0, 0)
         kr.setSpacing(10)
         c1, self.k_rev, _ = make_kpi_card("Monthly Revenue", "—", icon_name="cash", icon_bg="#EFF6FF", icon_fg="#172B4D")
         c2, self.k_prof, _ = make_kpi_card("Net Profit", "—", value_color="#15803D", icon_name="chart", icon_bg="#ECFDF5", icon_fg="#16A34A")
         c3, self.k_exp, _ = make_kpi_card("Store Expenses", "—", value_color="#DC2626", icon_name="receipt", icon_bg="#FEF2F2", icon_fg="#DC2626")
         c4, self.k_pay, _ = make_kpi_card("Payroll Paid", "—", icon_name="users", icon_bg="#F1F5F9", icon_fg="#334155")
-        for c in (c1, c2, c3, c4):
+        c5, self.k_drawer, _ = make_kpi_card("Cash Drawer (1000)", "—", icon_name="cash", icon_bg="#ECFDF5", icon_fg="#15803D")
+        c6, self.k_safe, _ = make_kpi_card("Store Safe (1005)", "—", icon_name="shield", icon_bg="#FEF3C7", icon_fg="#D97706")
+        c7, self.k_bank, _ = make_kpi_card("Bank / UPI (1010)", "—", icon_name="chart", icon_bg="#EFF6FF", icon_fg="#2563EB")
+        for c in (c1, c2, c3, c4, c5, c6, c7):
             kr.addWidget(c, 1)
-        root.addLayout(kr)
+        root.addWidget(self._kpi_wrap)
 
         self.tabs = QTabWidget()
         root.addWidget(self.tabs, 1)
@@ -765,7 +923,7 @@ class FinanceModule(QWidget):
         sl.addWidget(self.shift_lbl, 1)
         self.open_shift_btn = make_btn("Open Shift", "SuccessBtn", self._open_shift)
         self.cash_tx_btn = make_btn("Cash In / Out", "PrimaryBtn", self._shift_cash_tx)
-        self.drop_btn = make_btn("Safe Drop", "", lambda: self._add_transfer("SAFE_DROP"))
+        self.drop_btn = make_btn("Safe Drop", "", self._safe_drop_action)
         self.close_shift_btn = make_btn("Close Shift && Z-Report", "DangerBtn", self._close_shift)
         self.z_btn = make_btn("Print Report", "", self._print_z, icon_name="printer")
         sl.addWidget(self.open_shift_btn)
@@ -826,6 +984,7 @@ class FinanceModule(QWidget):
         self.eod_total_lbl = QLabel("")
         self.eod_total_lbl.setStyleSheet("font-size: 11.5px; font-weight: 700; color: #4ADE80;")
         eod_hdr_row.addWidget(self.eod_total_lbl)
+        eod_hdr_row.addWidget(make_btn("Print A4 Shift X/Z", "", self._print_shift_a4, icon_name="receipt"))
         l2.addLayout(eod_hdr_row)
         self.eod_tbl = make_table(
             ["Counter", "Cashier", "Status", "Bills", "Opening", "Cash Sales", "UPI / Card", "Refunds", "In / Out", "Expected", "Actual", "Variance"],
@@ -889,11 +1048,15 @@ class FinanceModule(QWidget):
         self.recon_badge.setStyleSheet("font-size: 11.5px; font-weight: 700; color: #D97706; background: rgba(217,119,6,0.14); padding: 4px 10px; border-radius: 9px;")
         rtop.addWidget(self.recon_badge)
         rtop.addStretch()
-        rtop.addWidget(make_btn("Edit Opening", "", self._edit_opening))
+        self.edit_open_btn = make_btn("Edit Opening", "", self._edit_opening)
+        rtop.addWidget(self.edit_open_btn)
         rtop.addWidget(make_btn("Download Excel", "", self._export_recon_excel))
         rtop.addWidget(make_btn("Recalculate", "PrimaryBtn", self._load_recon, icon_name="refresh"))
         self.lock_btn = make_btn("Lock Month-End Audit", "DarkBtn", self._lock_month, icon_name="shield")
+        self.unlock_btn = make_btn("Unlock Month", "DangerBtn", self._unlock_month)
+        self.unlock_btn.setVisible(False)
         rtop.addWidget(self.lock_btn)
+        rtop.addWidget(self.unlock_btn)
         l5.addLayout(rtop)
 
         # 3 Executive KPIs
@@ -979,7 +1142,36 @@ class FinanceModule(QWidget):
         l5.addWidget(ver_card)
         self.tabs.addTab(t5_scroll, "Monthly Close")
 
-        # Tab 6: Double-Entry Accounting (COA, Journal, Trial Balance, P&L, Balance Sheet)
+        # Tab 6: Day Book / 3-Tier Passbook (Drawer ↔ Safe ↔ Bank)
+        t_pb = QWidget()
+        l_pb = QVBoxLayout(t_pb)
+        l_pb.setContentsMargins(12, 12, 12, 12)
+        l_pb.setSpacing(8)
+        pb_bar = QHBoxLayout()
+        pb_bar.addWidget(QLabel("Month:"))
+        self.pb_period_in = QLineEdit(date.today().strftime("%Y-%m"))
+        self.pb_period_in.setFixedWidth(96)
+        pb_bar.addWidget(self.pb_period_in)
+        self.pb_mode_cb = QComboBox()
+        for code, lbl in (("ALL", "All 3 Tiers"), ("CASH", "Cash Drawer (1000)"), ("SAFE", "Store Safe (1005)"), ("BANK", "Bank / UPI (1010)")):
+            self.pb_mode_cb.addItem(lbl, code)
+        self.pb_mode_cb.currentIndexChanged.connect(self._load_passbook)
+        pb_bar.addWidget(self.pb_mode_cb)
+        pb_bar.addWidget(make_btn("Load Passbook", "PrimaryBtn", self._load_passbook, icon_name="refresh"))
+        self.pb_sum_lbl = QLabel("Click 'Load Passbook' to view chronological 3-tier cashbook.")
+        self.pb_sum_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #94A3B8; padding: 0 8px;")
+        pb_bar.addWidget(self.pb_sum_lbl, 1)
+        l_pb.addLayout(pb_bar)
+        self.pb_tbl = make_table(
+            ["Date", "Source", "Title", "Party", "Drawer ±", "Safe ±", "Bank ±", "Drawer Bal", "Safe Bal", "Bank Bal"],
+            stretch_cols=[2],
+            row_height=30,
+        )
+        pb_bar.addWidget(make_table_search(self.pb_tbl, "Filter passbook…"))
+        l_pb.addWidget(self.pb_tbl, 1)
+        self.tabs.addTab(t_pb, "Day Book && Passbook")
+
+        # Tab 7: Double-Entry Accounting (COA, Journal, Trial Balance, P&L, Balance Sheet)
         t6 = QWidget()
         l6 = QVBoxLayout(t6)
         l6.setContentsMargins(12, 12, 12, 12)
@@ -987,6 +1179,7 @@ class FinanceModule(QWidget):
         ab = QHBoxLayout()
         ab.addWidget(make_btn("Sync Operations → Ledger", "PrimaryBtn", self._sync_ledger, icon_name="refresh"))
         ab.addWidget(make_btn("Manual Journal", "", self._new_journal, icon_name="plus"))
+        ab.addWidget(make_btn("Reverse Selected JV", "DangerBtn", self._reverse_selected_journal))
         self.bal_badge = QLabel("Trial Balance: —")
         self.bal_badge.setStyleSheet("font-size: 12px; font-weight: 700; color: #4ADE80; padding: 0 8px;")
         ab.addWidget(self.bal_badge)
@@ -995,7 +1188,8 @@ class FinanceModule(QWidget):
 
         self.acc_subtabs = QTabWidget()
         self.tb_tbl = make_table(["Code", "Account Name", "Type", "Debit", "Credit", "Bal Dr", "Bal Cr"], stretch_cols=[1], row_height=32)
-        self.acc_subtabs.addTab(self.tb_tbl, "Trial Balance && COA")
+        self.tb_tbl.doubleClicked.connect(lambda _: self._open_account_ledger())
+        self.acc_subtabs.addTab(self.tb_tbl, "Trial Balance && COA (Double-Click Ledger)")
         self.jv_tbl = make_table(["Voucher #", "Date", "Type", "Description", "Debit", "Credit", "Status"], stretch_cols=[3], row_height=32)
         self.acc_subtabs.addTab(self.jv_tbl, "Journal Entries")
         self.pl_tbl = make_table(["Section", "Code", "Account", "Amount"], stretch_cols=[2], row_height=32)
@@ -1005,24 +1199,62 @@ class FinanceModule(QWidget):
         ab.addWidget(make_table_search([self.tb_tbl, self.jv_tbl, self.pl_tbl, self.bs_tbl], "Search accounts / vouchers…"))
         l6.addWidget(self.acc_subtabs, 1)
         self.tabs.addTab(t6, "Double-Entry Books")
+
+        # Tab 8: Inbound Transport / Freight Expenses (wired to /admin/transport-expenses/)
+        t7 = QWidget()
+        l7 = QVBoxLayout(t7)
+        l7.setContentsMargins(12, 12, 12, 12)
+        l7.setSpacing(8)
+        f_bar = QHBoxLayout()
+        f_bar.addWidget(QLabel("Inbound purchase freight, tempo/auto delivery & loading/unloading charges:"))
+        f_bar.addStretch()
+        f_bar.addWidget(make_btn("+ Log Freight", "PrimaryBtn", self._add_freight_expense, icon_name="plus"))
+        l7.addLayout(f_bar)
+        self.freight_tbl = make_table(
+            ["Date", "Vehicle / Carrier", "Route / Description", "Payment Mode", "Amount", "Notes"],
+            stretch_cols=[2, 5],
+            row_height=32,
+        )
+        l7.addWidget(self.freight_tbl, 1)
+        self.tabs.addTab(t7, "Inbound Freight")
+
         self._coa_list: list[dict] = []
-        if str((load_config().get("user") or {}).get("role") or "").upper() == "CASHIER":
+        self._journals_list: list[dict] = []
+
+        # Strict RBAC scoping: Cashiers & Store Supervisors only access POS Shifts & Register
+        if not self._is_finance_mgr:
+            self.hdr_exp_btn.setVisible(False)
+            self.hdr_tx_btn.setVisible(False)
+            self.hdr_pay_btn.setVisible(False)
+            self._kpi_wrap.setVisible(False)
+            for idx in range(self.tabs.count()):
+                if idx != 1:
+                    self.tabs.setTabVisible(idx, False)
             self.tabs.setCurrentIndex(1)
 
     def on_show(self):
         sid = load_config().get("active_store_id")
-        sp = {"store_id": sid} if sid else None
-        run_async(api.get, on_success=self._on_summary, on_error=lambda _: None, path="/admin/dashboard/", params={"filter": "month", **(sp or {})})
-        run_async(api.get, on_success=self._on_expenses, on_error=lambda _: None, path="/admin/expenses/", params={"page_size": 150})
+        sp = {"store_id": sid} if sid else {}
+        run_async(api.get, on_success=self._on_shifts, on_error=lambda _: None, path="/admin/pos-shifts/", params={"page_size": 50, **sp})
+        run_async(api.get, on_success=self._on_cur_shift, on_error=lambda _: None, path="/admin/pos-shifts/current_shift/", params={"counter_name": load_config().get("terminal_name") or "Counter 1", **sp})
+        run_async(api.get, on_success=self._on_daily_audit, on_error=lambda _: None, path="/admin/pos-shifts/daily_audit/", params=sp or None)
+        if not self._is_finance_mgr:
+            return
+        run_async(api.get, on_success=self._on_summary, on_error=lambda _: None, path="/admin/dashboard/", params={"filter": "month", **sp})
+        run_async(api.get, on_success=self._on_expenses, on_error=lambda _: None, path="/admin/expenses/", params={"page_size": 150, **sp})
         run_async(api.get, on_success=self._on_exp_cats, on_error=lambda _: None, path="/admin/expense-categories/")
-        run_async(api.get, on_success=lambda d: setattr(self, "_staff", unwrap_list(d)), on_error=lambda _: None, path="/admin/users/", params={"page_size": 150})
-        run_async(api.get, on_success=self._on_shifts, on_error=lambda _: None, path="/admin/pos-shifts/", params={"page_size": 50})
-        run_async(api.get, on_success=self._on_cur_shift, on_error=lambda _: None, path="/admin/pos-shifts/current_shift/", params={"counter_name": load_config().get("terminal_name") or "Counter 1", **(sp or {})})
-        run_async(api.get, on_success=self._on_daily_audit, on_error=lambda _: None, path="/admin/pos-shifts/daily_audit/", params=sp)
-        run_async(api.get, on_success=self._on_transfers, on_error=lambda _: None, path="/admin/cash-transfers/", params={"page_size": 100})
-        run_async(api.get, on_success=self._on_payroll, on_error=lambda _: None, path="/admin/staff-payroll/", params={"page_size": 100})
-        run_async(api.get, on_success=self._on_statements, on_error=lambda _: None, path="/accounting/statements/", params=sp)
-        run_async(api.get, on_success=self._on_journals, on_error=lambda _: None, path="/accounting/journals/", params=sp)
+        run_async(
+            api.get,
+            on_success=lambda d: setattr(self, "_staff", (d.get("staff") if isinstance(d, dict) else unwrap_list(d)) or []),
+            on_error=lambda _: None,
+            path="/admin/staff-payroll/staff_summary/",
+            params=sp or None,
+        )
+        run_async(api.get, on_success=self._on_transfers, on_error=lambda _: None, path="/admin/cash-transfers/", params={"page_size": 100, **sp})
+        run_async(api.get, on_success=self._on_payroll, on_error=lambda _: None, path="/admin/staff-payroll/", params={"page_size": 100, **sp})
+        run_async(api.get, on_success=self._on_freight, on_error=lambda _: None, path="/admin/transport-expenses/", params={"page_size": 100, **sp})
+        run_async(api.get, on_success=self._on_statements, on_error=lambda _: None, path="/accounting/statements/", params=sp or None)
+        run_async(api.get, on_success=self._on_journals, on_error=lambda _: None, path="/accounting/journals/", params=sp or None)
 
     def _on_daily_audit(self, data):
         if not isinstance(data, dict) or not hasattr(self, "eod_tbl"):
@@ -1065,6 +1297,10 @@ class FinanceModule(QWidget):
         tb = data.get("trial_balance") or {}
         accs = tb.get("accounts") or []
         self._coa_list = accs
+        by_code = {str(a.get("code") or ""): float(a.get("net_balance") or 0) for a in accs}
+        self.k_drawer.setText(fmt_inr(by_code.get("1000", 0), 0))
+        self.k_safe.setText(fmt_inr(by_code.get("1005", 0), 0))
+        self.k_bank.setText(fmt_inr(by_code.get("1010", 0), 0))
         bal = bool(tb.get("is_balanced", True))
         self.bal_badge.setText(
             f"Trial Balance: Dr {fmt_inr(tb.get('total_debit') or 0)} = Cr {fmt_inr(tb.get('total_credit') or 0)}  "
@@ -1109,6 +1345,7 @@ class FinanceModule(QWidget):
 
     def _on_journals(self, data):
         rows = (data or {}).get("journals") if isinstance(data, dict) else []
+        self._journals_list = rows
         self.jv_tbl.setRowCount(len(rows))
         for i, j in enumerate(rows):
             set_cell(self.jv_tbl, i, 0, j.get("entry_number") or "", bold=True)
@@ -1118,6 +1355,84 @@ class FinanceModule(QWidget):
             set_cell(self.jv_tbl, i, 4, fmt_inr(j.get("total_debit") or 0), align_right=True, bold=True)
             set_cell(self.jv_tbl, i, 5, fmt_inr(j.get("total_credit") or 0), align_right=True, bold=True)
             set_cell(self.jv_tbl, i, 6, "REVERSED" if j.get("is_reversed") else "POSTED", color="#D97706" if j.get("is_reversed") else "#15803D", bold=True)
+
+    def _open_account_ledger(self):
+        r = self.tb_tbl.currentRow()
+        if 0 <= r < len(self._coa_list):
+            acc = self._coa_list[r]
+            AccountLedgerDialog(self, str(acc.get("code") or ""), str(acc.get("name") or "")).exec()
+
+    def _reverse_selected_journal(self):
+        r = self.jv_tbl.currentRow()
+        if r < 0 or r >= len(self._journals_list):
+            show_info(self, "Select Journal", "Select a journal entry row in the 'Journal Entries' sub-tab to reverse.")
+            return
+        jv = self._journals_list[r]
+        if jv.get("is_reversed"):
+            show_info(self, "Already Reversed", f"Voucher {jv.get('entry_number')} is already reversed.")
+            return
+        if not confirm(self, "Reverse Journal Entry", f"Post a contra reversal for {jv.get('entry_number')} ({jv.get('description')})?"):
+            return
+        run_async(
+            api.post,
+            on_success=lambda res: (
+                show_info(self, "Reversed", f"Reversal voucher {(res or {}).get('entry_number', '')} posted."),
+                self.on_show(),
+            ),
+            on_error=lambda m: show_error(self, "Reversal Failed", m),
+            path=f"/accounting/journals/{jv['id']}/reverse/",
+            json_body={},
+        )
+
+    def _load_passbook(self):
+        ym = self.pb_period_in.text().strip() or date.today().strftime("%Y-%m")
+        sid = load_config().get("active_store_id")
+        mode = self.pb_mode_cb.currentData() or "ALL"
+
+        def _after_recon(recon_data):
+            rid = (recon_data or {}).get("id")
+            if not rid:
+                return
+            run_async(
+                api.get,
+                on_success=self._on_passbook_data,
+                on_error=lambda m: show_error(self, "Passbook Error", m),
+                path=f"/admin/monthly-reconciliations/{rid}/passbook/",
+                params={"mode": mode},
+            )
+
+        run_async(
+            api.post,
+            on_success=_after_recon,
+            on_error=lambda m: show_error(self, "Passbook Error", m),
+            path="/admin/monthly-reconciliations/get_or_create_period/",
+            json_body={"period": ym, "store_id": sid, "channel": "POS"},
+        )
+
+    def _on_passbook_data(self, data):
+        if not isinstance(data, dict):
+            return
+        self.pb_sum_lbl.setText(
+            f"Closing → Drawer: {fmt_inr(data.get('closing_cash') or 0)}  ·  "
+            f"Safe: {fmt_inr(data.get('closing_safe') or 0)}  ·  "
+            f"Bank: {fmt_inr(data.get('closing_bank') or 0)}  ({data.get('total_entries') or 0} rows)"
+        )
+        entries = data.get("entries") or []
+        self.pb_tbl.setRowCount(len(entries))
+        for i, e in enumerate(entries):
+            dc = float(e.get("cash_in") or 0) - float(e.get("cash_out") or 0)
+            ds = float(e.get("safe_in") or 0) - float(e.get("safe_out") or 0)
+            db = float(e.get("bank_in") or 0) - float(e.get("bank_out") or 0)
+            set_cell(self.pb_tbl, i, 0, str(e.get("date") or ""))
+            set_cell(self.pb_tbl, i, 1, str(e.get("source") or ""), bold=True)
+            set_cell(self.pb_tbl, i, 2, str(e.get("title") or ""))
+            set_cell(self.pb_tbl, i, 3, str(e.get("party") or "—"))
+            set_cell(self.pb_tbl, i, 4, f"{dc:+.2f}" if dc else "—", align_right=True, color="#4ADE80" if dc > 0 else ("#F87171" if dc < 0 else None))
+            set_cell(self.pb_tbl, i, 5, f"{ds:+.2f}" if ds else "—", align_right=True, color="#4ADE80" if ds > 0 else ("#F87171" if ds < 0 else None))
+            set_cell(self.pb_tbl, i, 6, f"{db:+.2f}" if db else "—", align_right=True, color="#4ADE80" if db > 0 else ("#F87171" if db < 0 else None))
+            set_cell(self.pb_tbl, i, 7, fmt_inr(e.get("running_cash") or 0), align_right=True, bold=True)
+            set_cell(self.pb_tbl, i, 8, fmt_inr(e.get("running_safe") or 0), align_right=True, bold=True)
+            set_cell(self.pb_tbl, i, 9, fmt_inr(e.get("running_bank") or 0), align_right=True, bold=True)
 
     def _sync_ledger(self):
         sid = load_config().get("active_store_id")
@@ -1142,7 +1457,7 @@ class FinanceModule(QWidget):
         fl = QFormLayout(dlg)
         fl.setContentsMargins(20, 18, 20, 18)
         desc_in = QLineEdit()
-        desc_in.setPlaceholderText("e.g. Owner capital deposit")
+        desc_in.setPlaceholderText("e.g. Owner capital contribution")
         dr_cb = QComboBox(); cr_cb = QComboBox()
         for a in self._coa_list:
             label = f"{a['code']} · {a['name']}"
@@ -1239,15 +1554,17 @@ class FinanceModule(QWidget):
             set_cell(self.exp_tbl, i, 9, r.get("notes") or "")
 
     def _add_expense_category(self):
-        name, ok = prompt_text(self, "Add Expense Category", "Category name (e.g. Shop Rent, Staff Tea, Transport):")
+        name, ok = prompt_text(self, "Add Expense Category", "Category name (e.g. Store Rent, Utilities, Logistics):")
         if not ok or not name.strip():
             return
+        clean = name.strip()
+        code = re.sub(r"[^A-Z0-9]+", "_", clean.upper()).strip("_")[:40] or "CUSTOM_EXP"
         run_async(
             api.post,
-            on_success=lambda _: (show_info(self, "Added", f"Category '{name.strip()}' added."), self.on_show()),
+            on_success=lambda _: (show_info(self, "Added", f"Category '{clean}' added."), self.on_show()),
             on_error=lambda m: show_error(self, "Failed", m),
             path="/admin/expense-categories/",
-            json_body={"name": name.strip()},
+            json_body={"name": clean, "code": code},
         )
 
     def _edit_expense(self):
@@ -1335,7 +1652,7 @@ class FinanceModule(QWidget):
         self.shift_tx_tbl.setRowCount(len(txs))
         for i, tx in enumerate(txs):
             tt = str(tx.get("transaction_type") or "")
-            set_cell(self.shift_tx_tbl, i, 0, str(tx.get("timestamp") or tx.get("created_at") or "")[:16].replace("T", " "))
+            set_cell(self.shift_tx_tbl, i, 0, _fmt_local_dt(tx.get("timestamp") or tx.get("created_at")))
             set_cell(self.shift_tx_tbl, i, 1, tt.replace("_", " "), bold=True, color="#15803D" if tt == "CASH_IN" else "#DC2626")
             set_cell(self.shift_tx_tbl, i, 2, str(tx.get("purpose_category") or "—").replace("_", " ").title())
             set_cell(self.shift_tx_tbl, i, 3, tx.get("payee_name") or "—")
@@ -1355,7 +1672,7 @@ class FinanceModule(QWidget):
             m = self._active_shift.get("live_metrics") or {}
             cashier = self._active_shift.get("cashier_name") or "Cashier"
             ctr = self._active_shift.get("counter_name") or "Counter 1"
-            opened = str(self._active_shift.get("opening_time") or "")[:16].replace("T", " ")
+            opened = _fmt_local_dt(self._active_shift.get("opening_time"))
             extra = f"  ·  {open_cnt} Open Drawers" if open_cnt > 1 else ""
             self.shift_lbl.setText(f"Active Shift #{self._active_shift.get('id')} ({ctr})  ·  {cashier}  ·  Opened {opened}{extra}")
             self.sm_open.setText(f"Opening: {fmt_inr(m.get('opening_float', self._active_shift.get('opening_float', 0)))}")
@@ -1396,8 +1713,8 @@ class FinanceModule(QWidget):
             set_cell(self.shift_tbl, i, 0, f"#{s.get('id')}", bold=True)
             set_cell(self.shift_tbl, i, 1, s.get("counter_name") or "Counter 1", bold=True)
             set_cell(self.shift_tbl, i, 2, s.get("cashier_name") or "—")
-            set_cell(self.shift_tbl, i, 3, str(s.get("opening_time") or "")[:16].replace("T", " "))
-            set_cell(self.shift_tbl, i, 4, str(s.get("closing_time") or "—")[:16].replace("T", " "))
+            set_cell(self.shift_tbl, i, 3, _fmt_local_dt(s.get("opening_time")))
+            set_cell(self.shift_tbl, i, 4, _fmt_local_dt(s.get("closing_time")) if s.get("closing_time") else "—")
             set_cell(self.shift_tbl, i, 5, fmt_inr(s.get("opening_float") or 0), align_right=True)
             set_cell(self.shift_tbl, i, 6, fmt_inr(m.get("cash_sales") or 0), align_right=True)
             set_cell(self.shift_tbl, i, 7, fmt_inr(exp or 0), align_right=True)
@@ -1456,6 +1773,16 @@ class FinanceModule(QWidget):
         if ShiftCashTxDialog(self, self._active_shift).exec():
             self.on_show()
 
+    def _safe_drop_action(self):
+        # Cashiers/Supervisors record Safe Drop through their active shift drawer; Finance Managers can also use Transfers directly
+        if self._active_shift and not self._is_finance_mgr:
+            if ShiftCashTxDialog(self, self._active_shift, default_type="CASH_OUT", default_purpose="SAFE_DROP_LOCKER").exec():
+                self.on_show()
+        elif not self._is_finance_mgr:
+            show_info(self, "No Active Shift", "Open a cash register shift first to record a Safe Drop.")
+        else:
+            self._add_transfer("SAFE_DROP")
+
     def _close_shift(self):
         if not self._active_shift:
             return
@@ -1487,17 +1814,20 @@ class FinanceModule(QWidget):
             "Shift Closed",
             f"Expected: {fmt_inr(exp)}\nCounted:  {fmt_inr(act)}\nVariance: {status_txt}",
         )
-        run_async(print_shift_report_direct, on_success=lambda _: None, on_error=lambda _: None, shift=sh, report_type="Z-REPORT")
+        run_async(print_shift_report_direct, on_success=lambda _: None, on_error=lambda _: None, shift_data=sh, report_type="Z-REPORT")
         self.on_show()
 
     def _print_z(self):
-        sh = self._active_shift or {}
-        rtype = "X-REPORT" if (sh and sh.get("status") == "OPEN") else "Z-REPORT"
+        sh = self._selected_shift or self._active_shift or {}
+        if not sh or not sh.get("id"):
+            show_info(self, "No Shift Selected", "Open a shift or click any shift row in the table above to print its X/Z report.")
+            return
+        rtype = "X-REPORT" if sh.get("status") == "OPEN" else "Z-REPORT"
         run_async(
             print_shift_report_direct,
             on_success=lambda res: show_info(self, rtype, res[1]) if res[0] else show_error(self, rtype, res[1]),
             on_error=lambda m: show_error(self, rtype, m),
-            shift=sh,
+            shift_data=sh,
             report_type=rtype,
         )
 
@@ -1534,7 +1864,12 @@ class FinanceModule(QWidget):
             f"background: {'rgba(22,163,74,0.16)' if locked else 'rgba(217,119,6,0.14)'}; padding: 4px 10px; border-radius: 9px;"
         )
         self.lock_btn.setEnabled(not locked)
+        self.unlock_btn.setVisible(locked and self._is_admin)
+        self.edit_open_btn.setEnabled(not locked)
         self.rc_save_btn.setEnabled(not locked)
+        self.rc_act_cash.setEnabled(not locked)
+        self.rc_act_bank.setEnabled(not locked)
+        self.rc_notes_in.setEnabled(not locked)
 
         inflows = float(r.get("total_inflows") or 0)
         outflows = float(r.get("total_outflows") or 0)
@@ -1603,14 +1938,22 @@ class FinanceModule(QWidget):
 
         self.rc_exp_cash.setText(f"Expected Closing Cash (System): {fmt_inr(r.get('expected_closing_cash') or 0)}")
         self.rc_exp_bank.setText(f"Expected Closing Bank (System): {fmt_inr(r.get('expected_closing_bank') or 0)}")
+        has_act_cash = r.get("actual_closing_cash") is not None
+        has_act_bank = r.get("actual_closing_bank") is not None
         self.rc_act_cash.blockSignals(True)
         self.rc_act_bank.blockSignals(True)
-        self.rc_act_cash.setValue(float(r.get("actual_closing_cash") if r.get("actual_closing_cash") is not None else (r.get("expected_closing_cash") or 0)))
-        self.rc_act_bank.setValue(float(r.get("actual_closing_bank") if r.get("actual_closing_bank") is not None else (r.get("expected_closing_bank") or 0)))
+        self.rc_act_cash.setValue(float(r["actual_closing_cash"]) if has_act_cash else 0.0)
+        self.rc_act_bank.setValue(float(r["actual_closing_bank"]) if has_act_bank else 0.0)
         self.rc_act_cash.blockSignals(False)
         self.rc_act_bank.blockSignals(False)
         self.rc_notes_in.setText(str(r.get("audit_notes") or ""))
-        self._update_recon_variances()
+        if not has_act_cash or not has_act_bank:
+            self.rc_var_cash.setText("Cash Variance: Pending Physical Count" if not has_act_cash else f"Cash Variance: {float(r['actual_closing_cash']) - float(r.get('expected_closing_cash') or 0):+.2f}")
+            self.rc_var_cash.setStyleSheet("font-size: 12px; font-weight: 700; color: #D97706;")
+            self.rc_var_bank.setText("Bank Variance: Pending Statement Entry" if not has_act_bank else f"Bank Variance: {float(r['actual_closing_bank']) - float(r.get('expected_closing_bank') or 0):+.2f}")
+            self.rc_var_bank.setStyleSheet("font-size: 12px; font-weight: 700; color: #D97706;")
+        else:
+            self._update_recon_variances()
 
         if r.get("id"):
             run_async(api.get, on_success=self._on_recon_checklist, on_error=lambda _: None, path=f"/admin/monthly-reconciliations/{r['id']}/checklist/")
@@ -1618,10 +1961,19 @@ class FinanceModule(QWidget):
     def _on_recon_checklist(self, data):
         if not isinstance(data, dict):
             return
-        items = data.get("items") or []
-        if items:
-            txt = "   •   ".join(f"{it.get('label')}: {'✓' if it.get('ok') else it.get('detail') or 'Pending'}" for it in items)
-            self.rc_check_lbl.setText(txt)
+        open_sh = int(data.get("open_pos_shifts") or 0)
+        pend_exp = int(data.get("pending_expenses_count") or 0)
+        pend_amt = float(data.get("pending_expenses_amount") or 0)
+        counts_ok = bool(data.get("physical_counts_entered"))
+        ready = bool(data.get("ready_to_lock"))
+        parts = [
+            f"Open Shifts: {'✓ 0' if open_sh == 0 else f'⚠ {open_sh} open'}",
+            f"Pending Expenses: {'✓ 0' if pend_exp == 0 else f'⚠ {pend_exp} ({fmt_inr(pend_amt)})'}",
+            f"Physical Counts: {'✓ Entered' if counts_ok else 'Pending'}",
+            f"Audit Lock: {'✓ Ready to Lock' if ready else 'Complete checks above'}",
+        ]
+        self.rc_check_lbl.setText("   •   ".join(parts))
+        self.rc_check_lbl.setStyleSheet(f"font-size: 11.5px; font-weight: 600; color: {'#4ADE80' if ready else '#FBBF24'};")
 
     def _update_recon_variances(self):
         if not self._recon:
@@ -1653,10 +2005,10 @@ class FinanceModule(QWidget):
         fl.addRow(br)
         if dlg.exec():
             run_async(
-                api.patch,
+                api.post,
                 on_success=lambda d: (show_info(self, "Updated", "Opening balances saved."), self._on_recon(d)),
                 on_error=lambda m: show_error(self, "Failed", m),
-                path=f"/admin/monthly-reconciliations/{self._recon['id']}/",
+                path=f"/admin/monthly-reconciliations/{self._recon['id']}/save_physical_counts/",
                 json_body={"opening_cash_drawer": float(oc.value()), "opening_bank_balance": float(ob.value())},
             )
 
@@ -1704,6 +2056,8 @@ class FinanceModule(QWidget):
         if not self._recon or not self._recon.get("id"):
             show_info(self, "Load First", "Click 'Recalculate' first.")
             return
+        if not confirm(self, "Lock Month-End Audit", f"Lock {self._recon.get('period')} audit? No expenses, transfers, payroll, or shifts can be modified in this month while locked."):
+            return
         run_async(
             api.post,
             on_success=lambda d: (show_info(self, "Month Locked", "Month-end audit locked successfully."), self._on_recon(d)),
@@ -1714,6 +2068,19 @@ class FinanceModule(QWidget):
                 "actual_closing_bank": float(self.rc_act_bank.value()),
                 "audit_notes": self.rc_notes_in.text().strip(),
             },
+        )
+
+    def _unlock_month(self):
+        if not self._recon or not self._recon.get("id"):
+            return
+        if not confirm(self, "Unlock Month", f"Unlock {self._recon.get('period')} audit for corrections? This action is recorded in Audit Logs."):
+            return
+        run_async(
+            api.post,
+            on_success=lambda d: (show_info(self, "Month Unlocked", "Month unlocked for adjustments."), self._on_recon(d)),
+            on_error=lambda m: show_error(self, "Unlock Failed", m),
+            path=f"/admin/monthly-reconciliations/{self._recon['id']}/unlock_month/",
+            json_body={},
         )
 
     def _add_expense(self):
@@ -1728,6 +2095,79 @@ class FinanceModule(QWidget):
         if PayrollDialog(self, self._staff).exec():
             self.on_show()
 
+    def _on_freight(self, data):
+        rows = unwrap_list(data)
+        self.freight_tbl.setRowCount(len(rows))
+        for i, r in enumerate(rows):
+            set_cell(self.freight_tbl, i, 0, str(r.get("trip_date") or r.get("created_at") or "")[:10])
+            set_cell(self.freight_tbl, i, 1, r.get("vehicle_type") or r.get("carrier_name") or "Tempo / Van", bold=True)
+            set_cell(self.freight_tbl, i, 2, r.get("route_description") or r.get("description") or "Inbound Goods")
+            set_cell(self.freight_tbl, i, 3, str(r.get("payment_mode") or "CASH").upper())
+            set_cell(self.freight_tbl, i, 4, fmt_inr(r.get("amount") or 0), align_right=True, bold=True)
+            set_cell(self.freight_tbl, i, 5, r.get("notes") or "")
+
+    def _add_freight_expense(self):
+        from datetime import date as _d
+        dlg = FreeDialog(self)
+        dlg.setWindowTitle("Log Inbound Freight / Transport Expense")
+        dlg.setFixedWidth(440)
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(10)
+        form = QFormLayout()
+        desc_in = QLineEdit(); desc_in.setPlaceholderText("e.g. Wholesale market tempo delivery")
+        veh_in = QLineEdit("Tempo / Auto")
+        amt_in = QDoubleSpinBox(); amt_in.setRange(1.0, 999999.0); amt_in.setPrefix("₹ "); amt_in.setValue(250.0)
+        mode_cb = QComboBox()
+        for code, lbl in (("CASH", "Cash (Drawer)"), ("STORE_SAFE", "Store Safe"), ("UPI", "UPI"), ("BANK", "Bank Transfer")):
+            mode_cb.addItem(lbl, code)
+        notes_in = QLineEdit()
+        form.addRow("Route / Description *:", desc_in)
+        form.addRow("Vehicle / Carrier:", veh_in)
+        form.addRow("Amount *:", amt_in)
+        form.addRow("Paid From:", mode_cb)
+        form.addRow("Notes:", notes_in)
+        lay.addLayout(form)
+        br = QHBoxLayout(); br.addStretch()
+        br.addWidget(make_btn("Cancel", "", dlg.reject))
+        sb = make_btn("Save Freight", "PrimaryBtn", lambda: _save_f())
+        br.addWidget(sb)
+        lay.addLayout(br)
+
+        def _save_f():
+            if not desc_in.text().strip():
+                show_error(dlg, "Validation", "Description is required.")
+                return
+            sb.setEnabled(False)
+            payload = {
+                "store": load_config().get("active_store_id"),
+                "trip_date": _d.today().isoformat(),
+                "route_description": desc_in.text().strip(),
+                "vehicle_type": veh_in.text().strip() or "Tempo",
+                "amount": round(amt_in.value(), 2),
+                "payment_mode": mode_cb.currentData(),
+                "notes": notes_in.text().strip(),
+            }
+            run_async(
+                api.post,
+                on_success=lambda _: (show_info(dlg, "Saved", "Inbound freight expense recorded."), dlg.accept(), self.on_show()),
+                on_error=lambda m: (sb.setEnabled(True), show_error(dlg, "Save Failed", m)),
+                path="/admin/transport-expenses/",
+                json_body=payload,
+            )
+
+        dlg.exec()
+
+    def _print_shift_a4(self):
+        from ..document_printer import open_shift_report_dialog
+        sh = self._selected_shift() if hasattr(self, "_selected_shift") else None
+        if not sh:
+            sh = getattr(self, "_cur_shift", None)
+        if not isinstance(sh, dict):
+            show_info(self, "Select Shift", "Select a shift row or open a shift first.")
+            return
+        open_shift_report_dialog(sh, store=load_config().get("active_store"), parent=self)
+
     def _print_statement(self):
         from PySide6.QtWidgets import QTableWidget
         from ..document_printer import open_report_statement_dialog
@@ -1735,7 +2175,16 @@ class FinanceModule(QWidget):
         cur_idx = self.tabs.currentIndex()
         tab_title = self.tabs.tabText(cur_idx).replace("&&", "&") or "Financial Statement"
         cur_w = self.tabs.currentWidget()
-        tbl = cur_w.findChild(QTableWidget) if cur_w is not None else None
+
+        # Detect active sub-tab inside Double-Entry Books!
+        sub_tab = cur_w.findChild(QTabWidget) if cur_w is not None else None
+        if sub_tab is not None:
+            sub_idx = sub_tab.currentIndex()
+            sub_title = sub_tab.tabText(sub_idx).replace("&&", "&").split("(")[0].strip()
+            tab_title = f"{tab_title} — {sub_title}"
+            tbl = sub_tab.currentWidget() if isinstance(sub_tab.currentWidget(), QTableWidget) else sub_tab.currentWidget().findChild(QTableWidget)
+        else:
+            tbl = cur_w.findChild(QTableWidget) if cur_w is not None else None
 
         columns: list[str] = []
         rows: list[list[str]] = []
@@ -1752,6 +2201,13 @@ class FinanceModule(QWidget):
                     (tbl.item(r, c).text() if tbl.item(r, c) else "")
                     for c in vis_cols
                 ])
+        elif self._recon:
+            # Monthly Close structured summary when printing Monthly Close tab
+            columns = ["Audit Line", "Amount"]
+            for pairs in (self.rc_start, self.rc_in, self.rc_out, self.rc_nw, self.rc_pl, self.rc_sh, self.rc_pnl):
+                for kl, vl in pairs:
+                    if kl.text().strip():
+                        rows.append([kl.text().strip(), vl.text().strip()])
 
         summary_cards = []
         for attr, lbl in (

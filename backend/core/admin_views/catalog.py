@@ -42,10 +42,11 @@ class AdminBrandViewSet(viewsets.ModelViewSet):
         return [IsCentralCatalogManagerOrReadOnly()]
 
     def create(self, request, *args, **kwargs):
+        from core.utils.tenant_scope import filter_queryset_by_tenant
         name = str(request.data.get('name') or '').strip()
         if not name:
             return Response({'error': 'Brand name is required.'}, status=status.HTTP_400_BAD_REQUEST)
-        existing = Brand.objects.filter(name__iexact=name).first()
+        existing = filter_queryset_by_tenant(Brand.objects.filter(name__iexact=name), request).first()
         if existing:
             data = self.get_serializer(existing).data
             data['already_existed'] = True
@@ -162,7 +163,8 @@ class AdminCategoryViewSet(viewsets.ModelViewSet):
         if err:
             return err
 
-        existing = Category.objects.filter(name__iexact=name, parent=parent_obj).first()
+        from core.utils.tenant_scope import filter_queryset_by_tenant
+        existing = filter_queryset_by_tenant(Category.objects.filter(name__iexact=name, parent=parent_obj), request).first()
         if existing:
             data = self.get_serializer(existing).data
             data['already_existed'] = True
@@ -297,12 +299,14 @@ class AdminCollectionViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         from rest_framework.exceptions import PermissionDenied
+        from core.utils.tenant_scope import filter_queryset_by_tenant
         sid, err = resolve_authorized_store_id(self.request, allow_global_for_admin=True)
         if err:
             raise PermissionDenied(detail=err.data.get('error', 'Unauthorized store access.'))
+        qs = filter_queryset_by_tenant(Collection.objects.all(), self.request, field='store__tenant_id')
         if sid:
-            return Collection.objects.filter(store_id=sid).order_by('-id')
-        return Collection.objects.all().order_by('-id')
+            return qs.filter(store_id=sid).order_by('-id')
+        return qs.order_by('-id')
 
     def perform_create(self, serializer):
         from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -321,12 +325,14 @@ class AdminBannerViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         from rest_framework.exceptions import PermissionDenied
+        from core.utils.tenant_scope import filter_queryset_by_tenant
         sid, err = resolve_authorized_store_id(self.request, allow_global_for_admin=True)
         if err:
             raise PermissionDenied(detail=err.data.get('error', 'Unauthorized store access.'))
+        qs = filter_queryset_by_tenant(Banner.objects.all(), self.request, field='store__tenant_id')
         if sid:
-            return Banner.objects.filter(store_id=sid).order_by('order', '-created_at')
-        return Banner.objects.all().order_by('order', '-created_at')
+            return qs.filter(store_id=sid).order_by('order', '-created_at')
+        return qs.order_by('order', '-created_at')
 
     def perform_create(self, serializer):
         from rest_framework.exceptions import PermissionDenied

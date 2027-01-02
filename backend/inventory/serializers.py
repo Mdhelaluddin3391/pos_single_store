@@ -30,7 +30,9 @@ class InventorySerializer(serializers.ModelSerializer):
 
 
 class StockMovementSerializer(serializers.ModelSerializer):
-    product_name = serializers.CharField(source='product.name', read_only=True)
+    product_name = serializers.CharField(source='inventory.product.name', read_only=True, default='')
+    barcode = serializers.CharField(source='inventory.product.barcode', read_only=True, default='')
+    bin_barcode = serializers.CharField(source='inventory.bin.barcode', read_only=True, default='')
     created_at = serializers.DateTimeField(source='timestamp', read_only=True)
 
     class Meta:

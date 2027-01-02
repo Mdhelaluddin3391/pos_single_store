@@ -24,11 +24,6 @@ export function createAuthApi({ storeApi, setCachedToken, invalidateCache }) {
       const res = await storeApi.get('/auth/me/');
       return res.data;
     },
-    switchStore: async (storeId) => {
-      invalidateCache();
-      const res = await storeApi.post('/auth/switch-store/', { store_id: storeId });
-      return res.data;
-    },
   };
 }
 

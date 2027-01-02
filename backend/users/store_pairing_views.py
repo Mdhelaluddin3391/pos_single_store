@@ -404,8 +404,8 @@ class StoreAppPairLoginView(APIView):
             'role': role,
             'counter_name': counter_name,
             'counter_slug': counter_slug,
-            'terminal_id': str(payload.get('terminal_id') or '').strip().upper(),
-            'session_id': str(payload.get('session_id') or '').strip(),
+            'terminal_id': str(record.get('terminal_id') or '').strip().upper(),
+            'session_id': str(record.get('session_id') or '').strip(),
             'cashier_id': user.id,
             'cashier_name': (user.name or user.email or '').strip(),
             'paired_at': timezone.now().isoformat(),
@@ -651,6 +651,9 @@ class CloseTerminalSessionView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
+        role = str(getattr(request.user, 'role', '') or '').upper()
+        if not (getattr(request.user, 'is_superuser', False) or role in ALLOWED_STORE_APP_ROLES or _is_pair_manager(request.user)):
+            return Response({'error': 'Permission denied.'}, status=status.HTTP_403_FORBIDDEN)
         store_id, err = resolve_authorized_store_id(request, raw_store_id=request.data.get('store_id'))
         if err:
             return err

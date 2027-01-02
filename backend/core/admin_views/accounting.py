@@ -33,8 +33,21 @@ from core.accounting_services import (
     sync_store_expense_to_shift,
     sync_transfer_to_shift,
 )
-from core.accounting_services.passbook import allocate_amount_for_channel, expense_channel_weight
-from core.accounting_services.shifts import remove_expense_shift_tx, remove_transfer_shift_tx
+from core.accounting_services.passbook import (
+    ONLINE_ORDER_PAYMENT_KEYS,
+    SAFE_EXPENSE_MODES,
+    allocate_amount_for_channel,
+    compute_opening_safe_balance,
+    expense_channel_weight,
+)
+from core.accounting_services.shifts import (
+    remove_expense_shift_tx,
+    remove_transfer_shift_tx,
+    remove_transport_shift_tx,
+    sync_transport_expense_to_shift,
+)
+from core.utils.audit import record_audit_log
+from core.utils.security import sanitize_csv_row
 from core.admin_serializers import (
     AdminTransportExpenseSerializer,
     CashBankTransferSerializer,
@@ -128,7 +141,8 @@ class AdminTransportExpenseViewSet(viewsets.ModelViewSet):
             _ensure_month_unlocked(store, tdate.strftime('%Y-%m'), "record transport expenses")
 
         user = self.request.user if getattr(self.request.user, 'is_authenticated', False) else None
-        serializer.save(store=store, created_by=user)
+        exp = serializer.save(store=store, created_by=user)
+        sync_transport_expense_to_shift(exp, user=user)
 
     def perform_update(self, serializer):
         instance = self.get_object()
@@ -137,11 +151,13 @@ class AdminTransportExpenseViewSet(viewsets.ModelViewSet):
         new_date = serializer.validated_data.get('trip_date') or instance.trip_date
         if new_date and new_date.strftime('%Y-%m') != (instance.trip_date.strftime('%Y-%m') if instance.trip_date else ''):
             _ensure_month_unlocked(instance.store, new_date.strftime('%Y-%m'), "move transport expenses into a locked month")
-        serializer.save()
+        exp = serializer.save()
+        sync_transport_expense_to_shift(exp, user=self.request.user)
 
     def perform_destroy(self, instance):
         if instance.trip_date:
             _ensure_month_unlocked(instance.store, instance.trip_date.strftime('%Y-%m'), "delete transport expenses")
+        remove_transport_shift_tx(instance)
         instance.delete()
 
     @action(detail=False, methods=['get'])
@@ -193,7 +209,7 @@ class AdminTransportExpenseViewSet(viewsets.ModelViewSet):
         ])
 
         for exp in qs:
-            writer.writerow([
+            writer.writerow(sanitize_csv_row([
                 exp.id,
                 exp.trip_date.strftime('%Y-%m-%d') if exp.trip_date else '',
                 exp.store.name if exp.store else '',
@@ -206,8 +222,8 @@ class AdminTransportExpenseViewSet(viewsets.ModelViewSet):
                 exp.receipt_number or '',
                 exp.notes or '',
                 exp.created_by.name or exp.created_by.phone if exp.created_by else 'System',
-                exp.created_at.strftime('%Y-%m-%d %H:%M') if exp.created_at else ''
-            ])
+                timezone.localtime(exp.created_at).strftime('%Y-%m-%d %H:%M') if exp.created_at else ''
+            ]))
 
         return response
 
@@ -238,8 +254,25 @@ class AdminExpenseCategoryViewSet(viewsets.ModelViewSet):
         return qs
 
     def perform_create(self, serializer):
+        import re
         from core.utils.tenant_scope import resolve_create_tenant
-        serializer.save(tenant=resolve_create_tenant(self.request))
+        tenant = resolve_create_tenant(self.request)
+        code = str(serializer.validated_data.get('code') or '').strip().upper()
+        if not code:
+            raw_name = str(serializer.validated_data.get('name') or 'CUSTOM').strip().upper()
+            code = re.sub(r'[^A-Z0-9]+', '_', raw_name).strip('_')[:40] or 'CUSTOM'
+            base = code
+            n = 1
+            while ExpenseCategory.objects.filter(tenant=tenant, code=code).exists():
+                n += 1
+                code = f"{base[:36]}_{n}"
+        serializer.save(tenant=tenant, code=code)
+
+    def perform_update(self, serializer):
+        from rest_framework.exceptions import PermissionDenied
+        if serializer.instance.is_system_default and not is_global_admin(self.request.user):
+            raise PermissionDenied('System default expense categories cannot be modified by store users.')
+        serializer.save()
 
     def destroy(self, request, *args, **kwargs):
         cat = self.get_object()
@@ -457,7 +490,7 @@ class AdminStoreExpenseViewSet(viewsets.ModelViewSet):
                     if exp.due_date and exp.due_date < today:
                         overdue_count += 1
                         overdue_amount_d += rem_w
-                if exp.payment_mode in ('CASH', 'PETTY_CASH'):
+                if exp.payment_mode in ('CASH', 'CASH_DRAWER', 'STORE_SAFE', 'PETTY_CASH', 'STAFF_PAID'):
                     cash_paid_d += w_paid
                 elif exp.payment_mode in ('BANK_TRANSFER', 'UPI', 'CARD', 'CHEQUE'):
                     bank_paid_d += w_paid
@@ -526,7 +559,7 @@ class AdminStoreExpenseViewSet(viewsets.ModelViewSet):
         overdue_count = overdue_qs.count()
         overdue_agg = overdue_qs.aggregate(a=Sum('amount'), p=Sum('paid_amount'))
         overdue_amount = max(0.0, round(float(overdue_agg['a'] or 0) - float(overdue_agg['p'] or 0), 2))
-        cash_paid_total = float(qs.filter(payment_mode__in=['CASH', 'PETTY_CASH']).aggregate(p=Sum('paid_amount'))['p'] or 0)
+        cash_paid_total = float(qs.filter(payment_mode__in=['CASH', 'CASH_DRAWER', 'STORE_SAFE', 'PETTY_CASH', 'STAFF_PAID']).aggregate(p=Sum('paid_amount'))['p'] or 0)
         bank_paid_total = float(qs.filter(payment_mode__in=['BANK_TRANSFER', 'UPI', 'CARD', 'CHEQUE']).aggregate(p=Sum('paid_amount'))['p'] or 0)
         staff_payroll_total = float(qs.filter(category__code='STAFF_PAYROLL').aggregate(a=Sum('amount'))['a'] or 0)
         delta_pct = round(((total_amount - prev_total) / prev_total) * 100, 1) if prev_total > 0 else None
@@ -625,7 +658,7 @@ class AdminStoreExpenseViewSet(viewsets.ModelViewSet):
         ])
         for e in qs:
             pending = max(Decimal('0.00'), (e.amount or Decimal('0.00')) - (e.paid_amount or Decimal('0.00')))
-            writer.writerow([
+            writer.writerow(sanitize_csv_row([
                 e.id, e.billing_period,
                 e.expense_date.isoformat() if e.expense_date else '',
                 e.due_date.isoformat() if e.due_date else '',
@@ -638,7 +671,7 @@ class AdminStoreExpenseViewSet(viewsets.ModelViewSet):
                 e.payment_status, e.payment_mode,
                 (e.created_by.name or e.created_by.phone) if e.created_by else 'System',
                 (e.notes or '').replace('\n', ' '),
-            ])
+            ]))
         return response
 
 
@@ -895,6 +928,21 @@ class AdminMonthlyAccountReconciliationViewSet(viewsets.ModelViewSet):
         recon.audited_by = request.user if getattr(request.user, 'is_authenticated', False) else None
         recon.audited_at = timezone.now()
         recon.save()
+        record_audit_log(
+            action='MONTH_RECON_LOCK',
+            summary=f'Locked monthly reconciliation {recon.period} ({recon.channel})',
+            request=request,
+            store=recon.store,
+            target_model='MonthlyAccountReconciliation',
+            target_id=str(recon.id),
+            changes={
+                'period': recon.period,
+                'channel': recon.channel,
+                'actual_closing_cash': float(recon.actual_closing_cash or 0),
+                'actual_closing_bank': float(recon.actual_closing_bank or 0),
+                'total_variance': float(recon.total_variance or 0),
+            },
+        )
         return Response(MonthlyAccountReconciliationSerializer(recon, context={'request': request}).data)
 
     @action(detail=True, methods=['post'], permission_classes=[IsSuperAdminOrAdmin])
@@ -924,6 +972,15 @@ class AdminMonthlyAccountReconciliationViewSet(viewsets.ModelViewSet):
         recon.save()
         self._calculate_live_figures(recon)
         recon.refresh_from_db()
+        record_audit_log(
+            action='MONTH_RECON_UNLOCK',
+            summary=f'Unlocked monthly reconciliation {recon.period} ({recon.channel})',
+            request=request,
+            store=recon.store,
+            target_model='MonthlyAccountReconciliation',
+            target_id=str(recon.id),
+            changes={'period': recon.period, 'channel': recon.channel},
+        )
         return Response(MonthlyAccountReconciliationSerializer(recon, context={'request': request}).data)
 
     @action(detail=True, methods=['get'])
@@ -1201,8 +1258,8 @@ class AdminMonthlyAccountReconciliationViewSet(viewsets.ModelViewSet):
             op_cred = all_ledger_q.filter(type='CREDIT', created_at__lt=start_dt).aggregate(s=Sum('amount'))['s'] or Decimal('0.00')
             recon.opening_pay_later_outstanding = max(Decimal('0.00'), op_deb - op_cred)
 
-            new_udari_given = all_ledger_q.filter(type='DEBIT', created_at__gte=start_dt, created_at__lt=next_start_dt).aggregate(s=Sum('amount'))['s'] or Decimal('0.00')
-            recon.inflow_new_pay_later_given = new_udari_given
+            new_credit_granted = all_ledger_q.filter(type='DEBIT', created_at__gte=start_dt, created_at__lt=next_start_dt).aggregate(s=Sum('amount'))['s'] or Decimal('0.00')
+            recon.inflow_new_pay_later_given = new_credit_granted
 
             ledger_credits = (
                 all_ledger_q.filter(type='CREDIT', created_at__gte=start_dt, created_at__lt=next_start_dt)
@@ -1252,6 +1309,7 @@ class AdminMonthlyAccountReconciliationViewSet(viewsets.ModelViewSet):
         extra_exp = Decimal('0.00')
         other_exp = Decimal('0.00')
         exp_cash_out = Decimal('0.00')
+        exp_safe_out = Decimal('0.00')
         exp_bank_out = Decimal('0.00')
         for exp in expenses_q:
             w_amt = allocate_amount_for_channel(exp.paid_amount, exp, channel)
@@ -1272,6 +1330,8 @@ class AdminMonthlyAccountReconciliationViewSet(viewsets.ModelViewSet):
                 other_exp += w_amt
             if exp.payment_mode in ('CASH_DRAWER', 'CASH', 'PETTY_CASH', 'STAFF_PAID'):
                 exp_cash_out += w_amt
+            elif exp.payment_mode in SAFE_EXPENSE_MODES:
+                exp_safe_out += w_amt
             else:
                 exp_bank_out += w_amt
 
@@ -1395,7 +1455,18 @@ class AdminMonthlyAccountReconciliationViewSet(viewsets.ModelViewSet):
             if cash_or_bank_ref <= Decimal('0.00'):
                 continue
             pm = (getattr(order_ret_objs[oid], 'payment_method', '') or '').upper()
-            if any(k in pm for k in ['UPI', 'CARD', 'ONLINE', 'RAZORPAY', 'NET_BANKING', 'NETBANKING', 'BANK_TRANSFER', 'NEFT', 'IMPS', 'RTGS', 'CHEQUE', 'GIFT_CARD']):
+            if pm in ('MIXED', 'SPLIT'):
+                pays = list(OrderPayment.objects.filter(order_id=oid))
+                c_part = sum(Decimal(str(p.amount or 0)) for p in pays if (p.payment_method or '').upper() in ('CASH', 'COD'))
+                b_part = sum(Decimal(str(p.amount or 0)) for p in pays if any(k in (p.payment_method or '').upper() for k in ONLINE_ORDER_PAYMENT_KEYS))
+                denom = c_part + b_part
+                if denom > Decimal('0.00'):
+                    c_ref = (cash_or_bank_ref * c_part / denom).quantize(Decimal('0.01'))
+                    refund_cash += c_ref
+                    refund_bank += (cash_or_bank_ref - c_ref)
+                else:
+                    refund_cash += cash_or_bank_ref
+            elif any(k in pm for k in ONLINE_ORDER_PAYMENT_KEYS):
                 refund_bank += cash_or_bank_ref
             elif pm in ('CASH', 'COD'):
                 refund_cash += cash_or_bank_ref
@@ -1416,16 +1487,24 @@ class AdminMonthlyAccountReconciliationViewSet(viewsets.ModelViewSet):
         recon.total_opex_outflows = total_opex
         recon.total_outflows = total_opex + stock_purchases_val + total_refund_outflow
 
-        # 4. Inventory Valuation Map for Damaged / Expired / Shortage & Closing Stock Asset
+        # 4. Inventory Valuation Map (strictly store/tenant-scoped to avoid global table OOM scans)
         from inventory.models import Inventory, InventoryBatch, InboundLog, StockMovement, CycleCount, CycleCountItem
         from catalog.models import Product
         batch_price_map = {}
-        for b in InventoryBatch.objects.filter(purchase_price__gt=0).order_by('id').values('product_id', 'purchase_price'):
+        ib_qs = InventoryBatch.objects.filter(purchase_price__gt=0)
+        inb_qs = InboundLog.objects.filter(per_piece_price__gt=0)
+        prod_qs = Product.objects.filter(mrp__gt=0)
+        if store:
+            ib_qs = ib_qs.filter(Q(store=store) | Q(inventories__store=store)).distinct()
+            inb_qs = inb_qs.filter(store=store)
+            if store.tenant_id:
+                prod_qs = prod_qs.filter(Q(tenant_id=store.tenant_id) | Q(tenant__isnull=True))
+        for b in ib_qs.order_by('id').values('product_id', 'purchase_price'):
             batch_price_map[b['product_id']] = Decimal(str(b['purchase_price']))
-        for inb in InboundLog.objects.filter(per_piece_price__gt=0).order_by('id').values('product_id', 'per_piece_price'):
+        for inb in inb_qs.order_by('id').values('product_id', 'per_piece_price'):
             if inb['product_id'] not in batch_price_map:
                 batch_price_map[inb['product_id']] = Decimal(str(inb['per_piece_price']))
-        for p in Product.objects.filter(mrp__gt=0).values('id', 'mrp'):
+        for p in prod_qs.values('id', 'mrp'):
             if p['id'] not in batch_price_map:
                 batch_price_map[p['id']] = Decimal(str(p['mrp'])) * Decimal('0.70')
 
@@ -1560,9 +1639,10 @@ class AdminMonthlyAccountReconciliationViewSet(viewsets.ModelViewSet):
             - tr_totals.get('bank_to_safe', Decimal('0.00'))
             - tr_totals['owner_drawings_bank']
         )
-        # 3-Tier Treasury: Safe Drops remain liquid business cash inside Store Safe until deposited to Bank!
-        safe_net = tr_totals.get('safe_net_change', Decimal('0.00'))
-        recon.expected_total_closing = recon.expected_closing_cash + safe_net + recon.expected_closing_bank
+        # 3-Tier Treasury: Opening Safe + Month Safe Net - Safe Expenses remain liquid business cash in Store Safe!
+        opening_safe = compute_opening_safe_balance(store, start_dt.date(), channel=channel)
+        safe_closing = opening_safe + tr_totals.get('safe_net_change', Decimal('0.00')) - exp_safe_out
+        recon.expected_total_closing = recon.expected_closing_cash + safe_closing + recon.expected_closing_bank
 
         if recon.actual_closing_cash is not None and recon.actual_closing_bank is not None:
             recon.actual_total_closing = recon.actual_closing_cash + recon.actual_closing_bank
@@ -1610,7 +1690,10 @@ class AdminMonthlyAccountReconciliationViewSet(viewsets.ModelViewSet):
 
         if channel in ('CONSOLIDATED', 'POS'):
             from pos.models import PosItem
+            # Exclude linked_online_product items when Inventory was already valued above to prevent 2x double-counting!
             pos_inv_q = PosItem.objects.filter(is_active=True, stock_quantity__gt=0)
+            if channel in ('CONSOLIDATED', 'ONLINE') or is_single_pos_store:
+                pos_inv_q = pos_inv_q.filter(linked_online_product__isnull=True)
             if store:
                 pos_inv_q = pos_inv_q.filter(store=store)
             for pi in pos_inv_q.values('stock_quantity', 'purchase_cost', 'selling_price', 'mrp'):
@@ -1652,7 +1735,7 @@ class AdminMonthlyAccountReconciliationViewSet(viewsets.ModelViewSet):
 
         effective_cash = recon.actual_closing_cash if recon.actual_closing_cash is not None else recon.expected_closing_cash
         effective_bank = recon.actual_closing_bank if recon.actual_closing_bank is not None else recon.expected_closing_bank
-        effective_safe = max(Decimal('0.00'), safe_net)
+        effective_safe = max(Decimal('0.00'), safe_closing)
         recon.total_business_assets = (
             effective_cash + effective_safe + effective_bank + recon.closing_stock_asset_value + recon.closing_pay_later_outstanding
         ).quantize(Decimal('0.01'))
@@ -1679,6 +1762,15 @@ class AdminPOSShiftViewSet(viewsets.ModelViewSet):
         from orders.serializers import POSShiftSerializer
         return POSShiftSerializer
 
+    def create(self, request, *args, **kwargs):
+        return Response({'error': 'Use POST /admin/pos-shifts/open_shift/ to start a cash register shift.'}, status=status.HTTP_405_METHOD_NOT_ALLOWED)
+
+    def update(self, request, *args, **kwargs):
+        return Response({'error': 'Direct shift edits are disabled. Use add_transaction or close_shift.'}, status=status.HTTP_405_METHOD_NOT_ALLOWED)
+
+    def partial_update(self, request, *args, **kwargs):
+        return Response({'error': 'Direct shift edits are disabled. Use add_transaction or close_shift.'}, status=status.HTTP_405_METHOD_NOT_ALLOWED)
+
     def destroy(self, request, *args, **kwargs):
         user_role = getattr(request.user, 'role', '')
         if user_role not in ['ADMIN', 'CEO'] and not getattr(request.user, 'is_superuser', False):
@@ -1686,7 +1778,20 @@ class AdminPOSShiftViewSet(viewsets.ModelViewSet):
                 {"error": "Permission Denied: Cashiers and Store Managers cannot delete POS shift audit trails."},
                 status=status.HTTP_403_FORBIDDEN
             )
-        return super().destroy(request, *args, **kwargs)
+        shift = self.get_object()
+        sh_period = timezone.localtime(shift.opening_time).strftime('%Y-%m') if shift.opening_time else timezone.localtime(timezone.now()).strftime('%Y-%m')
+        _ensure_month_unlocked(shift.store, sh_period, "delete POS shifts", channel='POS')
+        sh_id, sh_store, sh_ctr = str(shift.id), shift.store, shift.counter_name
+        res = super().destroy(request, *args, **kwargs)
+        record_audit_log(
+            action='SHIFT_DELETE',
+            summary=f'Deleted POS Shift #{sh_id} ({sh_ctr or "Counter 1"})',
+            request=request,
+            store=sh_store,
+            target_model='POSShift',
+            target_id=sh_id,
+        )
+        return res
 
     def get_queryset(self):
         from rest_framework.exceptions import PermissionDenied
@@ -1808,10 +1913,10 @@ class AdminPOSShiftViewSet(viewsets.ModelViewSet):
         from orders.serializers import POSShiftSerializer
 
         shift = self.get_object()
-        local_today = timezone.localtime(timezone.now()).date()
-        _ensure_month_unlocked(shift.store, local_today.strftime('%Y-%m'), "record shift cash transactions", channel='POS')
+        shift_period = timezone.localtime(shift.opening_time).strftime('%Y-%m') if shift.opening_time else timezone.localtime(timezone.now()).strftime('%Y-%m')
+        _ensure_month_unlocked(shift.store, shift_period, "close POS shift", channel='POS')
         if getattr(request.user, 'role', '') == 'CASHIER' and shift.cashier_id and shift.cashier_id != request.user.id:
-            return Response({'error': 'Cashiers can only record transactions on their own active shift.'}, status=status.HTTP_403_FORBIDDEN)
+            return Response({'error': 'Cashiers can only close their own active shift.'}, status=status.HTTP_403_FORBIDDEN)
         if shift.status == 'CLOSED':
             return Response({'error': 'Cannot record transactions on a CLOSED shift.'}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -1936,10 +2041,10 @@ class AdminPOSShiftViewSet(viewsets.ModelViewSet):
         from orders.serializers import POSShiftSerializer
 
         shift = self.get_object()
-        local_today = timezone.localtime(timezone.now()).date()
-        _ensure_month_unlocked(shift.store, local_today.strftime('%Y-%m'), "record shift cash transactions", channel='POS')
+        shift_period = timezone.localtime(shift.opening_time).strftime('%Y-%m') if shift.opening_time else timezone.localtime(timezone.now()).strftime('%Y-%m')
+        _ensure_month_unlocked(shift.store, shift_period, "close POS shift", channel='POS')
         if getattr(request.user, 'role', '') == 'CASHIER' and shift.cashier_id and shift.cashier_id != request.user.id:
-            return Response({'error': 'Cashiers can only record transactions on their own active shift.'}, status=status.HTTP_403_FORBIDDEN)
+            return Response({'error': 'Cashiers can only close their own active shift.'}, status=status.HTTP_403_FORBIDDEN)
         if shift.status == 'CLOSED':
             return Response({'error': 'Shift is already CLOSED.'}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -1966,6 +2071,19 @@ class AdminPOSShiftViewSet(viewsets.ModelViewSet):
         shift.save()
 
         variance = actual_closing_cash - expected_cash
+        record_audit_log(
+            action='SHIFT_CLOSE',
+            summary=f'Closed POS Shift #{shift.id} ({shift.counter_name or "Counter 1"}) · Variance ₹{variance:+.2f}',
+            request=request,
+            store=shift.store,
+            target_model='POSShift',
+            target_id=str(shift.id),
+            changes={
+                'expected_closing_cash': float(expected_cash),
+                'actual_closing_cash': float(actual_closing_cash),
+                'variance': float(variance),
+            },
+        )
 
         shift.refresh_from_db()
         return Response(POSShiftSerializer(shift, context={'request': request}).data)
@@ -2136,7 +2254,10 @@ class AdminCashBankTransferViewSet(viewsets.ModelViewSet):
     def withdrawal_summary(self, request):
         """Return structured breakdown of every rupee withdrawn/moved grouped by purpose & channel."""
         qs = self.get_queryset()
-        outflow_types = ('SAFE_DROP', 'OWNER_DRAWING', 'CASH_TO_BANK', 'BANK_TO_CASH')
+        outflow_types = (
+            'SAFE_DROP', 'SAFE_TO_BANK', 'SAFE_TO_DRAWER', 'BANK_TO_SAFE',
+            'OWNER_DRAWING', 'CASH_TO_BANK', 'BANK_TO_CASH',
+        )
         by_purpose = list(
             qs.filter(transfer_type__in=outflow_types)
             .values('purpose_category', 'channel')
@@ -2189,7 +2310,9 @@ class AdminCashBankTransferViewSet(viewsets.ModelViewSet):
         account_mode = serializer.validated_data.get('account_mode', instance.account_mode)
         if ttype in ('CASH_TO_BANK', 'SAFE_DROP'):
             account_mode = 'CASH_DRAWER'
-        elif ttype == 'BANK_TO_CASH':
+        elif ttype in ('SAFE_TO_BANK', 'SAFE_TO_DRAWER'):
+            account_mode = 'STORE_SAFE'
+        elif ttype in ('BANK_TO_CASH', 'BANK_TO_SAFE'):
             account_mode = 'BANK'
         transfer = serializer.save(account_mode=account_mode)
         user = self.request.user if getattr(self.request.user, 'is_authenticated', False) else None
@@ -2239,7 +2362,11 @@ class AdminStaffPayrollViewSet(viewsets.ModelViewSet):
         period = request.query_params.get('period') or timezone.localtime(timezone.now()).strftime('%Y-%m')
         staff_qs = User.objects.filter(
             is_active=True,
-            role__in=['EMPLOYEE', 'CASHIER', 'MANAGER', 'RIDER', 'ADMIN', 'CEO'],
+            role__in=[
+                'EMPLOYEE', 'CASHIER', 'MANAGER', 'STORE_SUPERVISOR',
+                'INVENTORY_MANAGER', 'ACCOUNTANT', 'CATALOG_MANAGER',
+                'PICKER_PACKER', 'RIDER', 'ADMIN', 'CEO',
+            ],
         ).order_by('name', 'phone')
         if sid:
             staff_qs = staff_qs.filter(Q(store_id=sid) | Q(registered_stores__id=sid)).distinct()
@@ -2276,9 +2403,14 @@ class AdminStaffPayrollViewSet(viewsets.ModelViewSet):
         store = Store.objects.filter(id=sid).first() if sid else None
 
         staff_id = request.data.get('staff')
-        staff = User.objects.filter(id=staff_id).first() if staff_id else None
+        staff_qs = User.objects.filter(id=staff_id) if staff_id else User.objects.none()
+        if store is not None and not is_global_admin(request.user):
+            staff_qs = staff_qs.filter(
+                Q(tenant_id=store.tenant_id) | Q(store__tenant_id=store.tenant_id) | Q(registered_stores__tenant_id=store.tenant_id)
+            ).distinct()
+        staff = staff_qs.first()
         if not staff:
-            return Response({'error': 'Please select a valid staff member.'}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'error': 'Please select a valid staff member from your store/workspace.'}, status=status.HTTP_400_BAD_REQUEST)
 
         entry_type = (request.data.get('entry_type') or 'ADVANCE').upper()
         if entry_type not in ('ADVANCE', 'SALARY_PAYOUT'):
@@ -2459,6 +2591,3 @@ class AdminStaffPayrollViewSet(viewsets.ModelViewSet):
             if linked_exp:
                 remove_expense_shift_tx(linked_exp)
                 linked_exp.delete()
-        if instance.linked_expense_id:
-            instance.linked_expense.delete()
-        instance.delete()

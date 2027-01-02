@@ -176,7 +176,15 @@ def save_config(updates: dict) -> dict:
             cfg.update(_cfg_cache)
         cfg.update(updates)
         tmp = path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
-        tmp.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+        payload_bytes = json.dumps(cfg, indent=2).encode("utf-8")
+        if os.name == "posix":
+            fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                os.write(fd, payload_bytes)
+            finally:
+                os.close(fd)
+        else:
+            tmp.write_bytes(payload_bytes)
         last_err = None
         for _attempt in range(5):
             try:

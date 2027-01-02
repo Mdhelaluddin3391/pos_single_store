@@ -52,6 +52,7 @@ export default function PosScannerPage({ navigation, route }) {
   const setGlobalScannerMode = useSettingsStore(state => state.setScannerMode);
   const globalScanMethod = useSettingsStore(state => state.scanMethod);
   const setGlobalScanMethod = useSettingsStore(state => state.setScanMethod);
+  const isFlashlightEnabled = useSettingsStore(state => state.isFlashlightEnabled);
   const counterName = useSettingsStore(state => state.counterName) || 'Counter 1';
   const setCounterName = useSettingsStore(state => state.setCounterName);
   const dynamicCounters = useSettingsStore(state => state.counters);
@@ -77,7 +78,11 @@ export default function PosScannerPage({ navigation, route }) {
 
   const [facing, setFacing] = useState('back');
   const [zoom, setZoom] = useState(0);
-  const [torch, setTorch] = useState(false);
+  const [torch, setTorch] = useState(Boolean(isFlashlightEnabled));
+
+  useEffect(() => {
+    setTorch(Boolean(isFlashlightEnabled));
+  }, [isFlashlightEnabled]);
   const [scanStatus, setScanStatus] = useState(null); // null, 'success', 'error'
   const [errorMessage, setErrorMessage] = useState('');
   const [lastScanned, setLastScanned] = useState('');
@@ -406,7 +411,7 @@ export default function PosScannerPage({ navigation, route }) {
     scanQueueRef.current.push(cleanData);
     inFlightScansRef.current.add(cleanData);
 
-    playScanBeep();
+    try { Vibration.vibrate(20); } catch (_) {}
 
     const processNextScan = () => {
       if (isSendingScanRef.current || !scanQueueRef.current.length) return;
@@ -434,6 +439,7 @@ export default function PosScannerPage({ navigation, route }) {
       }, { timeout: 3500 })
         .then((res) => {
           if (!isMountedRef.current) return;
+          playScanBeep();
           setIsServerOnline(true);
           useServerStatusStore.getState().setServerOnline();
           const assigned = res?.data?.assigned_counter;

@@ -16,8 +16,12 @@ WARN_BEFORE_DAYS = 15  # Day 165 warning
 
 
 def _get_backup_dir():
-    base = getattr(settings, 'BASE_DIR', '/app')
-    path = os.path.join(str(base), 'db_backups', 'purged_tenants')
+    try:
+        from core.backup_service import get_backups_root
+        path = os.path.join(str(get_backups_root()), 'purged_tenants')
+    except Exception:
+        base = getattr(settings, 'BASE_DIR', '/app')
+        path = os.path.join(str(base), 'backups', 'purged_tenants')
     os.makedirs(path, exist_ok=True)
     return path
 

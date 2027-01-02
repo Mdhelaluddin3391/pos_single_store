@@ -273,14 +273,15 @@ def get_pos_cost_map(products, selling_prices_by_id=None, store=None, return_bat
     return cost_map
 
 
-def get_available_stock(product, store=None, lock=False):
+def get_available_stock(product, store=None, lock=False, allow_fractional=None):
     """
-    Returns total available stock (in pack units) across all unexpired batches/stores for a product.
-    Uses DB-level aggregation for performance. If the product is a loose pack variant without its own
-    inventory, it calculates available packs from the parent loose bulk stock: int(parent_available / variant_ratio).
+    Returns total available stock across all unexpired batches/stores for a product.
+    Returns Decimal for loose/fractional items (so 0.75 kg is never truncated to 0!),
+    and int for discrete unit products.
     """
-    from django.db.models import Sum, ExpressionWrapper, F, DecimalField
+    from django.db.models import Sum
     today = timezone.now().date()
+    is_loose = bool(getattr(product, 'is_loose_item', False)) if allow_fractional is None else bool(allow_fractional)
 
     def _db_available(qs):
         """Sum max(0, on_hand - reserved - quarantined) excluding DMG bins, honoring row locks when requested."""
@@ -309,7 +310,7 @@ def get_available_stock(product, store=None, lock=False):
 
     available = _db_available(base_qs)
     if available > Decimal('0.000'):
-        return int(available)
+        return available.quantize(Decimal('0.001')) if is_loose else int(available)
 
     # Check parent bulk stock if this is a loose commodity child variant
     ratio, parent = get_product_weight_ratio(product)
@@ -319,18 +320,16 @@ def get_available_stock(product, store=None, lock=False):
             p_qs = p_qs.filter(store=store)
         parent_available = _db_available(p_qs)
         if parent_available > Decimal('0.000'):
-            return int(parent_available / ratio)
+            conv = parent_available / ratio
+            return conv.quantize(Decimal('0.001')) if is_loose else int(conv)
 
-    return 0
+    return Decimal('0.000') if is_loose else 0
 
 
-def reserve_stock(product, qty_to_reserve, store=None, reference_id='ORDER'):
+def reserve_stock(product, qty_to_reserve, store=None, reference_id='ORDER', batch_id=None):
     """
     Reserves stock across available unexpired inventory batches with row locking.
-    Excludes damaged quarantine bins (DMG) and respects quarantined counts.
-    If the product is a child variant of a bulk loose commodity, falls back to
-    proportional bulk weight (qty * ratio) on the parent product's inventory.
-    Raises ValueError if full requested quantity cannot be reserved.
+    Prioritizes explicit `batch_id` when specified (multi-MRP selection), then FEFO.
     """
     today = timezone.now().date()
     ratio, parent = get_product_weight_ratio(product)
@@ -346,13 +345,20 @@ def reserve_stock(product, qty_to_reserve, store=None, reference_id='ORDER'):
         )
         if store:
             q = q.filter(store=store)
-        return q.select_for_update(of=('self',)).order_by(
+        rows = list(q.select_for_update(of=('self',)).order_by(
             F('batch__expiry_date').asc(nulls_last=True),
             F('batch__created_at').asc(nulls_last=True),
-        )
+        ))
+        if batch_id:
+            try:
+                bid = int(batch_id)
+                rows.sort(key=lambda r: (0 if r.batch_id == bid else 1))
+            except (TypeError, ValueError):
+                pass
+        return rows
 
     remaining_to_reserve = requested_qty
-    for inv in list(_base_qs(product)):
+    for inv in _base_qs(product):
         if remaining_to_reserve <= Decimal('0.000'):
             break
         if inv.available > Decimal('0.000'):
@@ -369,7 +375,7 @@ def reserve_stock(product, qty_to_reserve, store=None, reference_id='ORDER'):
 
     if remaining_to_reserve > Decimal('0.000') and parent and ratio > Decimal('0.000'):
         parent_remaining = (remaining_to_reserve * ratio).quantize(Decimal('0.001'))
-        for inv in list(_base_qs(parent)):
+        for inv in _base_qs(parent):
             if parent_remaining <= Decimal('0.000'):
                 break
             if inv.available > Decimal('0.000'):
@@ -444,11 +450,11 @@ def release_stock(product, qty_to_release, store=None, reference_id='CANCEL'):
             parent_remaining -= release_amt
 
 
-def handle_pick_adjustment(product, picked_qty, is_short_pick=False, short_qty=0, picked_from_bin=None, store=None, reference_id='PICK'):
+def handle_pick_adjustment(product, picked_qty, is_short_pick=False, short_qty=0, picked_from_bin=None, store=None, reference_id='PICK', batch_id=None):
     """
     Adjusts stock based on actual pick.
     Excludes damaged quarantine bins (DMG) and expired batches from sellable deductions,
-    and never violates quarantined stock or drops below 0.
+    prioritizes explicit `batch_id` when specified, and never violates quarantined stock.
     """
     today = timezone.now().date()
     ratio, parent = get_product_weight_ratio(product)
@@ -473,6 +479,12 @@ def handle_pick_adjustment(product, picked_qty, is_short_pick=False, short_qty=0
 
     qs = qs.select_for_update(of=('self',)).order_by(F('batch__expiry_date').asc(nulls_last=True), F('batch__created_at').asc(nulls_last=True))
     inventories = list(qs)
+    if batch_id:
+        try:
+            bid = int(batch_id)
+            inventories.sort(key=lambda r: (0 if r.batch_id == bid else 1))
+        except (TypeError, ValueError):
+            pass
 
     # 1. Deduct picked quantity from unquarantined on_hand & reserved
     actual_picked_qty = (Decimal(str(picked_qty)) * weight_factor).quantize(Decimal('0.001'))

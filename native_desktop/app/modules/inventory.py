@@ -22,16 +22,19 @@ from ..config import fmt_inr, load_config
 from ..feature_flags import persist_store_features_locally, resolve_features, subscribe_settings_change, unsubscribe_settings_change
 from ..widgets.common import (
     FreeDialog,
+    confirm,
     make_btn,
     make_kpi_card,
     make_page_header,
     make_table,
     make_table_search,
+    prompt_text,
     set_cell,
     show_error,
     show_info,
     unwrap_list,
 )
+from ..widgets.manager_pin_dialog import ManagerPinDialog
 from ..workers import run_async
 
 
@@ -41,7 +44,7 @@ class AdjustStockDialog(FreeDialog):
         self.item = item
         self.is_pos_item = is_pos_item
         self.setWindowTitle(f"Adjust Stock — {item.get('product_name') or item.get('name') or 'Item'}")
-        self.setFixedWidth(420)
+        self.setFixedWidth(440)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(20, 20, 20, 20)
@@ -51,21 +54,28 @@ class AdjustStockDialog(FreeDialog):
                 item.get("on_hand") if item.get("on_hand") is not None else (item.get("quantity") or 0)
             )
         )
-        lay.addWidget(QLabel(f"Current On-Hand Stock: {cur_qty:g}"))
+        lay.addWidget(QLabel(f"Current On-Hand Stock: <b>{cur_qty:g}</b>"))
 
         form = QFormLayout()
-        self.adj_type = QComboBox(); self.adj_type.addItems(["IN", "OUT", "SET"])
+        self.adj_type = QComboBox()
+        self.adj_type.addItem("Exact Count (Set Stock)", "SET")
+        self.adj_type.addItem("Add Stock (+)", "IN")
+        self.adj_type.addItem("Damage / Shrinkage Write-Off (−)", "DAMAGE")
         form.addRow("Action:", self.adj_type)
-        self.qty_spin = QDoubleSpinBox(); self.qty_spin.setRange(0, 999999); self.qty_spin.setDecimals(3); self.qty_spin.setValue(1)
+        self.qty_spin = QDoubleSpinBox(); self.qty_spin.setRange(0, 999999); self.qty_spin.setDecimals(3); self.qty_spin.setValue(cur_qty)
         form.addRow("Quantity:", self.qty_spin)
-        self.note_in = QLineEdit(); self.note_in.setPlaceholderText("Reason / invoice ref")
-        form.addRow("Note:", self.note_in)
+        self.reason_cb = QComboBox()
+        self.reason_cb.addItems(["CYCLE_COUNT", "DAMAGE", "EXPIRED", "SHRINKAGE", "FOUND_STOCK", "CORRECTION"])
+        form.addRow("Reason Code:", self.reason_cb)
+        self.note_in = QLineEdit(); self.note_in.setPlaceholderText("Mandatory audit note / invoice ref")
+        form.addRow("Audit Note:", self.note_in)
         lay.addLayout(form)
 
         row = QHBoxLayout()
         row.addStretch()
         row.addWidget(make_btn("Cancel", "", self.reject))
-        row.addWidget(make_btn("Apply Adjustment", "PrimaryBtn", self._save))
+        self.apply_btn = make_btn("Apply Adjustment", "PrimaryBtn", self._save)
+        row.addWidget(self.apply_btn)
         lay.addLayout(row)
 
     def _save(self):
@@ -75,19 +85,38 @@ class AdjustStockDialog(FreeDialog):
             )
         )
         val = float(self.qty_spin.value())
-        act = self.adj_type.currentText()
-        new_qty = cur + val if act == "IN" else (max(0.0, cur - val) if act == "OUT" else val)
+        act = str(self.adj_type.currentData() or "SET")
+        reason = self.reason_cb.currentText()
+        note = self.note_in.text().strip()
+        new_qty = cur + val if act == "IN" else (max(0.0, cur - val) if act == "DAMAGE" else val)
         item_id = self.item.get("id")
+
+        # Manager PIN check for non-manager write-offs
+        user = load_config().get("user") or {}
+        is_mgr = bool(user.get("is_superuser") or str(user.get("role") or "").upper() in ("ADMIN", "CEO", "MANAGER"))
+        if new_qty < cur and not is_mgr:
+            pin_dlg = ManagerPinDialog(
+                self,
+                action="STOCK_WRITE_OFF",
+                summary=f"Reduce stock of '{self.item.get('product_name') or self.item.get('name')}' from {cur:g} to {new_qty:g} ({reason}).",
+                store_id=load_config().get("active_store_id"),
+            )
+            if not pin_dlg.exec() or not pin_dlg.override_token:
+                return
+
+        self.apply_btn.setEnabled(False)
 
         def run():
             if self.is_pos_item:
-                return api.patch(f"/pos/items/{item_id}/", json_body={"stock_quantity": new_qty})
-            return api.patch(f"/admin/inventory/{item_id}/", json_body={"on_hand": new_qty})
+                if act == "DAMAGE":
+                    return api.post(f"/pos/items/{item_id}/cycle_count/", json_body={"action": "DAMAGE", "quantity": val, "notes": f"[{reason}] {note}".strip()})
+                return api.post(f"/pos/items/{item_id}/cycle_count/", json_body={"action": "CYCLE_COUNT_EXACT", "quantity": new_qty, "notes": f"[{reason}] {note}".strip()})
+            return api.patch(f"/admin/inventory/{item_id}/", json_body={"on_hand": new_qty, "notes": f"[{reason}] {note}".strip()})
 
         run_async(
             run,
-            on_success=lambda _: (show_info(self, "Stock Updated", f"Stock updated from {cur:g} to {new_qty:g}."), self.accept()),
-            on_error=lambda m: show_error(self, "Update Failed", m),
+            on_success=lambda _: (show_info(self, "Stock Updated", f"Stock updated from {cur:g} to {new_qty:g} ({reason})."), self.accept()),
+            on_error=lambda m: (self.apply_btn.setEnabled(True), show_error(self, "Update Failed", m)),
         )
 
 
@@ -97,6 +126,8 @@ class InventoryModule(QWidget):
         self.stock_rows: list[tuple[dict, bool]] = []
         self.vendors: list[dict] = []
         self.catalog_items: list[dict] = []
+        self._grn_lines: list[dict] = []
+        self._open_pos: list[dict] = []
 
         root = QVBoxLayout(self)
         root.setContentsMargins(22, 18, 22, 16)
@@ -104,11 +135,15 @@ class InventoryModule(QWidget):
 
         hdr, actions = make_page_header(
             "Inventory & Inbound",
-            "Live stock levels, GRN dock receiving, put-away queue & stock movement ledger",
+            "Live stock levels, GRN dock receiving, put-away queue, blind stocktake & bulk repack",
         )
         actions.addWidget(make_btn("Adjust Selected", "PrimaryBtn", self._adjust_selected))
+        actions.addWidget(make_btn("Repack / Break Bulk", "", self._open_repack_dialog))
+        actions.addWidget(make_btn("Import Opening CSV…", "", self._import_opening_stock_csv))
+        actions.addWidget(make_btn("Print GRN Voucher", "", self._print_last_grn_voucher, icon_name="receipt"))
         actions.addWidget(make_btn("Refresh", "", self.on_show, icon_name="refresh"))
         root.addLayout(hdr)
+        self._last_grn_snapshot: dict | None = None
 
         # KPI Row
         kr = QHBoxLayout()
@@ -171,6 +206,9 @@ class InventoryModule(QWidget):
 
         form = QFormLayout()
         form.setSpacing(10)
+        self.grn_po_cb = QComboBox()
+        self.grn_po_cb.addItem("— Direct Inward (No Purchase Order) —", None)
+        form.addRow("Link Purchase Order (optional):", self.grn_po_cb)
         self.grn_vendor = QComboBox()
         form.addRow("Supplier (default: Self):", self.grn_vendor)
         self.grn_inv = QLineEdit()
@@ -218,9 +256,17 @@ class InventoryModule(QWidget):
         self.grn_item.currentIndexChanged.connect(self._on_grn_item_pick)
 
         grn_btns = QHBoxLayout()
+        grn_btns.addWidget(make_btn("+ Add Line to Multi-Line GRN", "", self._add_grn_line, icon_name="plus"))
+        grn_btns.addWidget(make_btn("Clear Lines", "", self._clear_grn_lines))
         grn_btns.addStretch()
-        grn_btns.addWidget(make_btn("Commit Stock Inward (GRN)", "PrimaryBtn", self._submit_grn, icon_name="check"))
+        self.grn_commit_btn = make_btn("Commit Stock Inward (GRN)", "PrimaryBtn", self._submit_grn, icon_name="check")
+        grn_btns.addWidget(self.grn_commit_btn)
         g_lay.addLayout(grn_btns)
+
+        self.grn_lines_tbl = make_table(["Item", "Total Qty", "Damaged", "Unit Cost", "MRP", "Batch / Expiry"], stretch_cols=[0], row_height=30)
+        self.grn_lines_tbl.setMaximumHeight(160)
+        self.grn_lines_tbl.hide()
+        g_lay.addWidget(self.grn_lines_tbl)
         l2.addWidget(grn_card)
         l2.addStretch()
         self.tabs.addTab(t2, "Inbound / GRN Receive")
@@ -234,12 +280,14 @@ class InventoryModule(QWidget):
         self.bin_mode_lbl = QLabel("Bin Tracking ON — Assign received GRN stock to rack/bin locations.")
         self.bin_mode_lbl.setStyleSheet("font-size: 11.5px; color: #4ADE80; font-weight: 600;")
         pa_bar.addWidget(self.bin_mode_lbl, 1)
+        pa_bar.addWidget(make_btn("Complete Put-Away", "PrimaryBtn", self._complete_selected_putaway, icon_name="check"))
         pa_bar.addWidget(make_btn("Auto-Generate Bins", "SuccessBtn", self._open_bulk_bin_gen, icon_name="plus"))
         l3.addLayout(pa_bar)
         self.putaway_tbl = make_table(
             ["GRN Item", "Product", "Batch", "Qty", "Status"],
             stretch_cols=[1],
         )
+        self.putaway_tbl.doubleClicked.connect(lambda _: self._complete_selected_putaway())
         pa_bar.addWidget(make_table_search(self.putaway_tbl, "Search put-away…"))
         l3.addWidget(self.putaway_tbl, 1)
         self.tabs.addTab(t3, "Put-Away Queue")
@@ -277,27 +325,324 @@ class InventoryModule(QWidget):
         self.exp_filter.addItems(["All with Expiry", "Expiring ≤ 30 Days", "Expired Only"])
         self.exp_filter.currentTextChanged.connect(lambda _: self._render_expiry())
         ef.addWidget(self.exp_filter)
+        self.exp_hide_zero = QCheckBox("Hide 0-Qty")
+        self.exp_hide_zero.setChecked(True)
+        self.exp_hide_zero.toggled.connect(lambda _: self._render_expiry())
+        ef.addWidget(self.exp_hide_zero)
+        ef.addWidget(make_btn("Sweep Expired Shelf Stock", "DangerBtn", self._sweep_expired))
         ef.addStretch()
         l5.addLayout(ef)
         l5.addWidget(self.exp_tbl, 1)
         self.tabs.addTab(t5, "Expiry && Batches")
         self._batches_raw: list[dict] = []
 
-        # Tab 6: Physical Stock Audit (Cycle Counts)
+        # Tab 6: Physical Stock Audit (Blind Cycle Count Workbench + Auto-Saved Draft)
         t6 = QWidget()
         l6 = QVBoxLayout(t6)
         l6.setContentsMargins(14, 14, 14, 14)
         l6.setSpacing(8)
+        cc_top = QHBoxLayout()
+        cc_top.setSpacing(8)
+        self.cc_blind_cb = QCheckBox("Blind Count Mode (hide system stock until reveal)")
+        self.cc_blind_cb.setChecked(True)
+        self.cc_blind_cb.toggled.connect(self._render_cycle_draft)
+        self.cc_scan_in = QLineEdit()
+        self.cc_scan_in.setPlaceholderText("Scan barcode / SKU to add to physical count…")
+        self.cc_scan_in.returnPressed.connect(self._cc_add_scan)
+        self.cc_qty_in = QDoubleSpinBox()
+        self.cc_qty_in.setRange(0.0, 999999.0)
+        self.cc_qty_in.setDecimals(3)
+        self.cc_qty_in.setValue(1.0)
+        self.cc_qty_in.setFixedWidth(96)
+        cc_top.addWidget(self.cc_blind_cb)
+        cc_top.addWidget(self.cc_scan_in, 1)
+        cc_top.addWidget(QLabel("Counted Qty:"))
+        cc_top.addWidget(self.cc_qty_in)
+        cc_top.addWidget(make_btn("+ Add Count", "PrimaryBtn", self._cc_add_scan))
+        cc_top.addWidget(make_btn("Commit Audit Counts", "SuccessBtn", self._commit_cycle_draft))
+        cc_top.addWidget(make_btn("Clear Draft", "", self._clear_cycle_draft))
+        l6.addLayout(cc_top)
+
+        self.cc_var_lbl = QLabel("Physical Stocktake Draft: 0 items · Draft auto-saves locally on every scan.")
+        self.cc_var_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #93C5FD;")
+        l6.addWidget(self.cc_var_lbl)
+
+        self.cc_draft_tbl = make_table(
+            ["Item", "Barcode", "System Qty", "Counted Qty", "Variance Qty", "Variance ₹"],
+            stretch_cols=[0],
+            row_height=32,
+        )
+        l6.addWidget(self.cc_draft_tbl, 1)
+
         self.cc_tbl = make_table(["Audit ID", "Date", "Created By", "Status", "Notes"], stretch_cols=[4])
         cc_bar = QHBoxLayout()
-        cc_bar.addWidget(make_table_search(self.cc_tbl, "Search audits…"), 1)
+        cc_bar.addWidget(make_table_search(self.cc_tbl, "Search past server audits…"), 1)
         cc_bar.addStretch()
-        cc_bar.addWidget(make_btn("+ Start Stock Audit (Cycle Count)", "PrimaryBtn", self._start_cycle_count))
+        cc_bar.addWidget(make_btn("+ Server Audit Session", "", self._start_cycle_count))
         l6.addLayout(cc_bar)
         l6.addWidget(self.cc_tbl, 1)
+        self._cc_draft: list[dict] = []
+        self._load_cycle_draft()
         self.tabs.addTab(t6, "Cycle Count / Audit")
         self._apply_feature_flags()
         subscribe_settings_change(self._apply_feature_flags)
+
+    def _cc_draft_path(self):
+        from ..config import get_app_data_dir
+        sid = load_config().get("active_store_id") or "default"
+        return get_app_data_dir() / f"cycle_count_draft_{sid}.json"
+
+    def _load_cycle_draft(self):
+        import json
+        p = self._cc_draft_path()
+        if p.exists():
+            try:
+                data = json.loads(p.read_text(encoding="utf-8"))
+                if isinstance(data, list):
+                    self._cc_draft = data
+            except Exception:
+                self._cc_draft = []
+        self._render_cycle_draft()
+
+    def _save_cycle_draft(self):
+        import json
+        try:
+            self._cc_draft_path().write_text(json.dumps(self._cc_draft, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+    def _cc_add_scan(self):
+        q = self.cc_scan_in.text().strip().lower()
+        if not q:
+            return
+        self.cc_scan_in.clear()
+        match = next(
+            (
+                it for it in getattr(self, "stock_rows", [])
+                if str(it.get("barcode") or "").lower() == q
+                or str(it.get("sku") or "").lower() == q
+                or q in str(it.get("name") or it.get("product_name") or "").lower()
+            ),
+            None,
+        )
+        if not match:
+            show_error(self, "Item Not Found", f"No stock item matched '{q}'. Refresh Stock Levels first.")
+            return
+        counted = float(self.cc_qty_in.value())
+        sys_q = float(match.get("stock_quantity") or match.get("on_hand") or 0)
+        cost = float(match.get("purchase_cost") or match.get("cost_price") or 0)
+        item_id = match.get("pos_item_id") or match.get("id")
+        is_pos = bool(match.get("is_pos_item") or match.get("source") == "pos" or match.get("pos_item_id"))
+        existing = next((r for r in self._cc_draft if r.get("item_id") == item_id and r.get("is_pos") == is_pos), None)
+        if existing:
+            existing["counted_qty"] = counted
+            existing["system_qty"] = sys_q
+        else:
+            self._cc_draft.append({
+                "item_id": item_id,
+                "is_pos": is_pos,
+                "name": match.get("name") or match.get("product_name") or "Item",
+                "barcode": match.get("barcode") or match.get("sku") or "",
+                "system_qty": sys_q,
+                "counted_qty": counted,
+                "cost": cost,
+            })
+        self._save_cycle_draft()
+        self._render_cycle_draft()
+        self.cc_scan_in.setFocus()
+
+    def _render_cycle_draft(self):
+        blind = self.cc_blind_cb.isChecked()
+        self.cc_draft_tbl.setRowCount(len(self._cc_draft))
+        tot_var_val = 0.0
+        for i, r in enumerate(self._cc_draft):
+            sys_q = float(r.get("system_qty") or 0)
+            cnt_q = float(r.get("counted_qty") or 0)
+            diff = round(cnt_q - sys_q, 3)
+            var_val = round(diff * float(r.get("cost") or 0), 2)
+            tot_var_val += var_val
+            set_cell(self.cc_draft_tbl, i, 0, r.get("name") or "—", bold=True)
+            set_cell(self.cc_draft_tbl, i, 1, r.get("barcode") or "—")
+            set_cell(self.cc_draft_tbl, i, 2, "Hidden (Blind)" if blind else f"{sys_q:g}", align_right=True)
+            set_cell(self.cc_draft_tbl, i, 3, f"{cnt_q:g}", align_right=True, bold=True)
+            set_cell(self.cc_draft_tbl, i, 4, "—" if blind else f"{diff:+g}", align_right=True, color=None if blind else ("#4ADE80" if diff >= 0 else "#F87171"))
+            set_cell(self.cc_draft_tbl, i, 5, "—" if blind else fmt_inr(var_val), align_right=True)
+        self.cc_var_lbl.setText(
+            f"Physical Stocktake Draft: {len(self._cc_draft)} item(s)  ·  "
+            + ("Blind Mode ON (uncheck to reveal variance)" if blind else f"Net Variance Value: {fmt_inr(tot_var_val)}")
+        )
+
+    def _clear_cycle_draft(self):
+        self._cc_draft = []
+        self._save_cycle_draft()
+        self._render_cycle_draft()
+
+    def _commit_cycle_draft(self):
+        if not self._cc_draft:
+            show_info(self, "Empty Draft", "Scan at least one item before committing.")
+            return
+        from ..widgets.manager_pin_dialog import request_manager_pin
+        pin = request_manager_pin(self, f"Commit physical stocktake ({len(self._cc_draft)} items)")
+        if not pin:
+            return
+        rows = list(self._cc_draft)
+
+        def _commit_all():
+            done, errs = 0, []
+            for r in rows:
+                try:
+                    if r.get("is_pos"):
+                        api.post(
+                            f"/pos/items/{r['item_id']}/cycle_count/",
+                            json_body={"action": "CYCLE_COUNT_EXACT", "quantity": float(r["counted_qty"]), "reason": "PHYSICAL_STOCKTAKE", "manager_pin": pin},
+                        )
+                    else:
+                        api.post(
+                            f"/inventory/inventory/{r['item_id']}/adjust/",
+                            json_body={"action": "CYCLE_COUNT_EXACT", "quantity": float(r["counted_qty"]), "reason": "PHYSICAL_STOCKTAKE", "manager_pin": pin},
+                        )
+                    done += 1
+                except Exception as exc:
+                    errs.append(f"{r.get('name')}: {exc}")
+            return done, errs
+
+        def _after(res):
+            done, errs = res
+            if not errs:
+                self._clear_cycle_draft()
+                show_info(self, "Stocktake Committed", f"Updated physical counts for {done} item(s).")
+            else:
+                show_error(self, "Partial Commit", f"Updated {done} item(s). {len(errs)} error(s):\n" + "\n".join(errs[:5]))
+            self.on_show()
+
+        run_async(_commit_all, on_success=_after, on_error=lambda m: show_error(self, "Commit Failed", m))
+
+    def _open_repack_dialog(self):
+        """Bulk-to-Retail Repackaging / Break Bulk workbench (e.g. 1x50kg Sack -> 50x1kg Retail Packs)."""
+        rows = list(getattr(self, "stock_rows", []))
+        if len(rows) < 2:
+            show_info(self, "Repack / Break Bulk", "Load at least 2 stock items first (source bulk item & target retail item).")
+            return
+        dlg = FreeDialog(self)
+        dlg.setWindowTitle("Bulk-to-Retail Repackaging / Break Bulk")
+        dlg.setFixedWidth(520)
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(10)
+        form = QFormLayout()
+        src_cb = QComboBox(); dst_cb = QComboBox()
+        for it in rows[:400]:
+            lbl = f"{it.get('name') or it.get('product_name')} (Stock: {float(it.get('stock_quantity') or it.get('on_hand') or 0):g})"
+            src_cb.addItem(lbl, it)
+            dst_cb.addItem(lbl, it)
+        src_qty = QDoubleSpinBox(); src_qty.setRange(0.001, 99999.0); src_qty.setDecimals(3); src_qty.setValue(1.0)
+        dst_qty = QDoubleSpinBox(); dst_qty.setRange(0.001, 99999.0); dst_qty.setDecimals(3); dst_qty.setValue(10.0)
+        form.addRow("Bulk Source Item:", src_cb)
+        form.addRow("Source Qty to Break:", src_qty)
+        form.addRow("Target Retail Item:", dst_cb)
+        form.addRow("Net Retail Yield Qty:", dst_qty)
+        lay.addLayout(form)
+        br = QHBoxLayout(); br.addStretch()
+        br.addWidget(make_btn("Cancel", "", dlg.reject))
+        go_btn = make_btn("Execute Repack", "PrimaryBtn", lambda: _run_repack())
+        br.addWidget(go_btn)
+        lay.addLayout(br)
+
+        def _run_repack():
+            s_it, d_it = src_cb.currentData(), dst_cb.currentData()
+            if not s_it or not d_it or s_it.get("id") == d_it.get("id"):
+                show_error(dlg, "Validation", "Select two different items (source bulk and target retail).")
+                return
+            go_btn.setEnabled(False)
+            sq = float(src_qty.value()); dq = float(dst_qty.value())
+            s_cur = float(s_it.get("stock_quantity") or s_it.get("on_hand") or 0)
+            s_cost = float(s_it.get("purchase_cost") or s_it.get("cost_price") or 0)
+            unit_cost = round((sq * s_cost) / dq, 2) if dq > 0 and s_cost > 0 else float(d_it.get("purchase_cost") or 0)
+
+            def _do():
+                s_id = s_it.get("pos_item_id") or s_it.get("id")
+                d_id = d_it.get("pos_item_id") or d_it.get("id")
+                api.post(f"/pos/items/{s_id}/cycle_count/", json_body={"action": "CYCLE_COUNT_EXACT", "quantity": max(0.0, round(s_cur - sq, 3)), "reason": "REPACK_OUT"})
+                api.post(f"/pos/items/{d_id}/inbound/", json_body={"total_quantity": dq, "damaged_quantity": 0, "total_price": round(unit_cost * dq, 2), "mrp": float(d_it.get("mrp") or d_it.get("selling_price") or 0)})
+                return True
+
+            run_async(
+                _do,
+                on_success=lambda _: (show_info(dlg, "Repack Complete", f"Broke {sq:g} of '{s_it.get('name')}' into {dq:g} of '{d_it.get('name')}'."), dlg.accept(), self.on_show()),
+                on_error=lambda m: (go_btn.setEnabled(True), show_error(dlg, "Repack Failed", m)),
+            )
+
+        dlg.exec()
+
+    def _import_opening_stock_csv(self):
+        import csv
+        from PySide6.QtWidgets import QFileDialog
+        path, _ = QFileDialog.getOpenFileName(self, "Import Opening Stock CSV (barcode,quantity,purchase_cost,mrp,expiry_date)", "", "CSV Files (*.csv)")
+        if not path:
+            return
+        try:
+            with open(path, "r", encoding="utf-8-sig") as fh:
+                parsed = list(csv.DictReader(fh))
+        except Exception as exc:
+            show_error(self, "CSV Error", str(exc))
+            return
+        if not parsed:
+            show_info(self, "Empty CSV", "No rows found in the selected CSV file.")
+            return
+        by_code = {str(it.get("barcode") or it.get("sku") or "").strip().lower(): it for it in getattr(self, "stock_rows", [])}
+
+        def _run_imp():
+            ok_cnt, errs = 0, []
+            for idx, row in enumerate(parsed, 2):
+                code = str(row.get("barcode") or row.get("sku") or "").strip().lower()
+                qty = float(row.get("quantity") or 0)
+                if not code or qty <= 0:
+                    continue
+                it = by_code.get(code)
+                if not it:
+                    errs.append(f"Row {idx}: barcode '{code}' not found")
+                    continue
+                cost = float(row.get("purchase_cost") or it.get("purchase_cost") or 0)
+                mrp = float(row.get("mrp") or it.get("mrp") or 0)
+                exp = str(row.get("expiry_date") or "").strip() or None
+                try:
+                    pid = it.get("pos_item_id") or it.get("id")
+                    api.post(f"/pos/items/{pid}/inbound/", json_body={"total_quantity": qty, "damaged_quantity": 0, "total_price": round(qty * cost, 2), "mrp": mrp, "expiry_date": exp})
+                    ok_cnt += 1
+                except Exception as exc:
+                    errs.append(f"Row {idx} ({code}): {exc}")
+            return ok_cnt, errs
+
+        run_async(
+            _run_imp,
+            on_success=lambda r: (
+                show_info(self, "Opening Stock Imported", f"Imported {r[0]} item(s)." + (f"\nErrors ({len(r[1])}):\n" + "\n".join(r[1][:6]) if r[1] else "")),
+                self.on_show(),
+            ),
+            on_error=lambda m: show_error(self, "Import Failed", m),
+        )
+
+    def _print_last_grn_voucher(self):
+        from ..document_printer import open_grn_voucher_dialog
+        snap = self._last_grn_snapshot
+        if not snap:
+            # Build a quick voucher from currently staged GRN table if user hasn't posted one this session
+            items = []
+            for it in getattr(self, "_grn_lines", []) or []:
+                items.append({
+                    "product_name": it.get("name"),
+                    "batch_number": it.get("batch_number") or "—",
+                    "expiry_date": it.get("expiry_date") or "—",
+                    "received_quantity": it.get("qty") or it.get("quantity") or 0,
+                    "damaged_quantity": it.get("damaged") or 0,
+                    "mrp": it.get("mrp") or 0,
+                    "purchase_price": it.get("unit_cost") or 0,
+                })
+            if not items:
+                show_info(self, "GRN Voucher", "Post or add items to a GRN in the 'Inbound / GRN Receive' tab first.")
+                return
+            snap = {"grn_number": "DRAFT-GRN", "items": items}
+        open_grn_voucher_dialog(snap, store=load_config().get("active_store"), parent=self)
 
     def _apply_feature_flags(self, store_data: dict | None = None):
         feats = resolve_features(store_data)
@@ -333,6 +678,90 @@ class InventoryModule(QWidget):
         run_async(api.get, on_success=self._on_movs, on_error=lambda _: None, path="/inventory/movements/", params=m_params)
         run_async(api.get, on_success=self._on_batches, on_error=lambda _: None, path="/inventory/batches/", params={"page_size": 200})
         run_async(api.get, on_success=self._on_cycle_counts, on_error=lambda _: None, path="/inventory/cycle-counts/", params={"store_id": sid} if sid else None)
+        run_async(api.get, on_success=self._on_open_pos, on_error=lambda _: None, path="/inventory/procurement/po/", params={"store_id": sid} if sid else None)
+
+    def _on_open_pos(self, data):
+        rows = [p for p in unwrap_list(data) if str(p.get("status") or "").upper() in ("CONFIRMED", "DISPATCHED_WHATSAPP", "PARTIALLY_RECEIVED")]
+        self._open_pos = rows
+        self.grn_po_cb.blockSignals(True)
+        self.grn_po_cb.clear()
+        self.grn_po_cb.addItem("— Direct Inward (No Purchase Order) —", None)
+        for p in rows:
+            self.grn_po_cb.addItem(f"{p.get('po_number')}  ·  {p.get('vendor_name') or 'Vendor'} ({p.get('status')})", p.get("id"))
+        self.grn_po_cb.blockSignals(False)
+
+    def _add_grn_line(self):
+        data = self.grn_item.currentData()
+        if not data:
+            return
+        kind, it = data
+        qty = float(self.grn_qty.value())
+        dmg = float(self.grn_dmg.value())
+        if dmg > qty:
+            show_error(self, "Validation", "Damaged quantity cannot exceed total received quantity.")
+            return
+        self._grn_lines.append({
+            "kind": kind,
+            "item": it,
+            "name": str(it.get("name") or it.get("product_name") or "Item"),
+            "qty": qty,
+            "dmg": dmg,
+            "cost": float(self.grn_cost.value()),
+            "mrp": float(self.grn_mrp.value()),
+            "sell": float(self.grn_sell.value()),
+            "batch": self.grn_batch.text().strip(),
+            "expiry": self.grn_expiry.text().strip(),
+        })
+        self._render_grn_lines()
+
+    def _clear_grn_lines(self):
+        self._grn_lines.clear()
+        self._render_grn_lines()
+
+    def _render_grn_lines(self):
+        self.grn_lines_tbl.setVisible(bool(self._grn_lines))
+        self.grn_lines_tbl.setRowCount(len(self._grn_lines))
+        for i, ln in enumerate(self._grn_lines):
+            set_cell(self.grn_lines_tbl, i, 0, ln["name"], bold=True)
+            set_cell(self.grn_lines_tbl, i, 1, f"{ln['qty']:g}", align_right=True)
+            set_cell(self.grn_lines_tbl, i, 2, f"{ln['dmg']:g}", align_right=True)
+            set_cell(self.grn_lines_tbl, i, 3, fmt_inr(ln["cost"]), align_right=True)
+            set_cell(self.grn_lines_tbl, i, 4, fmt_inr(ln["mrp"]), align_right=True)
+            set_cell(self.grn_lines_tbl, i, 5, f"{ln['batch'] or 'Auto'} / {ln['expiry'] or '—'}")
+        self.grn_commit_btn.setText(
+            f"Commit {len(self._grn_lines)} GRN Line(s)" if self._grn_lines else "Commit Stock Inward (GRN)"
+        )
+
+    def _complete_selected_putaway(self):
+        row = self.putaway_tbl.currentRow()
+        if row < 0:
+            show_info(self, "Select Item", "Select a staged GRN row in Put-Away Queue first.")
+            return
+        grn_item_id = self.putaway_tbl.item(row, 0).text().strip()
+        prod_nm = self.putaway_tbl.item(row, 1).text().strip()
+        qty_txt = self.putaway_tbl.item(row, 3).text().strip()
+        bin_code, ok = prompt_text(self, "Complete Put-Away", f"Scan / enter target shelf Bin Barcode for {prod_nm} (Qty {qty_txt}):")
+        if not ok or not bin_code.strip():
+            return
+        run_async(
+            api.post,
+            on_success=lambda r: (show_info(self, "Put-Away Done", str((r or {}).get("message") or "Stock moved to shelf bin and is now LIVE.")), self.on_show()),
+            on_error=lambda m: show_error(self, "Put-Away Failed", m),
+            path="/inventory/procurement/execute-putaway/",
+            json_body={"grn_item_id": int(grn_item_id), "bin_barcode": bin_code.strip().upper(), "quantity": float(qty_txt or 1)},
+        )
+
+    def _sweep_expired(self):
+        if not confirm(self, "Sweep Expired Stock", "Remove all unreserved expired shelf inventory and log DAMAGE movements?"):
+            return
+        sid = load_config().get("active_store_id")
+        run_async(
+            api.post,
+            on_success=lambda r: (show_info(self, "Expired Sweep Complete", str((r or {}).get("message") or "Expired shelf stock swept.")), self.on_show()),
+            on_error=lambda m: show_error(self, "Sweep Failed", m),
+            path="/inventory/sweep_expired/",
+            json_body={"store_id": sid} if sid else {},
+        )
 
     def _apply_bin_mode(self, store_data):
         if not isinstance(store_data, dict):
@@ -421,6 +850,7 @@ class InventoryModule(QWidget):
         self.k_out.setText(str(out))
         self.k_val.setText(fmt_inr(val, 0))
         self._render_stock()
+        self._render_expiry()
 
     def _on_grn_total_changed(self):
         if getattr(self, "_syncing_grn_cost", False):
@@ -467,6 +897,75 @@ class InventoryModule(QWidget):
             self.grn_vendor.addItem("Self", None)
 
     def _submit_grn(self):
+        vendor_id = self.grn_vendor.currentData()
+        inv_num = self.grn_inv.text().strip()
+        po_id = self.grn_po_cb.currentData() if hasattr(self, "grn_po_cb") else None
+        sid = load_config().get("active_store_id")
+
+        # Multi-line GRN mode when queued lines exist
+        if self._grn_lines:
+            lines = list(self._grn_lines)
+            self.grn_commit_btn.setEnabled(False)
+
+            def _commit_multi():
+                pos_lines = [ln for ln in lines if ln["kind"] == "POS"]
+                inv_lines = [ln for ln in lines if ln["kind"] != "POS"]
+                done_cnt = 0
+                for ln in pos_lines:
+                    api.post(
+                        f"/pos/items/{ln['item']['id']}/inbound/",
+                        json_body={
+                            "total_quantity": ln["qty"],
+                            "damaged_quantity": ln["dmg"],
+                            "total_price": round(ln["cost"] * ln["qty"], 2) if ln["cost"] > 0 else 0,
+                            "mrp": ln["mrp"] if ln["mrp"] > 0 else None,
+                            "selling_price": ln["sell"] if ln["sell"] > 0 else None,
+                            "vendor_id": vendor_id,
+                            "invoice_number": inv_num,
+                            "batch_number": ln["batch"],
+                            "expiry_date": ln["expiry"] or None,
+                        },
+                    )
+                    done_cnt += 1
+                if inv_lines:
+                    api.post(
+                        "/inventory/procurement/receive-dock/",
+                        json_body={
+                            "store_id": sid,
+                            "vendor_id": vendor_id,
+                            "po_id": po_id,
+                            "distributor_invoice_number": inv_num,
+                            "items": [
+                                {
+                                    "product_id": ln["item"].get("product") or ln["item"].get("id"),
+                                    "received_quantity": ln["qty"],
+                                    "damaged_quantity": ln["dmg"],
+                                    "purchase_price": ln["cost"],
+                                    "mrp": ln["mrp"],
+                                    "selling_price": ln["sell"] if ln["sell"] > 0 else None,
+                                    "batch_number": ln["batch"],
+                                    "expiry_date": ln["expiry"] or None,
+                                }
+                                for ln in inv_lines
+                            ],
+                        },
+                    )
+                    done_cnt += len(inv_lines)
+                return done_cnt
+
+            run_async(
+                _commit_multi,
+                on_success=lambda n: (
+                    self.grn_commit_btn.setEnabled(True),
+                    self._clear_grn_lines(),
+                    self.grn_inv.clear(),
+                    show_info(self, "Multi-Line GRN Committed", f"Successfully received {n} item line(s) into stock."),
+                    self.on_show(),
+                ),
+                on_error=lambda m: (self.grn_commit_btn.setEnabled(True), show_error(self, "GRN Commit Failed", m)),
+            )
+            return
+
         data = self.grn_item.currentData()
         if not data:
             show_error(self, "Select Item", "Select an item to receive first.")
@@ -482,9 +981,6 @@ class InventoryModule(QWidget):
         sell = float(self.grn_sell.value())
         batch_no = self.grn_batch.text().strip()
         expiry = self.grn_expiry.text().strip()
-        vendor_id = self.grn_vendor.currentData()
-        inv_num = self.grn_inv.text().strip()
-        sid = load_config().get("active_store_id")
 
         if kind == "POS":
             # Use the REAL backend inbound endpoint (creates PosItemBatch + sound/damaged + expiry!)
@@ -626,7 +1122,10 @@ class InventoryModule(QWidget):
                     items.append((r.get("name") or "POS Item", r.get("barcode") or "—", "POS Item", float(r.get("stock_quantity") or 0), exp))
 
         rows = []
+        hide_zero = self.exp_hide_zero.isChecked() if hasattr(self, "exp_hide_zero") else True
         for name, ref, src, qty, exp in items:
+            if hide_zero and qty <= 0:
+                continue
             try:
                 days = (date.fromisoformat(exp) - today).days
             except Exception:

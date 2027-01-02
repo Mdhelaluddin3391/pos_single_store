@@ -6,11 +6,14 @@ Tailored strictly for Store POS (zero online dark-store KDS/dispatch bloat):
   • Real Server-Side Pagination (25 / 50 / 100 rows per page) + CSV Export
 """
 import csv
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+import re
+import urllib.parse
 import webbrowser
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
+    QApplication,
     QComboBox,
     QFileDialog,
     QFormLayout,
@@ -27,6 +30,7 @@ from ..api_client import api
 from ..config import fmt_inr, load_config
 from ..widgets.common import (
     FreeDialog,
+    confirm,
     make_btn,
     make_kpi_card,
     make_page_header,
@@ -36,8 +40,34 @@ from ..widgets.common import (
     show_info,
     unwrap_list,
 )
+from ..widgets.manager_pin_dialog import request_manager_pin
 from ..widgets.receipt_dialog import ReceiptDialog
 from ..workers import run_async
+
+
+def _strip_bill_qr(raw: str) -> str:
+    s = str(raw or "").strip()
+    m = re.search(r"/bill/([^/?#]+)", s, flags=re.IGNORECASE)
+    if m:
+        s = m.group(1).strip()
+    return s.lstrip("#").strip()
+
+
+def _fmt_ist(ts: str) -> str:
+    if not ts:
+        return "—"
+    try:
+        dt = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+        return dt.astimezone().strftime("%d %b %Y, %I:%M %p")
+    except Exception:
+        return str(ts)[:16].replace("T", " ")
+
+
+def _safe_csv_cell(v):
+    s = "" if v is None else str(v)
+    if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + s
+    return s
 
 
 class ReturnExchangeDialog(FreeDialog):
@@ -79,6 +109,11 @@ class ReturnExchangeDialog(FreeDialog):
         self.cond_cb = QComboBox()
         self.cond_cb.addItem("GOOD — Restock to sellable inventory", "GOOD")
         self.cond_cb.addItem("DAMAGED / Expired — Do not restock", "DAMAGED")
+        self.refund_mode_cb = QComboBox()
+        self.refund_mode_cb.addItem("Original Payment Mode", "ORIGINAL")
+        self.refund_mode_cb.addItem("Cash Refund (from Drawer)", "CASH")
+        self.refund_mode_cb.addItem("UPI Refund", "UPI")
+        self.refund_mode_cb.addItem("Store Credit / Pay Later Adjust", "STORE_CREDIT")
         self.reason_in = QLineEdit()
         self.reason_in.setPlaceholderText("e.g. Damaged pack, wrong item, expired")
         self.refund_lbl = QLabel("₹0.00")
@@ -88,10 +123,27 @@ class ReturnExchangeDialog(FreeDialog):
         form.addRow("Return Quantity:", self.qty_in)
         form.addRow("Action:", self.action_cb)
         form.addRow("Inspection Condition:", self.cond_cb)
+        form.addRow("Refund Mode:", self.refund_mode_cb)
         form.addRow("Reason / Note:", self.reason_in)
         form.addRow("Est. Refund Value:", self.refund_lbl)
         lay.addLayout(form)
         self.qty_in.valueChanged.connect(lambda _: self._update_refund_est())
+        self._submitting = False
+        self._return_cart: list[dict] = []
+
+        cart_bar = QHBoxLayout()
+        self.add_cart_btn = make_btn("+ Add Item to Return Cart", "", self._add_to_return_cart)
+        self.add_cart_btn.setEnabled(False)
+        cart_bar.addWidget(self.add_cart_btn)
+        cart_bar.addStretch()
+        self.cart_total_lbl = QLabel("Return Cart: 0 items")
+        self.cart_total_lbl.setStyleSheet("font-size: 11.5px; font-weight: 700; color: #93C5FD;")
+        cart_bar.addWidget(self.cart_total_lbl)
+        lay.addLayout(cart_bar)
+
+        self.cart_tbl = make_table(["Item", "Qty", "Action", "Cond", "Est. Refund"], stretch_cols=[0], row_height=28)
+        self.cart_tbl.setMaximumHeight(110)
+        lay.addWidget(self.cart_tbl)
 
         btns = QHBoxLayout()
         btns.addStretch()
@@ -104,10 +156,39 @@ class ReturnExchangeDialog(FreeDialog):
         if prefill_invoice:
             self._lookup()
 
+    def _add_to_return_cart(self):
+        it = self.item_cb.currentData()
+        if not isinstance(it, dict):
+            return
+        qty = int(self.qty_in.value())
+        entry = {
+            "item_id": it.get("id"),
+            "product_name": it.get("product_name") or "Item",
+            "quantity": qty,
+            "action": self.action_cb.currentData(),
+            "condition": self.cond_cb.currentData(),
+            "refund_mode": self.refund_mode_cb.currentData(),
+            "reason": self.reason_in.text().strip() or "Customer return",
+            "refund_amount": round(float(it.get("price_paid_per_unit") or 0) * qty, 2),
+        }
+        self._return_cart = [c for c in self._return_cart if c["item_id"] != entry["item_id"]]
+        self._return_cart.append(entry)
+        self.cart_tbl.setRowCount(len(self._return_cart))
+        tot = 0.0
+        for i, c in enumerate(self._return_cart):
+            tot += c["refund_amount"]
+            set_cell(self.cart_tbl, i, 0, c["product_name"], bold=True)
+            set_cell(self.cart_tbl, i, 1, str(c["quantity"]), align_right=True)
+            set_cell(self.cart_tbl, i, 2, c["action"])
+            set_cell(self.cart_tbl, i, 3, c["condition"])
+            set_cell(self.cart_tbl, i, 4, fmt_inr(c["refund_amount"]), align_right=True)
+        self.cart_total_lbl.setText(f"Return Cart: {len(self._return_cart)} item(s) · {fmt_inr(tot)}")
+
     def _lookup(self):
-        q = self.inv_in.text().strip()
+        q = _strip_bill_qr(self.inv_in.text())
         if not q:
             return
+        self.inv_in.setText(q)
         run_async(
             api.get,
             on_success=self._on_found,
@@ -145,7 +226,8 @@ class ReturnExchangeDialog(FreeDialog):
         eligible = bool(it.get("is_eligible")) and rem > 0
         self.qty_in.setMaximum(max(1, rem))
         self.qty_in.setValue(1)
-        self.proc_btn.setEnabled(eligible)
+        self.proc_btn.setEnabled(eligible or bool(self._return_cart))
+        self.add_cart_btn.setEnabled(eligible)
         self._update_refund_est()
 
     def _update_refund_est(self):
@@ -157,29 +239,124 @@ class ReturnExchangeDialog(FreeDialog):
         self.refund_lbl.setText(fmt_inr(val))
 
     def _process(self):
-        if not self._order_data:
+        if not self._order_data or self._submitting:
             return
-        it = self.item_cb.currentData()
-        if not isinstance(it, dict):
-            return
-        payload = {
-            "order_id": self._order_data.get("invoice_number") or self._order_data.get("order_id"),
-            "item_id": it.get("id"),
-            "action": self.action_cb.currentData(),
-            "condition": self.cond_cb.currentData(),
-            "quantity": int(self.qty_in.value()),
-            "reason": self.reason_in.text().strip() or "Customer return",
-        }
-        run_async(
-            api.post,
-            on_success=lambda _: (
-                show_info(self, "Return Processed", f"{payload['action']} completed successfully.\nInventory adjusted for condition: {payload['condition']}."),
-                self.accept(),
-            ),
-            on_error=lambda m: show_error(self, "Return Failed", m),
-            path="/orders/customer_returns/process/",
-            json_body=payload,
+        queue = list(self._return_cart)
+        if not queue:
+            it = self.item_cb.currentData()
+            if not isinstance(it, dict):
+                return
+            qty = int(self.qty_in.value())
+            queue = [{
+                "item_id": it.get("id"),
+                "product_name": it.get("product_name") or "Item",
+                "quantity": qty,
+                "action": self.action_cb.currentData(),
+                "condition": self.cond_cb.currentData(),
+                "refund_mode": self.refund_mode_cb.currentData(),
+                "reason": self.reason_in.text().strip() or "Customer return",
+                "refund_amount": round(float(it.get("price_paid_per_unit") or 0) * qty, 2),
+            }]
+        inv_ref = self._order_data.get("invoice_number") or self._order_data.get("order_id")
+        self._submitting = True
+        self.proc_btn.setEnabled(False)
+
+        def _do_all():
+            done_items = []
+            for entry in queue:
+                api.post(
+                    "/orders/customer_returns/process/",
+                    json_body={
+                        "order_id": inv_ref,
+                        "item_id": entry["item_id"],
+                        "action": entry["action"],
+                        "condition": entry["condition"],
+                        "refund_mode": entry["refund_mode"],
+                        "quantity": entry["quantity"],
+                        "reason": entry["reason"],
+                    },
+                )
+                done_items.append(entry)
+            return done_items
+
+        def _ok(done_items):
+            self._submitting = False
+            tot_r = sum(float(x.get("refund_amount") or 0) for x in done_items)
+            if confirm(
+                self,
+                "Return Processed",
+                f"Processed {len(done_items)} return/exchange line(s) (Est. {fmt_inr(tot_r)}).\n\nPrint Return Receipt / Provisional Credit Note now?",
+            ):
+                from ..document_printer import open_return_receipt_dialog
+                open_return_receipt_dialog(
+                    {
+                        "id": inv_ref,
+                        "invoice_number": inv_ref,
+                        "customer_name": self._order_data.get("customer_name") or self._order_data.get("customer_phone") or "Walk-in Customer",
+                        "refund_mode": done_items[0].get("refund_mode") or "ORIGINAL",
+                        "reason": done_items[0].get("reason") or "Customer return",
+                        "items": done_items,
+                        "total_refund": tot_r,
+                    },
+                    store=load_config().get("active_store"),
+                    parent=self,
+                )
+            self.accept()
+
+        def _err(m):
+            self._submitting = False
+            self.proc_btn.setEnabled(True)
+            show_error(self, "Return Failed", m)
+
+        run_async(_do_all, on_success=_ok, on_error=_err)
+
+
+class BillInspectorDialog(FreeDialog):
+    """Complete Bill Inspector showing items, discounts, payments, GST & quick actions."""
+
+    def __init__(self, parent, order: dict):
+        super().__init__(parent)
+        self.order = order
+        inv = order.get("invoice_number") or order.get("order_id") or f"#{order.get('id')}"
+        self.setWindowTitle(f"Bill Inspector — {inv}")
+        self.resize(680, 500)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(10)
+
+        meta = QLabel(
+            f"Invoice: {inv}   ·   Status: {str(order.get('status') or '—').upper()}   ·   "
+            f"Date: {_fmt_ist(order.get('created_at') or '')}\n"
+            f"Customer: {order.get('customer_name') or 'Walk-in'} ({order.get('customer_phone') or '—'})   ·   "
+            f"Cashier: {order.get('cashier_name') or '—'}   ·   Payment: {order.get('payment_method') or '—'}\n"
+            f"Subtotal: {fmt_inr(order.get('subtotal') or order.get('total_amount') or 0)}   ·   "
+            f"Discount: {fmt_inr(order.get('discount_amount') or 0)}   ·   "
+            f"Net Payable: {fmt_inr(order.get('total_amount') or 0)}"
         )
+        meta.setWordWrap(True)
+        meta.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        meta.setStyleSheet("font-size: 12px; color: #E2E8F0; background: #131E31; border: 1px solid #24344F; border-radius: 8px; padding: 10px;")
+        lay.addWidget(meta)
+
+        tbl = make_table(["Item", "Qty", "Rate", "GST %", "Line Total"], stretch_cols=[0], row_height=30)
+        items = order.get("items") or []
+        tbl.setRowCount(len(items))
+        for i, it in enumerate(items):
+            qty = float(it.get("quantity") or 0)
+            rate = float(it.get("price") or it.get("unit_price") or 0)
+            set_cell(tbl, i, 0, it.get("product_name") or it.get("name") or "—", bold=True)
+            set_cell(tbl, i, 1, f"{qty:g}", align_right=True)
+            set_cell(tbl, i, 2, fmt_inr(rate), align_right=True)
+            set_cell(tbl, i, 3, f"{float(it.get('gst_rate') or 0):g}%", align_right=True)
+            set_cell(tbl, i, 4, fmt_inr(it.get("line_total") or (qty * rate)), align_right=True, bold=True)
+        lay.addWidget(tbl, 1)
+
+        br = QHBoxLayout()
+        br.addWidget(make_btn("Reprint Thermal", "", lambda: ReceiptDialog(self, order, is_reprint=True).exec()))
+        br.addWidget(make_btn("Print A4 Invoice", "", lambda: __import__("app.document_printer", fromlist=["open_invoice_document_dialog"]).open_invoice_document_dialog(order, parent=self)))
+        br.addStretch()
+        br.addWidget(make_btn("Close", "PrimaryBtn", self.accept))
+        lay.addLayout(br)
 
 
 class SalesHistoryModule(QWidget):
@@ -200,8 +377,12 @@ class SalesHistoryModule(QWidget):
             "Immutable POS invoice ledger, discounts, thermal reprint, office invoices & return inspection",
         )
         actions.addWidget(make_btn("Return / Exchange", "PrimaryBtn", self._open_return_wizard, icon_name="refresh"))
+        actions.addWidget(make_btn("Inspect Bill", "", self._inspect_selected_bill))
+        actions.addWidget(make_btn("Void Bill", "DangerBtn", self._void_selected_bill))
         actions.addWidget(make_btn("Print Invoice", "", self._open_a4_gst, icon_name="receipt"))
         actions.addWidget(make_btn("View / Reprint", "", self._view_selected, icon_name="printer"))
+        actions.addWidget(make_btn("WhatsApp E-Bill", "", self._whatsapp_selected))
+        actions.addWidget(make_btn("Copy E-Bill Link", "", self._copy_ebill_link))
         actions.addWidget(make_btn("Export CSV…", "", self._export_csv))
         actions.addWidget(make_btn("Refresh", "", self.on_show, icon_name="refresh"))
         root.addLayout(hdr)
@@ -230,8 +411,8 @@ class SalesHistoryModule(QWidget):
         flt.setSpacing(8)
         self._search_timer = QTimer(self)
         self._search_timer.setSingleShot(True)
-        self._search_timer.setInterval(120)
-        self._search_timer.timeout.connect(self._render_orders)
+        self._search_timer.setInterval(240)
+        self._search_timer.timeout.connect(lambda: self._go_page(1))
         self.search_in = QLineEdit()
         self.search_in.setPlaceholderText("Scan bill QR or search order ID (RS01-POS-…), invoice, customer, or phone…")
         self.search_in.returnPressed.connect(lambda: self._go_page(1))
@@ -239,12 +420,11 @@ class SalesHistoryModule(QWidget):
         flt.addWidget(self.search_in, 2)
 
         self.date_cb = QComboBox()
-        self.date_cb.addItem("All Time", "all")
+        self.date_cb.addItem("All Time", "")
         self.date_cb.addItem("Today", "today")
-        self.date_cb.addItem("Last 7 Days", "7d")
-        self.date_cb.addItem("Last 30 Days", "30d")
-        self.date_cb.addItem("This Month", "month")
-        self.date_cb.currentIndexChanged.connect(lambda _: self._render_orders())
+        self.date_cb.addItem("Last 7 Days", "week")
+        self.date_cb.addItem("Last 30 Days", "month")
+        self.date_cb.currentIndexChanged.connect(lambda _: self._go_page(1))
         flt.addWidget(self.date_cb)
 
         self.pay_cb = QComboBox()
@@ -253,9 +433,17 @@ class SalesHistoryModule(QWidget):
         self.pay_cb.addItem("UPI", "UPI")
         self.pay_cb.addItem("CARD", "CARD")
         self.pay_cb.addItem("Credit Due / Pay Later", "PAY_LATER")
-        self.pay_cb.addItem("SPLIT", "SPLIT")
-        self.pay_cb.currentIndexChanged.connect(lambda _: self._render_orders())
+        self.pay_cb.addItem("Split Payment", "MIXED")
+        self.pay_cb.currentIndexChanged.connect(lambda _: self._go_page(1))
         flt.addWidget(self.pay_cb)
+
+        self.status_cb = QComboBox()
+        self.status_cb.addItem("All Statuses", "")
+        self.status_cb.addItem("Completed / Delivered", "COMPLETED")
+        self.status_cb.addItem("Voided / Cancelled", "CANCELLED")
+        self.status_cb.addItem("Pending", "PENDING")
+        self.status_cb.currentIndexChanged.connect(lambda _: self._go_page(1))
+        flt.addWidget(self.status_cb)
 
         flt.addWidget(make_btn("Find", "PrimaryBtn", lambda: self._go_page(1)))
         l1.addLayout(flt)
@@ -319,17 +507,27 @@ class SalesHistoryModule(QWidget):
         self._page = max(1, min(max(1, self._total_pages), page))
         self._load_orders()
 
-    def _load_orders(self):
+    def _build_filter_params(self, page: int, page_size: int) -> dict:
         sid = load_config().get("active_store_id")
-        params: dict = {
-            "page": self._page,
-            "page_size": int(self.size_cb.currentData() or 25),
-        }
+        params: dict = {"page": page, "page_size": page_size}
         if sid:
             params["store"] = sid
-        q = self.search_in.text().strip()
+        q = _strip_bill_qr(self.search_in.text())
         if q:
-            params["search"] = q.lstrip("#")
+            params["search"] = q
+        df = self.date_cb.currentData()
+        if df:
+            params["filter"] = df
+        pm = self.pay_cb.currentData()
+        if pm:
+            params["payment_method"] = pm
+        st = self.status_cb.currentData()
+        if st:
+            params["status"] = st
+        return params
+
+    def _load_orders(self):
+        params = self._build_filter_params(self._page, int(self.size_cb.currentData() or 25))
         run_async(
             api.get,
             on_success=self._on_orders,
@@ -357,40 +555,7 @@ class SalesHistoryModule(QWidget):
         amber = "#FBBF24" if dark else "#B45309"
         red = "#F87171" if dark else "#DC2626"
 
-        q = self.search_in.text().strip().lstrip("#").lower()
-        date_flt = self.date_cb.currentData() or "all"
-        pay_flt = self.pay_cb.currentData() or ""
-        today = date.today()
-        cutoff = None
-        if date_flt == "today":
-            cutoff = today
-        elif date_flt == "7d":
-            cutoff = today - timedelta(days=6)
-        elif date_flt == "30d":
-            cutoff = today - timedelta(days=29)
-        elif date_flt == "month":
-            cutoff = today.replace(day=1)
-
-        rows = []
-        for o in self.orders:
-            oid_txt = str(o.get("order_id") or "")
-            inv_txt = str(o.get("invoice_number") or "")
-            cname = str(o.get("customer_name") or o.get("user_name") or "Walk-in Customer")
-            cphone = str(o.get("customer_phone") or o.get("user_phone") or "")
-            pm = str(o.get("payment_method") or "").upper()
-            dt_str = str(o.get("created_at") or "")[:10]
-            if q and not (q in oid_txt.lower() or q in inv_txt.lower() or q in cname.lower() or q in cphone.lower()):
-                continue
-            if pay_flt and pay_flt not in pm:
-                continue
-            if cutoff and dt_str:
-                try:
-                    if date.fromisoformat(dt_str) < cutoff:
-                        continue
-                except ValueError:
-                    pass
-            rows.append(o)
-
+        rows = list(self.orders)
         self._visible_orders = rows
         sum_sales = 0.0
         sum_disc = 0.0
@@ -405,22 +570,23 @@ class SalesHistoryModule(QWidget):
                 cname = o.get("customer_name") or o.get("user_name") or "Walk-in Customer"
                 cphone = o.get("customer_phone") or o.get("user_phone") or "—"
                 pm = str(o.get("payment_method") or "—").upper()
-                pm_lbl = "Pay Later" if pm in ("PAY_LATER", "KHATA", "CREDIT") else pm
+                pm_lbl = "Pay Later" if pm in ("PAY_LATER", "KHATA", "CREDIT") else ("Split" if pm == "MIXED" else pm)
                 if pm_lbl == "Pay Later":
                     due_cnt += 1
                 amt = float(o.get("total_amount") or 0)
                 disc = float(o.get("discount_amount") or 0)
-                sum_sales += amt
-                sum_disc += disc
+                st = str(o.get("status") or "—").upper()
+                if st != "CANCELLED":
+                    sum_sales += amt
+                    sum_disc += disc
                 gross = amt + disc
                 disc_txt = f"−{fmt_inr(disc)} ({(disc / gross * 100):.1f}% OFF)" if disc > 0 and gross > 0 else "—"
-                st = str(o.get("status") or "—").upper()
-                dt = str(o.get("created_at") or "")[:16].replace("T", " ")
+                dt = _fmt_ist(o.get("created_at") or "")
 
                 set_cell(self.orders_tbl, i, 0, inv_lbl, bold=True, user_data=o)
                 set_cell(self.orders_tbl, i, 1, cname, bold=(cname != "Walk-in Customer"))
                 set_cell(self.orders_tbl, i, 2, cphone)
-                set_cell(self.orders_tbl, i, 3, pm_lbl, bold=(pm_lbl == "Credit Due"), color=amber if pm_lbl == "Credit Due" else None)
+                set_cell(self.orders_tbl, i, 3, pm_lbl, bold=(pm_lbl == "Pay Later"), color=amber if pm_lbl == "Pay Later" else None)
                 set_cell(self.orders_tbl, i, 4, fmt_inr(amt), align_right=True, bold=True)
                 set_cell(self.orders_tbl, i, 5, disc_txt, align_right=True, bold=(disc > 0), color=amber if disc > 0 else ("#64748B" if not dark else "#475569"))
                 set_cell(self.orders_tbl, i, 6, o.get("cashier_name") or "—")
@@ -460,30 +626,123 @@ class SalesHistoryModule(QWidget):
         finally:
             self.ret_tbl.setUpdatesEnabled(True)
 
+    def _selected_order(self) -> dict | None:
+        row = self.orders_tbl.currentRow()
+        if row < 0:
+            show_info(self, "Select Invoice", "Select a bill row first.")
+            return None
+        it = self.orders_tbl.item(row, 0)
+        return it.data(Qt.ItemDataRole.UserRole) if it else None
+
+    def _inspect_selected_bill(self):
+        order = self._selected_order()
+        if not order:
+            return
+        oid = order.get("id")
+        if oid and not order.get("items"):
+            run_async(
+                api.get,
+                on_success=lambda full: BillInspectorDialog(self, full if isinstance(full, dict) else order).exec(),
+                on_error=lambda _: BillInspectorDialog(self, order).exec(),
+                path=f"/admin/orders/{oid}/",
+            )
+        else:
+            BillInspectorDialog(self, order).exec()
+
+    def _void_selected_bill(self):
+        order = self._selected_order()
+        if not order:
+            return
+        if str(order.get("status") or "").upper() == "CANCELLED":
+            show_info(self, "Already Voided", "This bill is already cancelled/voided.")
+            return
+        inv_lbl = order.get("invoice_number") or order.get("order_id") or f"#{order.get('id')}"
+        if not confirm(
+            self,
+            "Void / Cancel Bill",
+            f"Void invoice {inv_lbl} ({fmt_inr(order.get('total_amount') or 0)})?\n\n"
+            "This will atomically restock unreturned items, reverse Pay Later debt, "
+            "loyalty/gift allocations, and adjust the open cash shift.",
+        ):
+            return
+        pin = request_manager_pin(self, f"Void / cancel invoice {inv_lbl}")
+        if not pin:
+            return
+        run_async(
+            api.patch,
+            on_success=lambda _: (show_info(self, "Bill Voided", f"Invoice {inv_lbl} has been voided and reversed."), self.on_show()),
+            on_error=lambda m: show_error(self, "Void Failed", m),
+            path=f"/admin/orders/{order.get('id')}/",
+            json_body={"status": "CANCELLED", "manager_pin": pin},
+        )
+
+    def _get_ebill_url(self, order: dict) -> str:
+        url = str(order.get("digital_receipt_url") or order.get("ebill_url") or "").strip()
+        if url:
+            return url
+        inv = str(order.get("invoice_number") or order.get("order_id") or order.get("id") or "").strip()
+        base = (load_config().get("api_base_url") or "https://exidash.feroxtimes.com").rstrip("/")
+        if base.endswith("/api"):
+            base = base[:-4]
+        return f"{base}/bill/{inv}/"
+
+    def _copy_ebill_link(self):
+        order = self._selected_order()
+        if not order:
+            return
+        url = self._get_ebill_url(order)
+        QApplication.clipboard().setText(url)
+        show_info(self, "E-Bill Link Copied", f"Digital receipt link copied:\n{url}")
+
+    def _whatsapp_selected(self):
+        order = self._selected_order()
+        if not order:
+            return
+        phone = "".join(c for c in str(order.get("customer_phone") or order.get("user_phone") or "") if c.isdigit())
+        if len(phone) == 10:
+            phone = "91" + phone
+        inv = order.get("invoice_number") or order.get("order_id") or f"#{order.get('id')}"
+        url = self._get_ebill_url(order)
+        text = f"Thank you for shopping with us! Your digital bill #{inv} ({fmt_inr(order.get('total_amount') or 0)}): {url}"
+        wa = f"https://wa.me/{phone}?text={urllib.parse.quote(text)}" if phone else f"https://wa.me/?text={urllib.parse.quote(text)}"
+        webbrowser.open(wa)
+
     def _export_csv(self):
-        path, _ = QFileDialog.getSaveFileName(self, "Export Bills CSV", "exidash_sales_bills.csv", "CSV Files (*.csv)")
+        path, _ = QFileDialog.getSaveFileName(self, "Export Matching Bills CSV", "exidash_sales_bills.csv", "CSV Files (*.csv)")
         if not path:
             return
-        try:
-            with open(path, "w", newline="", encoding="utf-8") as fh:
-                w = csv.writer(fh)
-                w.writerow(["Order ID", "Invoice #", "Customer", "Phone", "Payment", "Amount", "Discount", "Cashier", "Status", "Date"])
-                for o in self._visible_orders:
-                    w.writerow([
-                        o.get("order_id") or "",
-                        o.get("invoice_number") or "",
-                        o.get("customer_name") or "Walk-in Customer",
-                        o.get("customer_phone") or "",
-                        o.get("payment_method") or "",
-                        o.get("total_amount") or 0,
-                        o.get("discount_amount") or 0,
-                        o.get("cashier_name") or "",
-                        o.get("status") or "",
-                        str(o.get("created_at") or "")[:19].replace("T", " "),
-                    ])
-            show_info(self, "Exported", f"CSV saved to:\n{path}")
-        except Exception as exc:
-            show_error(self, "Export Error", str(exc))
+        params = self._build_filter_params(1, 5000)
+
+        def _write_rows(data):
+            rows = data.get("results") if isinstance(data, dict) and "results" in data else unwrap_list(data)
+            try:
+                with open(path, "w", newline="", encoding="utf-8-sig") as fh:
+                    w = csv.writer(fh)
+                    w.writerow(["Order ID", "Invoice #", "Customer", "Phone", "Payment", "Amount", "Discount", "Cashier", "Status", "Date & Time"])
+                    for o in rows:
+                        w.writerow([
+                            _safe_csv_cell(o.get("order_id") or ""),
+                            _safe_csv_cell(o.get("invoice_number") or ""),
+                            _safe_csv_cell(o.get("customer_name") or "Walk-in Customer"),
+                            _safe_csv_cell(o.get("customer_phone") or ""),
+                            _safe_csv_cell(o.get("payment_method") or ""),
+                            o.get("total_amount") or 0,
+                            o.get("discount_amount") or 0,
+                            _safe_csv_cell(o.get("cashier_name") or ""),
+                            _safe_csv_cell(o.get("status") or ""),
+                            _safe_csv_cell(_fmt_ist(o.get("created_at") or "")),
+                        ])
+                show_info(self, "Exported", f"Exported {len(rows):,} matching bill(s) to:\n{path}")
+            except Exception as exc:
+                show_error(self, "Export Error", str(exc))
+
+        run_async(
+            api.get,
+            on_success=_write_rows,
+            on_error=lambda m: show_error(self, "Export Failed", m),
+            path="/admin/orders/",
+            params=params,
+        )
 
     def _open_return_wizard(self):
         prefill = ""
@@ -496,11 +755,9 @@ class SalesHistoryModule(QWidget):
 
     def _open_a4_gst(self):
         from ..document_printer import open_invoice_document_dialog
-        row = self.orders_tbl.currentRow()
-        if row < 0:
-            show_info(self, "Select Invoice", "Select a bill row first.")
+        order = self._selected_order()
+        if not order:
             return
-        order = self.orders_tbl.item(row, 0).data(Qt.ItemDataRole.UserRole) or {}
         oid = order.get("id")
         if oid and not order.get("items"):
             run_async(
@@ -513,20 +770,24 @@ class SalesHistoryModule(QWidget):
             open_invoice_document_dialog(order, parent=self)
 
     def _view_selected(self):
-        row = self.orders_tbl.currentRow()
-        if row < 0:
-            show_info(self, "Select Invoice", "Select a bill row first.")
-            return
-        order = self.orders_tbl.item(row, 0).data(Qt.ItemDataRole.UserRole)
+        order = self._selected_order()
         if not order:
             return
         oid = order.get("id")
+        store_meta = load_config().get("active_store") or {}
+
+        def _show_receipt(full):
+            payload = dict(full if isinstance(full, dict) else order)
+            if store_meta and not payload.get("store_details"):
+                payload["store_details"] = store_meta
+            ReceiptDialog(self, payload, is_reprint=True).exec()
+
         if oid and not order.get("items"):
             run_async(
                 api.get,
-                on_success=lambda full: ReceiptDialog(self, full if isinstance(full, dict) else order).exec(),
-                on_error=lambda _: ReceiptDialog(self, order).exec(),
+                on_success=_show_receipt,
+                on_error=lambda _: _show_receipt(order),
                 path=f"/admin/orders/{oid}/",
             )
         else:
-            ReceiptDialog(self, order).exec()
+            _show_receipt(order)

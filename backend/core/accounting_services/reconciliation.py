@@ -28,20 +28,24 @@ def build_month_end_checklist(recon):
             open_shifts_q = open_shifts_q.filter(store=store)
         open_shifts_count = open_shifts_q.count()
 
-        from orders.serializers.shifts import POSShiftSerializer
-        month_shifts = list(
-            POSShift.objects.filter(
-                opening_time__gte=start_dt,
-                opening_time__lt=next_start_dt,
-                **({'store': store} if store else {}),
-            ).prefetch_related('transactions')
+        closed_agg = POSShift.objects.filter(
+            opening_time__gte=start_dt,
+            opening_time__lt=next_start_dt,
+            actual_closing_cash__isnull=False,
+            **({'store': store} if store else {}),
+        ).aggregate(
+            cnt=Sum(F('actual_closing_cash') - F('actual_closing_cash') + 1),
+            exp=Sum('expected_closing_cash'),
+            act=Sum('actual_closing_cash'),
         )
-        for sh in month_shifts:
-            m = POSShiftSerializer(sh).get_live_metrics(sh)
-            if m.get('actual_closing_cash') is not None:
-                closed_shifts_count += 1
-                shift_expected_total += Decimal(str(m.get('expected_closing_cash') or 0))
-                shift_actual_total += Decimal(str(m['actual_closing_cash']))
+        closed_shifts_count = POSShift.objects.filter(
+            opening_time__gte=start_dt,
+            opening_time__lt=next_start_dt,
+            actual_closing_cash__isnull=False,
+            **({'store': store} if store else {}),
+        ).count()
+        shift_expected_total = Decimal(str(closed_agg['exp'] or 0))
+        shift_actual_total = Decimal(str(closed_agg['act'] or 0))
 
     # 2. Pending / Partial Operating Expenses (sum unpaid balance, NOT full amount on PARTIAL bills!)
     pending_exp_q = StoreExpense.objects.filter(billing_period=period).exclude(payment_status='PAID')

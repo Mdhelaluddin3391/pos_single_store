@@ -93,12 +93,33 @@ def _fmt_price(val):
         return ''
 
 
-def build_tspl_labels(labels, width_mm=50, height_mm=25, gap_mm=2, columns=1, store_name=''):
-    """Generate native TSPL2 commands for 1-up or 2-up thermal barcode sticker rolls (grocery, apparel tags, shelf & bin labels)."""
-    w = max(25, min(120, int(width_mm or 50)))
-    h = max(15, min(160, int(height_mm or 25)))
+def _dots_per_mm(dpi=203):
+    return 11.811 if int(dpi or 203) >= 280 else 8.0
+
+
+def build_tspl_labels(
+    labels,
+    width_mm=50,
+    height_mm=25,
+    gap_mm=2,
+    columns=1,
+    store_name='',
+    dpi=203,
+    offset_x_mm=0,
+    offset_y_mm=0,
+    darkness=None,
+    speed=None,
+    media_sensor='gap',
+):
+    """Generate native TSPL2 commands for 1-up or 2-up thermal barcode sticker rolls (10x8mm jewellery micro-tags up to 120x160mm shipping)."""
+    dpm = _dots_per_mm(dpi)
+    w = max(10, min(120, int(width_mm or 50)))
+    h = max(8, min(160, int(height_mm or 25)))
     gap = max(0, min(10, int(gap_mm if gap_mm is not None else 2)))
     cols = 2 if int(columns or 1) == 2 else 1
+    ox = int(round(float(offset_x_mm or 0) * dpm))
+    oy = int(round(float(offset_y_mm or 0) * dpm))
+    sensor = str(media_sensor or 'gap').strip().lower()
 
     # Flatten copies so 2-up pairs fill left & right cleanly
     flat = []
@@ -110,23 +131,53 @@ def build_tspl_labels(labels, width_mm=50, height_mm=25, gap_mm=2, columns=1, st
 
     total_w = (w * cols) + (gap if cols == 2 else 0)
     out = bytearray()
-    col_w_dots = w * DOTS_PER_MM
+    col_w_dots = int(round(w * dpm))
+    h_dots = int(round(h * dpm))
 
     for idx in range(0, len(flat), cols):
         row = flat[idx:idx + cols]
-        cmds = [
-            f'SIZE {total_w} mm, {h} mm',
-            f'GAP {gap} mm, 0 mm',
+        cmds = [f'SIZE {total_w} mm, {h} mm']
+        if sensor == 'blackmark':
+            cmds.append(f'BLINE {max(1, gap)} mm, 0 mm')
+        elif sensor == 'continuous':
+            cmds.append('GAP 0 mm, 0 mm')
+        else:
+            cmds.append(f'GAP {gap} mm, 0 mm')
+        if darkness is not None:
+            cmds.append(f'DENSITY {max(1, min(15, int(darkness)))}')
+        if speed is not None:
+            cmds.append(f'SPEED {max(1, min(8, int(speed)))}')
+        cmds.extend([
             'DIRECTION 1,0',
-            'REFERENCE 0,0',
+            f'REFERENCE {ox},{oy}',
             'CLS',
-        ]
+        ])
         for ci, (item, code) in enumerate(row):
-            x0 = ci * (col_w_dots + (gap * DOTS_PER_MM)) + 14
+            x0 = int(round(ci * (col_w_dots + (gap * dpm)))) + max(6, int(round(1.5 * dpm)))
             shop = _clean_text(item.get('store_name') or store_name, 28)
-            is_bin = str(item.get('label_type') or '').lower() == 'bin'
+            ltype = str(item.get('label_type') or '').lower()
+            is_bin = ltype == 'bin'
             subtitle = _clean_text(item.get('subtitle') or '', 34)
-            h_dots = h * DOTS_PER_MM
+            cost_cipher = _clean_text(item.get('cost_cipher') or '', 12)
+
+            # Specialized Jewellery / Optical Dumbbell Rat-Tail Tag (e.g. 72x10mm, 80x12mm)
+            # Left flap: Store/Purity/Weight/Price | Middle: blank tail | Right flap: Micro-Barcode + SKU
+            if ltype == 'jewellery' or (w >= 50 and h <= 14):
+                flap_w = int(col_w_dots * 0.36)
+                right_x = x0 + int(col_w_dots * 0.60)
+                name_j = _clean_text(item.get('name') or 'Item', 16)
+                meta_j = _clean_text(item.get('subtitle') or item.get('purity') or item.get('weight_meta') or '', 18)
+                price_j = _fmt_price(item.get('price') or item.get('mrp'))
+                if cost_cipher:
+                    price_j = f'{price_j} {cost_cipher}'.strip()
+                cmds.append(f'TEXT {x0},4,"1",0,1,1,"{name_j}"')
+                if meta_j:
+                    cmds.append(f'TEXT {x0},22,"1",0,1,1,"{meta_j}"')
+                if price_j:
+                    cmds.append(f'TEXT {x0},{max(38, h_dots - 22)},"1",0,1,1,"{price_j}"')
+                bc_h = max(24, min(48, h_dots - 22))
+                cmds.append(f'BARCODE {right_x},4,"128",{bc_h},1,0,1,1,"{code}"')
+                continue
 
             if is_bin:
                 # High-visibility Warehouse / Store Bin & Rack Label
@@ -143,6 +194,34 @@ def build_tspl_labels(labels, width_mm=50, height_mm=25, gap_mm=2, columns=1, st
                 bc_h = max(44, min(140, h_dots - y - 34))
                 narrow = 3 if w >= 75 else 2
                 cmds.append(f'BARCODE {x0},{y},"128",{bc_h},1,0,{narrow},{narrow},"{code}"')
+                continue
+
+            # Pharmacy Micro-Strip (<= 18mm tall, e.g. 35x15mm)
+            if ltype == 'pharmacy' or h <= 18:
+                name_p = _clean_text(item.get('name') or 'Medicine', 22)
+                batch = _clean_text(item.get('batch') or '', 10)
+                expiry = _clean_text(item.get('expiry') or '', 10)
+                mrp_p = _fmt_price(item.get('mrp') or item.get('price'))
+                cmds.append(f'TEXT {x0},4,"1",0,1,1,"{name_p}"')
+                meta_p = ' '.join(p for p in (f'B:{batch}' if batch else '', f'E:{expiry}' if expiry else '', mrp_p) if p)
+                if meta_p:
+                    cmds.append(f'TEXT {x0},22,"1",0,1,1,"{_clean_text(meta_p, 26)}"')
+                bc_h = max(28, min(52, h_dots - 56))
+                cmds.append(f'BARCODE {x0},40,"128",{bc_h},1,0,1,1,"{code}"')
+                continue
+
+            # Shelf-Edge Price Talker (wide strip >= 90mm, e.g. 100x30mm)
+            if ltype == 'shelf':
+                name_s = _clean_text(item.get('name') or 'Item', 36)
+                price_s = _fmt_price(item.get('price') or item.get('mrp'))
+                mrp_s = _fmt_price(item.get('mrp'))
+                cmds.append(f'TEXT {x0},10,"3",0,1,1,"{name_s}"')
+                if mrp_s and price_s and mrp_s != price_s:
+                    cmds.append(f'TEXT {x0},46,"2",0,1,1,"MRP {mrp_s}"')
+                if price_s:
+                    cmds.append(f'TEXT {x0},74,"4",0,1,1,"{price_s}"')
+                bc_x = x0 + int(col_w_dots * 0.48)
+                cmds.append(f'BARCODE {bc_x},50,"{"EAN13" if _is_ean13(code) else "128"}",{max(50, h_dots - 86)},1,0,2,2,"{code}"')
                 continue
 
             name = _clean_text(item.get('name') or item.get('title') or 'Item', 32)
@@ -167,16 +246,22 @@ def build_tspl_labels(labels, width_mm=50, height_mm=25, gap_mm=2, columns=1, st
             if sku and h >= 45 and sku != code:
                 cmds.append(f'TEXT {x0},{y},"1",0,1,1,"SKU: {sku}"')
                 y += 18
-            meta_parts = [p for p in [variant, f'B:{batch}' if batch else '', f'Exp:{expiry}' if expiry else ''] if p]
+            meta_parts = [p for p in [variant, f'B:{batch}' if batch else '', f'Exp:{expiry}' if expiry else '', cost_cipher] if p]
             if meta_parts:
                 cmds.append(f'TEXT {x0},{y},"1",0,1,1,"{_clean_text(" ".join(meta_parts), 30)}"')
                 y += 18
 
-            bc_height = max(40, min(140 if h >= 55 else 90, h_dots - y - 50))
+            bc_height = max(32, min(140 if h >= 55 else 90, h_dots - y - 50))
             bc_type = 'EAN13' if _is_ean13(code) else '128'
-            narrow = 3 if w >= 75 else 2
+            narrow = 3 if w >= 75 else (1 if w <= 38 else 2)
             cmds.append(f'BARCODE {x0},{y},"{bc_type}",{bc_height},1,0,{narrow},{narrow},"{code}"')
             y += bc_height + 24
+
+            # Electronics Dual-IMEI second barcode when imei2 is provided
+            imei2 = _clean_barcode(item.get('imei2') or '')
+            if imei2 and h >= 30:
+                cmds.append(f'BARCODE {x0},{min(y, h_dots - 56)},"128",28,1,0,1,1,"{imei2}"')
+                y += 42
 
             price_line = ''
             if mrp and price and mrp != price:
@@ -194,73 +279,119 @@ def build_tspl_labels(labels, width_mm=50, height_mm=25, gap_mm=2, columns=1, st
     return bytes(out)
 
 
-def build_zpl_labels(labels, width_mm=50, height_mm=25, store_name=''):
-    """Generate native ZPL II commands for Zebra thermal label printers (203 DPI)."""
-    w_dots = max(200, min(960, int(width_mm or 50) * DOTS_PER_MM))
-    h_dots = max(120, min(1280, int(height_mm or 25) * DOTS_PER_MM))
-    out = bytearray()
+def build_zpl_labels(
+    labels,
+    width_mm=50,
+    height_mm=25,
+    gap_mm=2,
+    columns=1,
+    store_name='',
+    dpi=203,
+    offset_x_mm=0,
+    offset_y_mm=0,
+    darkness=None,
+    speed=None,
+):
+    """Generate native ZPL II commands for Zebra thermal label printers (203/300 DPI, 1-up or 2-up, micro jewellery tags)."""
+    dpm = _dots_per_mm(dpi)
+    w_mm = max(10, min(120, int(width_mm or 50)))
+    h_mm = max(8, min(160, int(height_mm or 25)))
+    cols = 2 if int(columns or 1) == 2 else 1
+    gap_dots = int(round(max(0, min(10, int(gap_mm or 2))) * dpm))
+    col_w = int(round(w_mm * dpm))
+    total_w = col_w * cols + (gap_dots if cols == 2 else 0)
+    h_dots = int(round(h_mm * dpm))
+    lh_x = max(0, int(round(12 + float(offset_x_mm or 0) * dpm)))
+    lh_y = max(0, int(round(8 + float(offset_y_mm or 0) * dpm)))
 
+    flat = []
     for item, code, qty in _expand_labels(labels):
-        shop = _clean_text(item.get('store_name') or store_name, 28)
-        is_bin = str(item.get('label_type') or '').lower() == 'bin'
-        subtitle = _clean_text(item.get('subtitle') or '', 34)
+        for _ in range(qty):
+            flat.append((item, code))
+    if not flat:
+        return b''
 
-        if is_bin:
-            bc_h = max(44, min(130, h_dots - 115))
-            title_h = 44 if w_dots >= 600 and h_dots >= 360 else 32
-            zpl = ['^XA', f'^PW{w_dots}', f'^LL{h_dots}', '^LH16,12']
+    out = bytearray()
+    for idx in range(0, len(flat), cols):
+        row = flat[idx:idx + cols]
+        zpl = ['^XA', f'^PW{total_w}', f'^LL{h_dots}', f'^LH{lh_x},{lh_y}']
+        if darkness is not None:
+            zpl.append(f'~SD{max(1, min(30, int(darkness) * 2)):02d}')
+        if speed is not None:
+            zpl.append(f'^PR{max(2, min(8, int(speed)))}')
+
+        for ci, (item, code) in enumerate(row):
+            x0 = ci * (col_w + gap_dots)
+            shop = _clean_text(item.get('store_name') or store_name, 28)
+            ltype = str(item.get('label_type') or '').lower()
+            is_bin = ltype == 'bin'
+            subtitle = _clean_text(item.get('subtitle') or '', 34)
+            cost_cipher = _clean_text(item.get('cost_cipher') or '', 12)
+
+            if ltype == 'jewellery' or (w_mm >= 50 and h_mm <= 14):
+                rx = x0 + int(col_w * 0.60)
+                name_j = _clean_text(item.get('name') or 'Item', 16)
+                meta_j = _clean_text(item.get('subtitle') or item.get('purity') or '', 18)
+                price_j = f"{_fmt_price(item.get('price') or item.get('mrp'))} {cost_cipher}".strip()
+                zpl.append(f'^FO{x0},4^A0N,16,16^FD{name_j}^FS')
+                if meta_j:
+                    zpl.append(f'^FO{x0},22^A0N,14,14^FD{meta_j}^FS')
+                if price_j:
+                    zpl.append(f'^FO{x0},{max(38, h_dots - 22)}^A0N,16,16^FD{price_j}^FS')
+                bc_h = max(24, min(46, h_dots - 22))
+                zpl.append(f'^FO{rx},4^BY1,2,{bc_h}^BCN,{bc_h},Y,N,N^FD{code}^FS')
+                continue
+
+            if is_bin:
+                bc_h = max(44, min(130, h_dots - 115))
+                title_h = 44 if col_w >= 600 and h_dots >= 360 else 32
+                y = 4
+                if shop:
+                    zpl.append(f'^FO{x0},{y}^A0N,18,18^FD{shop}  BIN LOCATION^FS')
+                    y += 22
+                zpl.append(f'^FO{x0},{y}^A0N,{title_h},{title_h}^FD{code}^FS')
+                y += title_h + 8
+                if subtitle:
+                    zpl.append(f'^FO{x0},{y}^A0N,22,22^FD{subtitle}^FS')
+                    y += 28
+                zpl.append(f'^FO{x0},{y}^BY{3 if col_w >= 600 else 2},2,{bc_h}^BC,{bc_h},Y,N,N^FD{code}^FS')
+                continue
+
+            name = _clean_text(item.get('name') or item.get('title') or 'Item', 32)
+            mrp = _fmt_price(item.get('mrp'))
+            price = _fmt_price(item.get('price') or item.get('selling_price'))
+            batch = _clean_text(item.get('batch') or '', 12)
+            expiry = _clean_text(item.get('expiry') or '', 12)
+            bc_h = max(28, min(130 if h_dots >= 440 else 80, h_dots - 96))
+            bc_cmd = f'^BE,{bc_h},Y,N^FD{code}^FS' if _is_ean13(code) else f'^BC,{bc_h},Y,N,N^FD{code}^FS'
+
+            price_line = ''
+            if mrp and price and mrp != price:
+                price_line = f'MRP {mrp}  {price}'
+            elif price:
+                price_line = f'Price: {price}'
+            elif mrp:
+                price_line = f'MRP: {mrp}'
+            extra = ' '.join(p for p in (f'B:{batch}' if batch else '', f'Exp:{expiry}' if expiry else '', cost_cipher) if p)
+            if extra:
+                price_line = f'{price_line}  {extra}'.strip()
+
             y = 4
-            if shop:
-                zpl.append(f'^FO0,{y}^A0N,18,18^FD{shop}  BIN LOCATION^FS')
+            if shop and h_mm > 18:
+                zpl.append(f'^FO{x0},{y}^A0N,16,16^FD{shop}^FS')
+                y += 20
+            zpl.append(f'^FO{x0},{y}^A0N,{28 if h_dots >= 440 else 20},{28 if h_dots >= 440 else 20}^FD{name}^FS')
+            y += 32 if h_dots >= 440 else 24
+            if subtitle and h_mm > 18:
+                zpl.append(f'^FO{x0},{y}^A0N,18,18^FD{subtitle}^FS')
                 y += 22
-            zpl.append(f'^FO0,{y}^A0N,{title_h},{title_h}^FD{code}^FS')
-            y += title_h + 8
-            if subtitle:
-                zpl.append(f'^FO0,{y}^A0N,22,22^FD{subtitle}^FS')
-                y += 28
-            zpl.append(f'^FO0,{y}^BY{3 if w_dots >= 600 else 2},2,{bc_h}^BC,{bc_h},Y,N,N^FD{code}^FS')
-            zpl.append(f'^PQ{qty},0,1,Y')
-            zpl.append('^XZ')
-            out += ('\r\n'.join(zpl) + '\r\n').encode('ascii', errors='replace')
-            continue
+            eff_bc_h = max(28, min(bc_h, h_dots - y - (48 if price_line else 20)))
+            mod_w = 3 if col_w >= 600 else (1 if w_mm <= 38 else 2)
+            zpl.append(f'^FO{x0},{y}^BY{mod_w},2,{eff_bc_h}{bc_cmd}')
+            if price_line:
+                zpl.append(f'^FO{x0},{min(h_dots - 24, y + eff_bc_h + 22)}^A0N,{24 if h_dots >= 440 else 18},{24 if h_dots >= 440 else 18}^FD{price_line}^FS')
 
-        name = _clean_text(item.get('name') or item.get('title') or 'Item', 32)
-        mrp = _fmt_price(item.get('mrp'))
-        price = _fmt_price(item.get('price') or item.get('selling_price'))
-        expiry = _clean_text(item.get('expiry') or '', 12)
-        bc_h = max(36, min(130 if h_dots >= 440 else 80, h_dots - 110))
-        bc_cmd = f'^BE,{bc_h},Y,N^FD{code}^FS' if _is_ean13(code) else f'^BC,{bc_h},Y,N,N^FD{code}^FS'
-
-        price_line = ''
-        if mrp and price and mrp != price:
-            price_line = f'MRP {mrp}   {price}'
-        elif price:
-            price_line = f'Price: {price}'
-        elif mrp:
-            price_line = f'MRP: {mrp}'
-        if expiry:
-            price_line = f'{price_line}  Exp:{expiry}'.strip()
-
-        zpl = [
-            '^XA',
-            f'^PW{w_dots}',
-            f'^LL{h_dots}',
-            '^LH12,10',
-        ]
-        y = 4
-        if shop:
-            zpl.append(f'^FO0,{y}^A0N,16,16^FD{shop}^FS')
-            y += 20
-        zpl.append(f'^FO0,{y}^A0N,{28 if h_dots >= 440 else 20},{28 if h_dots >= 440 else 20}^FD{name}^FS')
-        y += 32 if h_dots >= 440 else 26
-        if subtitle:
-            zpl.append(f'^FO0,{y}^A0N,20,20^FD{subtitle}^FS')
-            y += 24
-        eff_bc_h = max(36, min(bc_h, h_dots - y - (56 if price_line else 24)))
-        zpl.append(f'^FO0,{y}^BY{3 if w_dots >= 600 else 2},2,{eff_bc_h}{bc_cmd}')
-        if price_line:
-            zpl.append(f'^FO0,{min(h_dots - 26, y + eff_bc_h + 24)}^A0N,{26 if h_dots >= 440 else 20},{26 if h_dots >= 440 else 20}^FD{price_line}^FS')
-        zpl.append(f'^PQ{qty},0,1,Y')
+        zpl.append('^PQ1,0,1,Y')
         zpl.append('^XZ')
         out += ('\r\n'.join(zpl) + '\r\n').encode('ascii', errors='replace')
     return bytes(out)
@@ -403,19 +534,43 @@ def build_cpcl_labels(labels, width_mm=50, height_mm=25, store_name=''):
     return bytes(out)
 
 
-def build_barcode_labels(labels, protocol='auto', printer_name='', width_mm=50, height_mm=25, gap_mm=2, columns=1, paper_width='58mm', store_name=''):
+def build_barcode_labels(
+    labels,
+    protocol='auto',
+    printer_name='',
+    width_mm=50,
+    height_mm=25,
+    gap_mm=2,
+    columns=1,
+    paper_width='58mm',
+    store_name='',
+    dpi=203,
+    offset_x_mm=0,
+    offset_y_mm=0,
+    darkness=None,
+    speed=None,
+    media_sensor='gap',
+):
     """Unified entry point returning (raw_bytes, resolved_protocol)."""
     proto = str(protocol or 'auto').strip().lower()
     if proto not in ('tspl', 'zpl', 'epl2', 'cpcl', 'escpos'):
         proto = detect_label_protocol(printer_name)
     if proto == 'zpl':
-        return build_zpl_labels(labels, width_mm=width_mm, height_mm=height_mm, store_name=store_name), 'zpl'
+        return build_zpl_labels(
+            labels, width_mm=width_mm, height_mm=height_mm, gap_mm=gap_mm, columns=columns,
+            store_name=store_name, dpi=dpi, offset_x_mm=offset_x_mm, offset_y_mm=offset_y_mm,
+            darkness=darkness, speed=speed,
+        ), 'zpl'
     if proto == 'epl2':
         return build_epl2_labels(labels, width_mm=width_mm, height_mm=height_mm, gap_mm=gap_mm, store_name=store_name), 'epl2'
     if proto == 'cpcl':
         return build_cpcl_labels(labels, width_mm=width_mm, height_mm=height_mm, store_name=store_name), 'cpcl'
     if proto == 'tspl':
-        return build_tspl_labels(labels, width_mm=width_mm, height_mm=height_mm, gap_mm=gap_mm, columns=columns, store_name=store_name), 'tspl'
+        return build_tspl_labels(
+            labels, width_mm=width_mm, height_mm=height_mm, gap_mm=gap_mm, columns=columns,
+            store_name=store_name, dpi=dpi, offset_x_mm=offset_x_mm, offset_y_mm=offset_y_mm,
+            darkness=darkness, speed=speed, media_sensor=media_sensor,
+        ), 'tspl'
     return build_escpos_labels(labels, paper_width=paper_width, store_name=store_name), 'escpos'
 
 

@@ -99,10 +99,10 @@ class POSRemoteScanView(APIView):
                 if touched:
                     cache.set(dev_key, devs, timeout=30 * 24 * 3600)
 
-            # Verify bound POS terminal session is still active
+            # Verify bound POS terminal session is still active (fail closed when cleared/expired!)
             if terminal_id and session_id:
                 active_sess = cache.get(f'store_term_session:{resolved_store_id}:{terminal_id}')
-                if active_sess and str(active_sess) != session_id:
+                if not active_sess or str(active_sess) != session_id:
                     return Response(
                         {"error": "POS session expired. Re-scan Pairing QR on the PC.", "revoked": True, "session_expired": True},
                         status=status.HTTP_403_FORBIDDEN,
@@ -184,10 +184,13 @@ class POSRemoteScanView(APIView):
             try:
                 scan_event['counter_name'] = str(raw_counter).strip()[:40]
                 scan_event['counter_slug'] = c_slug
-                async_to_sync(channel_layer.group_send)(
-                    f'pos_scanner_group_{resolved_store_id}',
-                    scan_event
-                )
+                scan_event['terminal_id'] = terminal_id
+                scan_event['session_id'] = session_id
+                target_group = f'pos_scanner_group_{resolved_store_id}_{c_slug}' if c_slug else f'pos_scanner_group_{resolved_store_id}'
+                async_to_sync(channel_layer.group_send)(target_group, scan_event)
+                if c_slug:
+                    # Also broadcast to store-wide listeners (consumers without a counter filter)
+                    async_to_sync(channel_layer.group_send)(f'pos_scanner_group_{resolved_store_id}', scan_event)
             except Exception as ws_err:
                 logger.warning(f"POS Remote Scan WebSocket broadcast skipped: {ws_err}")
 

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import {
   View,
   Text,
@@ -7,6 +7,7 @@ import {
   TouchableOpacity,
   Modal,
   ActivityIndicator,
+  Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { IndianRupee, ScanBarcode, X, Check, RotateCcw } from 'lucide-react-native';
@@ -34,6 +35,7 @@ export default function StorePricingPage() {
   const [costIn, setCostIn] = useState('');
   const [spIn, setSpIn] = useState('');
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
 
   const openEditor = (item) => {
     setEditing(item);
@@ -94,19 +96,9 @@ export default function StorePricingPage() {
     setEditing(null);
   };
 
-  const savePrice = async () => {
-    if (!editing) return;
-    const mrp = parseFloat(mrpIn);
-    const cost = parseFloat(costIn);
-    const sp = parseFloat(spIn);
-    if ([mrp, cost, sp].some((n) => Number.isNaN(n) || n < 0)) {
-      showToast('Enter valid non-negative price values.', 'error');
-      return;
-    }
-    if (mrp > 0 && sp > mrp) {
-      showToast(`Selling price cannot exceed MRP (${fmt(mrp)}).`, 'error');
-      return;
-    }
+  const executeSavePrice = async (mrp, cost, sp) => {
+    if (!editing || savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     try {
       await storeApi.patch(`/pos/items/${editing.id}/`, {
@@ -129,8 +121,40 @@ export default function StorePricingPage() {
       playScanError();
       showToast(e.response?.data?.error || e.response?.data?.detail || 'Failed to update price.', 'error');
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
+  };
+
+  const savePrice = async () => {
+    if (!editing || savingRef.current) return;
+    const mrp = parseFloat(mrpIn);
+    const cost = parseFloat(costIn);
+    const sp = parseFloat(spIn);
+    if ([mrp, cost, sp].some((n) => Number.isNaN(n) || n < 0)) {
+      showToast('Enter valid non-negative price values.', 'error');
+      return;
+    }
+    if (sp <= 0) {
+      showToast('Selling price must be greater than ₹0.', 'error');
+      return;
+    }
+    if (mrp > 0 && sp > mrp) {
+      showToast(`Selling price cannot exceed MRP (${fmt(mrp)}).`, 'error');
+      return;
+    }
+    if (cost > 0 && sp < cost) {
+      Alert.alert(
+        'Selling Below Purchase Cost',
+        `Selling Price (${fmt(sp)}) is below Purchase Cost (${fmt(cost)}). Save anyway?`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Save Below Cost', style: 'destructive', onPress: () => executeSavePrice(mrp, cost, sp) },
+        ]
+      );
+      return;
+    }
+    await executeSavePrice(mrp, cost, sp);
   };
 
   const previewCost = parseFloat(costIn) || 0;

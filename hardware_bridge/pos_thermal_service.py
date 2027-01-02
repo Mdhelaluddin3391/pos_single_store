@@ -526,6 +526,11 @@ def build_escpos_receipt(order, store_settings=None, paper_width="58mm"):
     if is_boutique:
         buf += divider
 
+    if order.get("is_reprint"):
+        buf += ESC + b'E\x01'
+        buf += b"*** DUPLICATE / REPRINT ***\n"
+        buf += ESC + b'E\x00'
+
     if is_pay_later:
         buf += ESC + b'E\x01'
         buf += b"*** STORE CREDIT INVOICE ***\n" if has_gstin else b"*** STORE CREDIT BILL ***\n"
@@ -716,14 +721,21 @@ def build_escpos_receipt(order, store_settings=None, paper_width="58mm"):
         
     tax = float(order.get("tax") or 0.0)
     if tax > 0:
-        buf += safe_encode_escpos(format_two_column("GST / Taxes:", f"{tax:.2f}", line_width))
+        buf += safe_encode_escpos(format_two_column("GST / Taxes (Incl.):" if not is_online else "GST / Taxes:", f"{tax:.2f}", line_width))
         
     total_amt = float(order.get("total_amount") or 0.0)
     
-    # Round-Off Adjustment if present (strictly based on active printed items)
-    raw_calc = items_sub + delivery_fee + handling_fee + delivery_tip + tax - discount
-    round_diff = total_amt - raw_calc
-    if abs(round_diff) >= 0.01:
+    # Round-Off Adjustment: prefer explicit order round_off; otherwise choose inclusive vs exclusive
+    # formula cleanly so GST-inclusive retail bills NEVER print a fake negative Round-Off!
+    if order.get("round_off") is not None:
+        round_diff = float(order.get("round_off") or 0.0)
+    else:
+        raw_incl = items_sub + delivery_fee + handling_fee + delivery_tip - discount
+        raw_excl = raw_incl + tax
+        diff_incl = total_amt - raw_incl
+        diff_excl = total_amt - raw_excl
+        round_diff = diff_incl if abs(diff_incl) <= abs(diff_excl) else diff_excl
+    if 0.01 <= abs(round_diff) <= 5.0:
         buf += safe_encode_escpos(format_two_column("Round-Off:", f"{round_diff:+.2f}", line_width))
 
     savings = float(order.get("savings_amount") or 0.0)
@@ -752,6 +764,12 @@ def build_escpos_receipt(order, store_settings=None, paper_width="58mm"):
                 buf += safe_encode_escpos(format_two_column(f"  * {method}", f"Rs. {amt:.2f}", line_width))
         else:
             buf += safe_encode_escpos(format_two_column("Payment Mode:", pm, line_width))
+        cash_tendered = float(order.get("cash_tendered") or 0.0)
+        if not is_pay_later and cash_tendered > 0:
+            change_ret = float(order.get("change_returned") if order.get("change_returned") is not None else max(0.0, cash_tendered - total_amt))
+            buf += safe_encode_escpos(format_two_column("Cash Received:", f"Rs. {cash_tendered:.2f}", line_width))
+            if change_ret > 0.005:
+                buf += safe_encode_escpos(format_two_column("Change Returned:", f"Rs. {change_ret:.2f}", line_width))
     
     pld = order.get("pay_later_details")
     if is_pay_later:
@@ -877,8 +895,9 @@ def build_escpos_receipt(order, store_settings=None, paper_width="58mm"):
         for s_line in (textwrap.wrap(sup_str, width=line_width, break_long_words=False, break_on_hyphens=False) or [sup_str]):
             buf += safe_encode_escpos(s_line + "\n")
     
-    # 9. Feed 4 lines (or 3 for compact saver) to clear the manual tear bar
+    # 9. Feed 4 lines (or 3 for compact saver) + ESC/POS partial auto-cut (ignored on tear-bar units)
     buf += ESC + (b'd\x03' if is_compact else b'd\x04')
+    buf += GS + b'V\x42\x00'
     
     return bytes(buf)
 
@@ -901,13 +920,18 @@ def build_escpos_shift_report(shift_data, store_settings=None, report_type="Z-RE
 
     m = shift_data.get("live_metrics") or shift_data
     buf += safe_encode_escpos(format_two_column("Shift ID:", f"#{shift_data.get('id', '-')}", line_width))
-    buf += safe_encode_escpos(format_two_column("Cashier:", str(shift_data.get("cashier_name") or "Counter 1"), line_width))
+    buf += safe_encode_escpos(format_two_column("Counter:", str(shift_data.get("counter_name") or "Counter 1"), line_width))
+    buf += safe_encode_escpos(format_two_column("Cashier:", str(shift_data.get("cashier_name") or "Cashier"), line_width))
     buf += safe_encode_escpos(format_two_column("Status:", str(shift_data.get("status") or "OPEN"), line_width))
     buf += (b"-" * line_width + b"\n")
     buf += safe_encode_escpos(format_two_column("Opening Float:", f"Rs. {float(m.get('opening_float') or 0):.2f}", line_width))
     buf += safe_encode_escpos(format_two_column("Cash Sales:", f"Rs. {float(m.get('cash_sales') or 0):.2f}", line_width))
     buf += safe_encode_escpos(format_two_column("UPI/Digital:", f"Rs. {float(m.get('upi_sales') or 0):.2f}", line_width))
+    if float(m.get('card_sales') or 0) > 0:
+        buf += safe_encode_escpos(format_two_column("Card Sales:", f"Rs. {float(m.get('card_sales') or 0):.2f}", line_width))
     buf += safe_encode_escpos(format_two_column("PayLater Due:", f"Rs. {float(m.get('pay_later_sales') or 0):.2f}", line_width))
+    if float(m.get('cash_refunds') or 0) > 0:
+        buf += safe_encode_escpos(format_two_column("Cash Refunds:", f"Rs. {float(m.get('cash_refunds') or 0):.2f}", line_width))
     buf += safe_encode_escpos(format_two_column("Cash In (+):", f"Rs. {float(m.get('cash_in') or 0):.2f}", line_width))
     buf += safe_encode_escpos(format_two_column("Cash Out (-):", f"Rs. {float(m.get('cash_out') or 0):.2f}", line_width))
     buf += (b"-" * line_width + b"\n")
@@ -921,9 +945,11 @@ def build_escpos_shift_report(shift_data, store_settings=None, report_type="Z-RE
     buf += ESC + b'E\x00'
     buf += (b"=" * line_width + b"\n")
     buf += ESC + b'a\x01'
-    buf += safe_encode_escpos(f"Orders Billed: {m.get('orders_count', 0)}\n")
+    bills_cnt = int(m.get('total_bills') if m.get('total_bills') is not None else (m.get('orders_count') or 0))
+    buf += safe_encode_escpos(f"Orders Billed: {bills_cnt}\n")
     buf += b"Cashier Sign: __________________\n"
     buf += ESC + b'd\x04'
+    buf += GS + b'V\x42\x00'  # Partial auto-cut (gracefully ignored on printers without cutter)
     return bytes(buf)
 
 
@@ -1008,6 +1034,8 @@ def build_raster_receipt(order, store_settings=None, paper_width="58mm"):
     items = order.get("items") or []
 
     lines = []  # (text, font, align)
+    if order.get("is_reprint"):
+        lines.append(("*** DUPLICATE / REPRINT ***", f_bold, "center"))
     lines.append(("RETAIL TAX INVOICE" if gstin else "RETAIL BILL / RECEIPT", f_bold, "center"))
     lines.append((brand, f_title, "center"))
     if addr:
@@ -1033,6 +1061,23 @@ def build_raster_receipt(order, store_settings=None, paper_width="58mm"):
     if discount_amt > 0.005:
         lines.append((format_two_column("Discount:", f"-₹{discount_amt:.2f}", line_chars).rstrip("\n"), f_reg, "left"))
     lines.append((format_two_column("GRAND TOTAL:", f"₹{total_amt:.2f}", line_chars).rstrip("\n"), f_title, "left"))
+    payments = order.get("payments") or []
+    if len(payments) > 1:
+        lines.append(("Split Payments:", f_bold, "left"))
+        for p in payments:
+            lines.append((format_two_column(f"  {str(p.get('payment_method') or 'CASH').upper()}", f"₹{float(p.get('amount') or 0):.2f}", line_chars).rstrip("\n"), f_reg, "left"))
+    cash_tendered = float(order.get("cash_tendered") or 0.0)
+    if cash_tendered > 0:
+        chg = float(order.get("change_returned") if order.get("change_returned") is not None else max(0.0, cash_tendered - total_amt))
+        lines.append((format_two_column("Cash Received:", f"₹{cash_tendered:.2f}", line_chars).rstrip("\n"), f_reg, "left"))
+        if chg > 0.005:
+            lines.append((format_two_column("Change Returned:", f"₹{chg:.2f}", line_chars).rstrip("\n"), f_bold, "left"))
+    pld = order.get("pay_later_details")
+    if isinstance(pld, dict):
+        lines.append(("-" * line_chars, f_reg, "left"))
+        lines.append(("PAY LATER LEDGER", f_bold, "center"))
+        lines.append((format_two_column("Prev Due:", f"₹{float(pld.get('previous_due') or 0):.2f}", line_chars).rstrip("\n"), f_reg, "left"))
+        lines.append((format_two_column("Total Due:", f"₹{float(pld.get('total_due') or 0):.2f}", line_chars).rstrip("\n"), f_bold, "left"))
     lines.append(("=" * line_chars, f_reg, "left"))
     footer = str(store_settings.get("receipt_footer") or "Thank you for shopping with us!").strip()
     for ln in textwrap.wrap(footer, width=line_chars):
@@ -1059,6 +1104,7 @@ def build_raster_receipt(order, store_settings=None, paper_width="58mm"):
     if qr_bitmap:
         buf += b"\n" + qr_bitmap + b"\n"
     buf += ESC + b"d\x04"
+    buf += GS + b"V\x42\x00"
     return bytes(buf)
 
 
@@ -1073,6 +1119,8 @@ def build_star_receipt(order, store_settings=None, paper_width="80mm"):
     buf += ESC + b"@"  # Reset Star printer
     buf += ESC + GS + b"a\x01"  # Center align (Star Line)
     buf += ESC + b"E"  # Bold ON
+    if order.get("is_reprint"):
+        buf += b"*** DUPLICATE / REPRINT ***\n"
     brand = str(store_settings.get("pos_display_name") or store_settings.get("name") or order.get("store_name") or "RETAIL STORE").upper()
     buf += safe_encode_escpos(brand + "\n")
     buf += ESC + b"F"  # Bold OFF
@@ -1108,6 +1156,22 @@ def build_star_receipt(order, store_settings=None, paper_width="80mm"):
     buf += ESC + b"E"
     buf += safe_encode_escpos(format_two_column("GRAND TOTAL:", f"Rs. {float(order.get('total_amount') or 0):.2f}", line_width))
     buf += ESC + b"F"
+    payments = order.get("payments") or []
+    if len(payments) > 1:
+        buf += b"Split Payments:\n"
+        for p in payments:
+            buf += safe_encode_escpos(format_two_column(f"  {str(p.get('payment_method') or 'CASH').upper()}", f"Rs. {float(p.get('amount') or 0):.2f}", line_width))
+    cash_tendered = float(order.get("cash_tendered") or 0.0)
+    if cash_tendered > 0:
+        chg = float(order.get("change_returned") if order.get("change_returned") is not None else max(0.0, cash_tendered - float(order.get('total_amount') or 0)))
+        buf += safe_encode_escpos(format_two_column("Cash Received:", f"Rs. {cash_tendered:.2f}", line_width))
+        if chg > 0.005:
+            buf += safe_encode_escpos(format_two_column("Change Returned:", f"Rs. {chg:.2f}", line_width))
+    pld = order.get("pay_later_details")
+    if isinstance(pld, dict):
+        buf += (b"-" * line_width + b"\n")
+        buf += safe_encode_escpos(format_two_column("Previous Due:", f"Rs. {float(pld.get('previous_due') or 0):.2f}", line_width))
+        buf += safe_encode_escpos(format_two_column("Total Due:", f"Rs. {float(pld.get('total_due') or 0):.2f}", line_width))
     buf += (b"=" * line_width + b"\n")
     buf += ESC + GS + b"a\x01"
     footer = str(store_settings.get("receipt_footer") or "Thank you for shopping with us!").strip()
@@ -1630,8 +1694,11 @@ class ThermalPrintHandler(BaseHTTPRequestHandler):
                 target_printer = payload.get("printer_name") or None
                 if target_printer:
                     target_printer = _sanitize_printer_target(target_printer)
-                # Standard ESC/POS cash drawer kick pulse (pin 2)
-                kick_bytes = ESC + b'\x70\x00\x19\xfa'
+                # Cash drawer kick pulse: Star BEL (0x07) for Star printers, ESC/POS Pin 2 + Pin 5 otherwise
+                if detect_receipt_protocol(target_printer or "") == "star":
+                    kick_bytes = b"\x07"
+                else:
+                    kick_bytes = ESC + b'\x70\x00\x19\xfa' + ESC + b'\x70\x01\x19\xfa'
                 ok, msg = send_raw_to_printer(kick_bytes, target_printer)
                 self.send_response(200 if ok else 500)
                 self._set_cors()

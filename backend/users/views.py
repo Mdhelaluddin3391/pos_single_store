@@ -50,13 +50,13 @@ class LoginView(APIView):
                 cache.set(rate_limit_key, rate_count + 1, timeout=300)
             
             # Pre-validate user registration & active status before sending OTP
-            store_app_roles = ['EMPLOYEE', 'STORE_SUPERVISOR', 'INVENTORY_MANAGER', 'PICKER_PACKER', 'CASHIER', 'MANAGER', 'ADMIN', 'CEO']
+            store_app_roles = ['EMPLOYEE', 'STORE_SUPERVISOR', 'INVENTORY_MANAGER', 'CASHIER', 'MANAGER', 'ADMIN', 'CEO']
             if app_type == 'STORE':
                 user = User.objects.filter(phone=phone).first()
                 if not user or (user.role not in store_app_roles and not user.is_superuser):
                     if user and user.role in ('ACCOUNTANT', 'CATALOG_MANAGER'):
                         return Response(
-                            {'error': 'Web-only role (Accountant / Catalog Manager): please sign in via the Admin Web Dashboard.'},
+                            {'error': 'Desktop-only role (Accountant / Catalog Manager): please sign in via ExiDash Desktop POS.'},
                             status=status.HTTP_403_FORBIDDEN
                         )
                     return Response(
@@ -137,14 +137,14 @@ class VerifyOTPView(APIView):
 
         otp = str(otp).strip()
 
-        # PRE-CHECK: verify user exists / staff role for STORE and RIDER
-        store_app_roles = ['EMPLOYEE', 'STORE_SUPERVISOR', 'INVENTORY_MANAGER', 'PICKER_PACKER', 'CASHIER', 'MANAGER', 'ADMIN', 'CEO']
+        # PRE-CHECK: verify user exists / staff role for STORE
+        store_app_roles = ['EMPLOYEE', 'STORE_SUPERVISOR', 'INVENTORY_MANAGER', 'CASHIER', 'MANAGER', 'ADMIN', 'CEO']
         if app_type == 'STORE':
             user = User.objects.filter(phone=phone).first()
             if not user or (user.role not in store_app_roles and not user.is_superuser):
                 if user and user.role in ('ACCOUNTANT', 'CATALOG_MANAGER'):
                     return Response(
-                        {'error': 'Web-only role (Accountant / Catalog Manager): please sign in via the Admin Web Dashboard.'},
+                        {'error': 'Desktop-only role (Accountant / Catalog Manager): please sign in via ExiDash Desktop POS.'},
                         status=status.HTTP_403_FORBIDDEN
                     )
                 return Response(
@@ -309,7 +309,7 @@ class AdminLoginView(APIView):
 
         allowed_roles = [
             'ADMIN', 'MANAGER', 'CEO', 'STORE_SUPERVISOR', 'INVENTORY_MANAGER',
-            'PICKER_PACKER', 'ACCOUNTANT', 'CATALOG_MANAGER', 'EMPLOYEE', 'CASHIER',
+            'ACCOUNTANT', 'CATALOG_MANAGER', 'EMPLOYEE', 'CASHIER',
         ]
         if user.role not in allowed_roles and not user.is_superuser and not user.is_staff:
             return Response({'error': 'Unauthorized: Team & Admin access only.'}, status=status.HTTP_403_FORBIDDEN)
@@ -774,7 +774,7 @@ class GoogleAdminLoginView(APIView):
 
         allowed_roles = [
             'ADMIN', 'MANAGER', 'CEO', 'STORE_SUPERVISOR', 'INVENTORY_MANAGER',
-            'PICKER_PACKER', 'ACCOUNTANT', 'CATALOG_MANAGER', 'EMPLOYEE', 'CASHIER',
+            'ACCOUNTANT', 'CATALOG_MANAGER', 'EMPLOYEE', 'CASHIER',
         ]
         if user.role not in allowed_roles and not user.is_superuser and not user.is_staff:
             return Response({'error': 'Unauthorized: Staff & Admin access only.'}, status=status.HTTP_403_FORBIDDEN)
@@ -1454,19 +1454,12 @@ class ChangePasswordView(APIView):
 
 
 class LogoutAllSessionsView(APIView):
-    """Revoke all outstanding refresh tokens for the signed-in user."""
+    """Revoke all outstanding refresh tokens and active access tokens for the signed-in user."""
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
-        revoked = 0
-        try:
-            from rest_framework_simplejwt.token_blacklist.models import OutstandingToken, BlacklistedToken
-            for ot in OutstandingToken.objects.filter(user=request.user):
-                _, created = BlacklistedToken.objects.get_or_create(token=ot)
-                if created:
-                    revoked += 1
-        except Exception:
-            pass
+        from users.authentication import revoke_user_sessions
+        revoked = revoke_user_sessions(request.user, revoke_store_devices=True, reason='logout_all')
         return Response({'message': 'Signed out from all devices.', 'revoked_tokens': revoked})
 
 

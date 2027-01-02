@@ -6,9 +6,11 @@ Matches the modern split layout:
 """
 import csv
 import webbrowser
+from datetime import datetime, timezone
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
@@ -29,10 +31,12 @@ from PySide6.QtWidgets import (
 from ..api_client import api
 from ..config import fmt_inr, load_config
 from ..feature_flags import resolve_features, subscribe_settings_change, unsubscribe_settings_change
+from ..hardware import open_cash_drawer
 from ..theme import get_tokens
 from ..widgets.common import (
     FreeDialog,
     confirm,
+    copy_to_clipboard,
     make_btn,
     make_page_header,
     make_table,
@@ -44,12 +48,25 @@ from ..widgets.common import (
 from ..workers import run_async
 
 
+def _fmt_local_dt(raw: str | None) -> str:
+    s = str(raw or "").strip()
+    if not s:
+        return "—"
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone().strftime("%d %b %Y, %I:%M %p")
+    except Exception:
+        return s[:16].replace("T", " ")
+
+
 class CustomerDialog(FreeDialog):
     def __init__(self, parent, cust: dict | None = None):
         super().__init__(parent)
         self.cust = cust
         self.setWindowTitle("Edit Customer" if cust else "Add Credit Customer")
-        self.setFixedWidth(440)
+        self.setFixedWidth(450)
         d = cust or {}
         lay = QVBoxLayout(self)
         lay.setContentsMargins(20, 18, 20, 18)
@@ -58,42 +75,50 @@ class CustomerDialog(FreeDialog):
         form.setSpacing(9)
         self.name_in = QLineEdit(str(d.get("name") or ""))
         self.phone_in = QLineEdit(str(d.get("phone") or ""))
+        has_lim = d.get("credit_limit") is not None
+        self.unlimited_cb = QCheckBox("Unlimited Credit (No Cap)")
+        self.unlimited_cb.setChecked(not has_lim)
         self.limit_in = QDoubleSpinBox()
         self.limit_in.setRange(0, 9999999)
         self.limit_in.setDecimals(2)
         self.limit_in.setPrefix("₹")
         self.limit_in.setValue(float(d.get("credit_limit") or 0))
+        self.limit_in.setEnabled(has_lim)
+        self.unlimited_cb.toggled.connect(lambda on: self.limit_in.setEnabled(not on))
         self.addr_in = QLineEdit(str(d.get("address") or ""))
         self.notes_in = QLineEdit(str(d.get("notes") or ""))
         form.addRow("Full Name *:", self.name_in)
         form.addRow("Mobile *:", self.phone_in)
-        form.addRow("Credit Limit (0 = Unlimited):", self.limit_in)
+        form.addRow("", self.unlimited_cb)
+        form.addRow("Credit Limit ₹:", self.limit_in)
         form.addRow("Address:", self.addr_in)
         form.addRow("Notes:", self.notes_in)
         lay.addLayout(form)
         row = QHBoxLayout()
         row.addStretch()
         row.addWidget(make_btn("Cancel", "", self.reject))
-        row.addWidget(make_btn("Save Customer", "PrimaryBtn", self._save))
+        self.save_btn = make_btn("Save Customer", "PrimaryBtn", self._save)
+        row.addWidget(self.save_btn)
         lay.addLayout(row)
 
     def _save(self):
         name, phone = self.name_in.text().strip(), self.phone_in.text().strip()
-        if not name or len(phone) < 7:
+        if not name or len("".join(ch for ch in phone if ch.isdigit())) < 7:
             show_error(self, "Validation", "Name and valid mobile number are required.")
             return
         payload = {
             "name": name,
             "phone": phone,
-            "credit_limit": float(self.limit_in.value()) if self.limit_in.value() > 0 else None,
+            "credit_limit": None if self.unlimited_cb.isChecked() else round(float(self.limit_in.value()), 2),
             "address": self.addr_in.text().strip(),
             "notes": self.notes_in.text().strip(),
         }
+        self.save_btn.setEnabled(False)
         if self.cust:
             run_async(
                 api.patch,
                 on_success=lambda _: (show_info(self, "Updated", f"Customer '{name}' updated."), self.accept()),
-                on_error=lambda m: show_error(self, "Save Failed", m),
+                on_error=lambda m: (self.save_btn.setEnabled(True), show_error(self, "Save Failed", m)),
                 path=f"/orders/pos_customers/{self.cust['id']}/",
                 json_body=payload,
             )
@@ -101,7 +126,7 @@ class CustomerDialog(FreeDialog):
             run_async(
                 api.post,
                 on_success=lambda _: (show_info(self, "Created", f"Customer '{name}' added."), self.accept()),
-                on_error=lambda m: show_error(self, "Create Failed", m),
+                on_error=lambda m: (self.save_btn.setEnabled(True), show_error(self, "Create Failed", m)),
                 path="/orders/pos_customers/",
                 json_body=payload,
             )
@@ -125,7 +150,7 @@ class CollectPaymentDialog(FreeDialog):
         self.amt_in.setRange(0.01, 9999999)
         self.amt_in.setDecimals(2)
         self.amt_in.setPrefix("₹")
-        self.amt_in.setValue(max(0.0, due))
+        self.amt_in.setValue(max(0.01, due))
         self.mode_cb = QComboBox()
         self.mode_cb.addItems(["CASH", "UPI", "CARD", "BANK"])
         self.ref_in = QLineEdit()
@@ -140,22 +165,167 @@ class CollectPaymentDialog(FreeDialog):
         row = QHBoxLayout()
         row.addStretch()
         row.addWidget(make_btn("Cancel", "", self.reject))
-        row.addWidget(make_btn("Record Payment", "SuccessBtn", self._submit))
+        self.pay_btn = make_btn("Record Payment", "SuccessBtn", self._submit_payment)
+        row.addWidget(self.pay_btn)
         lay.addLayout(row)
 
-    def _submit(self):
+    def _submit_payment(self):
+        cfg = load_config()
+        mode = self.mode_cb.currentText()
         payload = {
-            "amount": float(self.amt_in.value()),
-            "payment_method": self.mode_cb.currentText(),
+            "amount": round(float(self.amt_in.value()), 2),
+            "payment_method": mode,
             "reference": self.ref_in.text().strip(),
             "notes": self.note_in.text().strip(),
+            "counter_name": str(cfg.get("terminal_name") or "Counter 1").strip(),
         }
+        self.pay_btn.setEnabled(False)
+
+        def _done(_):
+            if mode == "CASH":
+                run_async(open_cash_drawer, on_success=lambda _: None, on_error=lambda _: None)
+            show_info(self, "Payment Recorded", f"Collected {fmt_inr(payload['amount'])} from {self.cust.get('name')}.")
+            self.accept()
+
         run_async(
             api.post,
-            on_success=lambda _: (show_info(self, "Payment Recorded", f"Collected {fmt_inr(payload['amount'])} from {self.cust.get('name')}."), self.accept()),
-            on_error=lambda m: show_error(self, "Payment Failed", m),
+            on_success=_done,
+            on_error=lambda m: (self.pay_btn.setEnabled(True), show_error(self, "Payment Failed", m)),
             path=f"/orders/pos_customers/{self.cust['id']}/receive_payment/",
             json_body=payload,
+        )
+
+
+class OpeningBalanceDialog(FreeDialog):
+    """Record a manual opening credit balance / legacy due debit for an existing credit customer."""
+    def __init__(self, parent, cust: dict):
+        super().__init__(parent)
+        self.cust = cust
+        self.setWindowTitle(f"Add Opening / Manual Balance — {cust.get('name')}")
+        self.setFixedWidth(420)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(10)
+        info = QLabel(
+            f"Customer: <b>{cust.get('name')}</b> ({cust.get('phone') or '—'})<br>"
+            f"Current Due: <b>{fmt_inr(cust.get('total_due') or 0)}</b>"
+        )
+        info.setStyleSheet("font-size: 12.5px; color: #CBD5E1;")
+        lay.addWidget(info)
+        form = QFormLayout()
+        self.amt_in = QDoubleSpinBox()
+        self.amt_in.setRange(0.01, 9999999)
+        self.amt_in.setDecimals(2)
+        self.amt_in.setPrefix("₹")
+        self.amt_in.setValue(100.0)
+        self.note_in = QLineEdit()
+        self.note_in.setPlaceholderText("e.g. Carried forward from paper register")
+        form.addRow("Opening Due ₹ *:", self.amt_in)
+        form.addRow("Note / Reason:", self.note_in)
+        lay.addLayout(form)
+        row = QHBoxLayout()
+        row.addStretch()
+        row.addWidget(make_btn("Cancel", "", self.reject))
+        self.ok_btn = make_btn("Add Opening Debit", "PrimaryBtn", self._submit_opening)
+        row.addWidget(self.ok_btn)
+        lay.addLayout(row)
+
+    def _submit_opening(self):
+        self.ok_btn.setEnabled(False)
+        run_async(
+            api.post,
+            on_success=lambda r: (show_info(self, "Added", (r or {}).get("message") or "Opening balance added."), self.accept()),
+            on_error=lambda m: (self.ok_btn.setEnabled(True), show_error(self, "Failed", m)),
+            path=f"/orders/pos_customers/{self.cust['id']}/add_opening_balance/",
+            json_body={"amount": round(float(self.amt_in.value()), 2), "notes": self.note_in.text().strip()},
+        )
+
+
+class DueRemindersDialog(FreeDialog):
+    """Actionable Overdue Customer Reminders workbench (WhatsApp API send + 1-click copy)."""
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle("Pay Later Due Reminders")
+        self.resize(760, 480)
+        self._rows: list[dict] = []
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(10)
+
+        self.summary_lbl = QLabel("Loading overdue credit customers…")
+        self.summary_lbl.setStyleSheet("font-size: 13px; font-weight: 700; color: #F1F5F9;")
+        lay.addWidget(self.summary_lbl)
+
+        self.tbl = make_table(
+            ["Customer", "Phone", "Pending Due", "Last Reminder", "Status"],
+            stretch_cols=[0, 3],
+            row_height=34,
+        )
+        lay.addWidget(self.tbl, 1)
+
+        row = QHBoxLayout()
+        self.copy_btn = make_btn("Copy Reminder Text", "", self._copy_msg)
+        self.wa_btn = make_btn("Send WhatsApp Reminder", "SuccessBtn", self._send_wa)
+        row.addWidget(self.copy_btn)
+        row.addWidget(self.wa_btn)
+        row.addStretch()
+        row.addWidget(make_btn("Close", "", self.accept))
+        lay.addLayout(row)
+
+        self._load()
+
+    def _load(self):
+        sid = load_config().get("active_store_id")
+        params = {"store_id": sid} if sid else None
+        run_async(
+            api.get,
+            on_success=self._on_loaded,
+            on_error=lambda m: show_error(self, "Reminders Error", m),
+            path="/orders/pos_customers/due_reminder_summary/",
+            params=params,
+        )
+
+    def _on_loaded(self, d):
+        if not isinstance(d, dict):
+            return
+        self._rows = list(d.get("customers") or [])
+        cnt = int(d.get("total_customers_with_due") or len(self._rows))
+        tot = float(d.get("total_outstanding_amount") or 0)
+        self.summary_lbl.setText(f"{cnt} overdue account(s)  ·  Total Outstanding: {fmt_inr(tot)}")
+        self.tbl.setRowCount(len(self._rows))
+        for i, c in enumerate(self._rows):
+            set_cell(self.tbl, i, 0, c.get("name") or "—", bold=True, user_data=c)
+            set_cell(self.tbl, i, 1, c.get("phone") or "—")
+            set_cell(self.tbl, i, 2, fmt_inr(c.get("total_due") or 0), align_right=True, bold=True, color="#F87171")
+            last_at = _fmt_local_dt(c.get("last_reminder_at")) if c.get("last_reminder_at") else "Never"
+            set_cell(self.tbl, i, 3, last_at)
+            st = str(c.get("last_reminder_status") or ("Valid Phone" if c.get("is_valid_phone") else "Invalid Phone"))
+            set_cell(self.tbl, i, 4, st, color="#4ADE80" if c.get("is_valid_phone") else "#F87171")
+
+    def _selected(self) -> dict | None:
+        r = self.tbl.currentRow()
+        if r < 0:
+            show_info(self, "Select Customer", "Select a customer row first.")
+            return None
+        return self.tbl.item(r, 0).data(Qt.ItemDataRole.UserRole)
+
+    def _copy_msg(self):
+        c = self._selected()
+        if c:
+            copy_to_clipboard(self, str(c.get("message_text") or ""), "Reminder message")
+
+    def _send_wa(self):
+        c = self._selected()
+        if not c:
+            return
+        self.wa_btn.setEnabled(False)
+        run_async(
+            api.post,
+            on_success=lambda _: (self.wa_btn.setEnabled(True), show_info(self, "Sent", f"WhatsApp due reminder sent to {c.get('name')}."), self._load()),
+            on_error=lambda m: (self.wa_btn.setEnabled(True), show_error(self, "Reminder Failed", m)),
+            path=f"/orders/pos_customers/{c['id']}/send_due_reminder/",
+            json_body={"channel": "WHATSAPP"},
         )
 
 
@@ -406,38 +576,29 @@ class RevertPaymentDialog(FreeDialog):
         lay.setContentsMargins(20, 18, 20, 18)
         lay.setSpacing(12)
 
-        # Calculate elapsed time for 5-minute quick-revert indicator
-        elapsed_sec = None
+        self._created_dt = None
         try:
-            from datetime import datetime, timezone
             raw_dt = str(entry.get("created_at") or "").replace("Z", "+00:00")
             if raw_dt:
                 dt = datetime.fromisoformat(raw_dt)
                 if dt.tzinfo is None:
                     dt = dt.replace(tzinfo=timezone.utc)
-                elapsed_sec = max(0, int((datetime.now(timezone.utc) - dt).total_seconds()))
+                self._created_dt = dt
         except Exception:
-            elapsed_sec = None
+            self._created_dt = None
 
-        if elapsed_sec is not None and elapsed_sec <= 300:
-            rem = 300 - elapsed_sec
-            win_html = f"<span style='color:#4ADE80; font-weight:700;'>✓ Within 5-min quick-revert window ({rem // 60}m {rem % 60:02d}s left)</span>"
-        elif elapsed_sec is not None:
-            win_html = "<span style='color:#FBBF24; font-weight:700;'>⚠ 5-min staff window expired (Manager / Admin access required)</span>"
-        else:
-            win_html = "<span style='color:#94A3B8;'>Recorded permanently in Audit Logs</span>"
-
-        info = QLabel(
-            f"Customer: <b>{customer.get('name') or 'Customer'}</b> ({customer.get('phone') or '—'})<br>"
-            f"Payment to Revert: <b style='color:#F87171;'>{fmt_inr(amt)}</b><br>"
-            f"<span style='color:#94A3B8; font-size:11.5px;'>{entry.get('description') or ''}</span><br><br>"
-            f"{win_html}"
-        )
-        info.setWordWrap(True)
-        info.setStyleSheet(
+        self._amt = amt
+        self.info_lbl = QLabel("")
+        self.info_lbl.setWordWrap(True)
+        self.info_lbl.setStyleSheet(
             "background: #162033; border: 1px solid #334155; border-radius: 9px; padding: 10px 12px; font-size: 12.5px;"
         )
-        lay.addWidget(info)
+        lay.addWidget(self.info_lbl)
+        self._tick_timer = QTimer(self)
+        self._tick_timer.setInterval(1000)
+        self._tick_timer.timeout.connect(self._update_countdown)
+        self._update_countdown()
+        self._tick_timer.start()
 
         form = QFormLayout()
         form.setSpacing(8)
@@ -454,11 +615,32 @@ class RevertPaymentDialog(FreeDialog):
         row = QHBoxLayout()
         row.addStretch()
         row.addWidget(make_btn("Cancel", "", self.reject))
-        self.btn_rev = make_btn("Revert Payment", "DangerBtn", self._submit, icon_name="refresh")
+        self.btn_rev = make_btn("Revert Payment", "DangerBtn", self._submit_revert, icon_name="refresh")
         row.addWidget(self.btn_rev)
         lay.addLayout(row)
 
-    def _submit(self):
+    def _update_countdown(self):
+        elapsed_sec = None
+        if self._created_dt is not None:
+            elapsed_sec = max(0, int((datetime.now(timezone.utc) - self._created_dt).total_seconds()))
+        if elapsed_sec is not None and elapsed_sec <= 300:
+            rem = 300 - elapsed_sec
+            win_html = f"<span style='color:#4ADE80; font-weight:700;'>✓ Within 5-min quick-revert window ({rem // 60}m {rem % 60:02d}s left)</span>"
+        elif elapsed_sec is not None:
+            win_html = "<span style='color:#FBBF24; font-weight:700;'>⚠ 5-min staff window expired (Manager / Admin access required)</span>"
+            self._tick_timer.stop()
+        else:
+            win_html = "<span style='color:#94A3B8;'>Recorded permanently in Audit Logs</span>"
+            self._tick_timer.stop()
+        self.info_lbl.setText(
+            f"Customer: <b>{self.customer.get('name') or 'Customer'}</b> ({self.customer.get('phone') or '—'})<br>"
+            f"Payment to Revert: <b style='color:#F87171;'>{fmt_inr(self._amt)}</b><br>"
+            f"<span style='color:#94A3B8; font-size:11.5px;'>{self.entry.get('description') or ''}</span><br><br>"
+            f"{win_html}"
+        )
+
+    def _submit_revert(self):
+        self._tick_timer.stop()
         self.btn_rev.setEnabled(False)
         run_async(
             api.post,
@@ -482,6 +664,8 @@ class CustomersModule(QWidget):
         super().__init__(parent)
         self.customers: list[dict] = []
         self._selected_cust: dict | None = None
+        self._select_seq: int = 0
+        self._active_store: dict = {}
         self._active_chip: str = "all"
         self._chip_btns: dict[str, QPushButton] = {}
         self._stats: dict = {}
@@ -500,6 +684,10 @@ class CustomersModule(QWidget):
             "Credit limits, Pay Later passbooks, due collections & walk-in POS billing directory",
         )
         actions.addWidget(make_btn("Due Reminders", "", self._reminders_hint, icon_name="alert"))
+        actions.addWidget(make_btn("Bulk Credit Limit", "", self._bulk_set_credit_limit))
+        actions.addWidget(make_btn("Sync Walk-ins", "", self._sync_walkins))
+        actions.addWidget(make_btn("Payment Receipt", "", self._print_payment_receipt, icon_name="receipt"))
+        actions.addWidget(make_btn("Export CSV", "", self._export_credit_csv))
         actions.addWidget(make_btn("Add Credit Customer", "PrimaryBtn", self._add, icon_name="plus"))
         actions.addWidget(make_btn("Refresh", "", self.on_show, icon_name="refresh"))
         root.addLayout(hdr)
@@ -523,6 +711,14 @@ class CustomersModule(QWidget):
         for c in (self.k_due, self.k_limit, self.k_coll, self.k_credit_sales, self.k_count):
             kr.addWidget(c, 1)
         credit_lay.addLayout(kr)
+
+        # FIFO Accounts Receivable (AR) Aging Strip
+        self.aging_bar = QLabel("AR Aging (FIFO Unpaid):  0–7d: ₹0.00  ·  8–30d: ₹0.00  ·  31–60d: ₹0.00  ·  60d+: ₹0.00")
+        self.aging_bar.setStyleSheet(
+            "background: #131E31; border: 1px solid #24344F; border-radius: 8px; "
+            "padding: 6px 12px; font-size: 11.5px; font-weight: 600; color: #CBD5E1;"
+        )
+        credit_lay.addWidget(self.aging_bar)
 
         # Master-Detail Splitter (single 1px hairline divider — zero double-box gap!)
         splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -618,6 +814,7 @@ class CustomersModule(QWidget):
         info_v.addWidget(self.d_meta)
         dh.addLayout(info_v, 1)
         dh.addWidget(make_btn("Collect Payment", "SuccessBtn", self._collect, icon_name="cash"))
+        dh.addWidget(make_btn("+ Opening Bal", "", self._add_opening_bal))
         dh.addWidget(make_btn("Edit Profile", "", self._edit))
         dh.addWidget(make_btn("Print Statement", "", self._print_statement, icon_name="printer"))
         dh.addWidget(make_btn("Passbook PDF", "", self._open_pdf))
@@ -636,14 +833,18 @@ class CustomersModule(QWidget):
 
         lim_bar = QHBoxLayout()
         lim_bar.setSpacing(8)
-        lim_bar.addWidget(QLabel("Quick Credit Limit (0 = Unlimited):"))
+        lim_bar.addWidget(QLabel("Quick Credit Limit:"))
+        self.quick_unlim_cb = QCheckBox("Unlimited")
+        self.quick_unlim_cb.toggled.connect(lambda on: self.quick_lim_in.setEnabled(not on))
+        lim_bar.addWidget(self.quick_unlim_cb)
         self.quick_lim_in = QDoubleSpinBox()
         self.quick_lim_in.setRange(0, 9999999)
         self.quick_lim_in.setDecimals(2)
         self.quick_lim_in.setPrefix("₹")
         self.quick_lim_in.setMinimumWidth(140)
         lim_bar.addWidget(self.quick_lim_in)
-        lim_bar.addWidget(make_btn("Update Limit", "PrimaryBtn", self._save_quick_limit))
+        self.quick_lim_btn = make_btn("Update Limit", "PrimaryBtn", self._save_quick_limit)
+        lim_bar.addWidget(self.quick_lim_btn)
         lim_bar.addStretch()
         dl.addLayout(lim_bar)
 
@@ -783,8 +984,11 @@ class CustomersModule(QWidget):
 
     def on_show(self):
         self._apply_feature_flags()
+        sid = load_config().get("active_store_id")
+        if sid:
+            run_async(api.get, on_success=lambda d: setattr(self, "_active_store", d if isinstance(d, dict) else {}), on_error=lambda _: None, path=f"/admin/stores/{sid}/")
         run_async(api.get, on_success=self._on_loaded, on_error=lambda m: show_error(self, "Customers Error", m), path="/orders/pos_customers/", params={"page_size": 300})
-        run_async(api.get, on_success=self._on_stats, on_error=lambda _: None, path="/orders/pos_customers/stats/")
+        run_async(api.get, on_success=self._on_stats, on_error=lambda _: None, path="/orders/pos_customers/stats/", params={"store_id": sid} if sid else None)
         self._load_walkins()
 
     def _go_wi_page(self, page: int):
@@ -862,7 +1066,7 @@ class CustomersModule(QWidget):
                 set_cell(self.wi_tbl, i, 4, fmt_inr(amt), align_right=True, bold=True)
                 set_cell(self.wi_tbl, i, 5, f"−{fmt_inr(disc)}" if disc > 0 else "—", align_right=True, color=amber if disc > 0 else "#64748B")
                 set_cell(self.wi_tbl, i, 6, pm_disp, bold=is_pl, color=amber if is_pl else None)
-                set_cell(self.wi_tbl, i, 7, str(o.get("created_at") or "")[:16].replace("T", " "))
+                set_cell(self.wi_tbl, i, 7, _fmt_local_dt(o.get("created_at")))
         finally:
             self.wi_tbl.setUpdatesEnabled(True)
 
@@ -889,8 +1093,8 @@ class CustomersModule(QWidget):
         if oid:
             run_async(
                 api.get,
-                on_success=lambda full: ReceiptDialog(self, full if isinstance(full, dict) else o).exec(),
-                on_error=lambda _: ReceiptDialog(self, o).exec(),
+                on_success=lambda full: ReceiptDialog(self, full if isinstance(full, dict) else o, store=self._active_store, is_reprint=True).exec(),
+                on_error=lambda _: ReceiptDialog(self, o, store=self._active_store, is_reprint=True).exec(),
                 path=f"/admin/orders/{oid}/",
             )
 
@@ -950,6 +1154,19 @@ class CustomersModule(QWidget):
         self.k_coll.set_data(fmt_inr(st.get("today_collections") or 0), "Collected Today", "#4ADE80" if dark else "#15803D")
         self.k_credit_sales.set_data(fmt_inr(st.get("today_credit_sales") or 0), "POS Pay Later", "#FBBF24" if dark else "#D97706")
         self.k_count.set_data(str(len(self.customers)), f"Limit Exceeded: {exceeded}")
+        ag = st.get("aging") or {}
+        if isinstance(ag, dict) and hasattr(self, "aging_bar"):
+            b1 = ag.get("d0_7") or {}
+            b2 = ag.get("d8_30") or {}
+            b3 = ag.get("d31_60") or {}
+            b4 = ag.get("d60_plus") or {}
+            self.aging_bar.setText(
+                f"AR Aging (FIFO Unpaid):   "
+                f"0–7d: {fmt_inr(b1.get('amount') or 0)} ({int(b1.get('count') or 0)})   ·   "
+                f"8–30d: {fmt_inr(b2.get('amount') or 0)} ({int(b2.get('count') or 0)})   ·   "
+                f"31–60d: {fmt_inr(b3.get('amount') or 0)} ({int(b3.get('count') or 0)})   ·   "
+                f"60d+: {fmt_inr(b4.get('amount') or 0)} ({int(b4.get('count') or 0)})"
+            )
 
     def _render_list(self):
         q = self.search_in.text().strip().lower()
@@ -1021,21 +1238,30 @@ class CustomersModule(QWidget):
         self.d_due.set_data(fmt_inr(due), "Limit exceeded" if cust.get("is_credit_exceeded") else ("Pending" if due > 0 else "Settled"), "#F87171" if dark and due > 0 else ("#DC2626" if due > 0 else ("#4ADE80" if dark else "#15803D")))
         self.d_avail.set_data(fmt_inr(avail) if avail is not None else "Unlimited", f"Limit: {fmt_inr(lim, 0)}" if lim is not None else "No credit cap", "#4ADE80" if dark else "#15803D")
         self.d_spend.set_data(fmt_inr(spend, 0), f"{int(cust.get('pos_bills_count') or cust.get('orders_count') or 0)} bills")
+        is_unlim = lim is None
+        self.quick_unlim_cb.blockSignals(True)
+        self.quick_unlim_cb.setChecked(is_unlim)
+        self.quick_unlim_cb.blockSignals(False)
+        self.quick_lim_in.setEnabled(not is_unlim)
         self.quick_lim_in.setValue(float(lim or 0))
 
         cid = cust.get("id")
+        self._select_seq += 1
+        seq = self._select_seq
         if cid:
-            run_async(api.get, on_success=self._on_ledger, on_error=lambda _: None, path=f"/orders/pos_customers/{cid}/ledger/")
-            run_async(api.get, on_success=self._on_orders, on_error=lambda _: None, path=f"/orders/pos_customers/{cid}/orders/")
+            run_async(api.get, on_success=lambda d, s=seq: self._on_ledger(d, s), on_error=lambda _: None, path=f"/orders/pos_customers/{cid}/ledger/")
+            run_async(api.get, on_success=lambda d, s=seq: self._on_orders(d, s), on_error=lambda _: None, path=f"/orders/pos_customers/{cid}/orders/")
 
-    def _on_ledger(self, data):
+    def _on_ledger(self, data, seq: int | None = None):
+        if seq is not None and seq != self._select_seq:
+            return
         rows = unwrap_list(data)
         self.ledger_tbl.setUpdatesEnabled(False)
         try:
             self.ledger_tbl.setRowCount(len(rows))
             for i, r in enumerate(rows):
                 tp = str(r.get("type") or "").upper()
-                set_cell(self.ledger_tbl, i, 0, str(r.get("created_at") or "")[:16].replace("T", " "), user_data=r)
+                set_cell(self.ledger_tbl, i, 0, _fmt_local_dt(r.get("created_at")), user_data=r)
                 set_cell(self.ledger_tbl, i, 1, "DEBIT (Bill)" if tp == "DEBIT" else "CREDIT (Paid)", bold=True, color="#DC2626" if tp == "DEBIT" else "#15803D")
                 set_cell(self.ledger_tbl, i, 2, str(r.get("order_number") or r.get("invoice_number") or r.get("order") or "—"))
                 set_cell(self.ledger_tbl, i, 3, r.get("description") or "—")
@@ -1061,13 +1287,15 @@ class CustomersModule(QWidget):
         if FixPayLaterEntryDialog(self, self._selected_cust, entry, self.customers).exec():
             self.on_show()
 
-    def _on_orders(self, data):
+    def _on_orders(self, data, seq: int | None = None):
+        if seq is not None and seq != self._select_seq:
+            return
         rows = unwrap_list(data)
         self.orders_tbl.setRowCount(len(rows))
         for i, o in enumerate(rows):
             inv = o.get("invoice_number") or o.get("order_id") or f"#{o.get('id')}"
             set_cell(self.orders_tbl, i, 0, inv, bold=True, user_data=o)
-            set_cell(self.orders_tbl, i, 1, str(o.get("created_at") or "")[:16].replace("T", " "))
+            set_cell(self.orders_tbl, i, 1, _fmt_local_dt(o.get("created_at")))
             set_cell(self.orders_tbl, i, 2, o.get("payment_method") or "—")
             set_cell(self.orders_tbl, i, 3, o.get("status") or "—")
             set_cell(self.orders_tbl, i, 4, fmt_inr(o.get("total_amount") or 0), align_right=True, bold=True)
@@ -1075,13 +1303,19 @@ class CustomersModule(QWidget):
     def _save_quick_limit(self):
         if not self._selected_cust:
             return
-        val = float(self.quick_lim_in.value())
-        payload = {"credit_limit": val if val > 0 else None}
+        unlim = self.quick_unlim_cb.isChecked()
+        val = round(float(self.quick_lim_in.value()), 2)
+        payload = {"credit_limit": None if unlim else val}
+        self.quick_lim_btn.setEnabled(False)
         run_async(
             api.patch,
-            on_success=lambda _: (show_info(self, "Limit Updated", f"Credit limit updated to {fmt_inr(val) if val > 0 else 'Unlimited'}."), self.on_show()),
-            on_error=lambda m: show_error(self, "Update Failed", m),
-            path=f"/orders/pos_customers/{self._selected_cust['id']}/",
+            on_success=lambda _: (
+                self.quick_lim_btn.setEnabled(True),
+                show_info(self, "Limit Updated", f"Credit limit updated to {'Unlimited' if unlim else fmt_inr(val)}."),
+                self.on_show(),
+            ),
+            on_error=lambda m: (self.quick_lim_btn.setEnabled(True), show_error(self, "Update Failed", m)),
+            path=f"/orders/pos_customers/{self._selected_cust['id']}/set_credit_limit/",
             json_body=payload,
         )
 
@@ -1096,8 +1330,8 @@ class CustomersModule(QWidget):
         if oid:
             run_async(
                 api.get,
-                on_success=lambda full: ReceiptDialog(self, full if isinstance(full, dict) else o).exec(),
-                on_error=lambda _: ReceiptDialog(self, o).exec(),
+                on_success=lambda full: ReceiptDialog(self, full if isinstance(full, dict) else o, store=self._active_store, is_reprint=True).exec(),
+                on_error=lambda _: ReceiptDialog(self, o, store=self._active_store, is_reprint=True).exec(),
                 path=f"/admin/orders/{oid}/",
             )
 
@@ -1105,19 +1339,91 @@ class CustomersModule(QWidget):
         if not self._selected_cust:
             return
         from ..document_printer import open_customer_statement_dialog
-        ledger_rows = []
+        raw_rows = []
         for i in range(self.ledger_tbl.rowCount()):
             it0 = self.ledger_tbl.item(i, 0)
             raw = it0.data(Qt.ItemDataRole.UserRole) if it0 else None
             if isinstance(raw, dict):
-                ledger_rows.append({
-                    "created_at": raw.get("created_at") or "",
-                    "entry_type": "DEBIT (Bill)" if str(raw.get("entry_type") or raw.get("type") or "").upper() == "DEBIT" else "CREDIT (Paid)",
-                    "reference": str(raw.get("order_number") or raw.get("invoice_number") or raw.get("description") or "—"),
-                    "amount": raw.get("amount") or 0,
-                    "balance_after": raw.get("balance_after"),
-                })
-        open_customer_statement_dialog(self._selected_cust, ledger_rows, parent=self)
+                raw_rows.append(raw)
+        # Compute chronological running balance oldest -> newest cleanly
+        chron = list(reversed(raw_rows))
+        running = 0.0
+        ledger_rows = []
+        for raw in chron:
+            tp = str(raw.get("entry_type") or raw.get("type") or "").upper()
+            amt = float(raw.get("amount") or 0)
+            running = round(running + amt if tp == "DEBIT" else running - amt, 2)
+            ledger_rows.append({
+                "created_at": raw.get("created_at") or "",
+                "entry_type": "DEBIT (Bill)" if tp == "DEBIT" else "CREDIT (Paid)",
+                "reference": str(raw.get("order_number") or raw.get("invoice_number") or raw.get("description") or "—"),
+                "amount": amt,
+                "balance_after": raw.get("balance_after") if raw.get("balance_after") is not None else running,
+            })
+        open_customer_statement_dialog(self._selected_cust, ledger_rows, store=self._active_store, parent=self)
+
+    def _print_payment_receipt(self):
+        if not self._selected_cust:
+            show_info(self, "Select Customer", "Select a Pay Later customer first.")
+            return
+        from ..document_printer import open_payment_receipt_dialog
+        row = self.ledger_tbl.currentRow()
+        pay = None
+        if row >= 0:
+            raw = self.ledger_tbl.item(row, 0).data(Qt.ItemDataRole.UserRole)
+            if isinstance(raw, dict) and str(raw.get("type") or raw.get("entry_type") or "").upper() == "CREDIT":
+                pay = raw
+        if not pay:
+            # Find most recent CREDIT entry automatically
+            for i in range(self.ledger_tbl.rowCount()):
+                raw = self.ledger_tbl.item(i, 0).data(Qt.ItemDataRole.UserRole)
+                if isinstance(raw, dict) and str(raw.get("type") or raw.get("entry_type") or "").upper() == "CREDIT":
+                    pay = raw
+                    break
+        if not pay:
+            show_info(self, "No Payment Found", "Select or record a Pay Later payment (CREDIT) entry to print its receipt.")
+            return
+        cur_due = float(self._selected_cust.get("total_due") or 0)
+        amt = float(pay.get("amount") or 0)
+        open_payment_receipt_dialog(
+            self._selected_cust,
+            {
+                "ledger_id": pay.get("id") or "RCP",
+                "created_at": pay.get("created_at"),
+                "payment_method": pay.get("payment_method") or "CASH",
+                "reference": pay.get("reference") or "—",
+                "amount": amt,
+                "previous_due": round(cur_due + amt, 2),
+                "new_due": cur_due,
+                "notes": pay.get("notes") or pay.get("description") or "",
+            },
+            store=self._active_store,
+            parent=self,
+        )
+
+    def _bulk_set_credit_limit(self):
+        from ..widgets.common import prompt_text
+        val_s, ok = prompt_text(self, "Bulk Credit Limit", "Set credit limit (₹) for ALL Pay Later customers (enter 0 to freeze or 'UNLIMITED'):", text="5000")
+        if not ok or not val_s.strip():
+            return
+        clean = val_s.strip().upper()
+        payload = {"credit_limit": None} if clean == "UNLIMITED" else {"credit_limit": max(0.0, float(clean))}
+        run_async(
+            api.post,
+            on_success=lambda r: (show_info(self, "Bulk Limit Updated", (r or {}).get("message") or "Updated credit limits."), self.on_show()),
+            on_error=lambda m: show_error(self, "Bulk Limit Failed", m),
+            path="/orders/pos_customers/bulk_set_limit/",
+            json_body=payload,
+        )
+
+    def _sync_walkins(self):
+        run_async(
+            api.post,
+            on_success=lambda r: (show_info(self, "Walk-ins Synced", (r or {}).get("message") or "Synced walk-in POS customers."), self.on_show()),
+            on_error=lambda m: show_error(self, "Sync Failed", m),
+            path="/orders/pos_customers/sync_from_orders/",
+            json_body={"store_id": load_config().get("active_store_id")},
+        )
 
     def _open_pdf(self):
         if not self._selected_cust:
@@ -1144,13 +1450,31 @@ class CustomersModule(QWidget):
         )
 
     def _reminders_hint(self):
-        show_info(
-            self,
-            "Monthly Pay Later Due Reminders",
-            "Configure automated monthly WhatsApp API reminders inside:\n"
-            "Settings → WhatsApp API → Monthly Pay Later Due Reminder Schedule.\n\n"
-            "Reminders are sent automatically server-side via Meta Cloud API / Interakt / Webhook.",
+        DueRemindersDialog(self).exec()
+
+    def _export_credit_csv(self):
+        path, _ = QFileDialog.getSaveFileName(self, "Export Credit Customers CSV", "exidash_credit_customers.csv", "CSV Files (*.csv)")
+        if not path:
+            return
+        sid = load_config().get("active_store_id")
+
+        def _dl():
+            data = api.download_bytes("/orders/pos_customers/export_csv/", params={"store_id": sid} if sid else None)
+            with open(path, "wb") as fh:
+                fh.write(data)
+            return path
+
+        run_async(
+            _dl,
+            on_success=lambda p: show_info(self, "Exported", f"Credit ledger CSV saved to:\n{p}"),
+            on_error=lambda m: show_error(self, "Export Failed", m),
         )
+
+    def _add_opening_bal(self):
+        if not self._selected_cust:
+            return
+        if OpeningBalanceDialog(self, self._selected_cust).exec():
+            self.on_show()
 
     def _add(self):
         if CustomerDialog(self).exec():

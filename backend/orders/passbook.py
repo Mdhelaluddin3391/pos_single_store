@@ -71,7 +71,10 @@ def generate_customer_passbook_pdf(customer, store=None):
         if last_debit and last_debit.order:
             store = last_debit.order.store
         else:
-            store = Store.objects.filter(is_active=True).first() or Store.objects.first()
+            st_qs = Store.objects.filter(is_active=True)
+            if getattr(customer, 'tenant_id', None):
+                st_qs = st_qs.filter(tenant_id=customer.tenant_id)
+            store = st_qs.first() or Store.objects.filter(tenant_id=getattr(customer, 'tenant_id', None)).first()
     ist = ZoneInfo("Asia/Kolkata")
 
     buffer = io.BytesIO()
@@ -115,9 +118,9 @@ def generate_customer_passbook_pdf(customer, store=None):
     elements.append(badge_tbl)
     elements.append(Spacer(1, 6))
 
-    # Customer Profile Box
-    due_val = f"₹{customer.total_due:,.2f}" if customer.total_due else "₹0.00"
-    limit_val = f"₹{customer.credit_limit:,.2f}" if customer.credit_limit else "Not Set"
+    # Customer Profile Box (use Rs. instead of ₹ because built-in Helvetica lacks the Rupee glyph)
+    due_val = f"Rs. {customer.total_due:,.2f}" if customer.total_due else "Rs. 0.00"
+    limit_val = f"Rs. {customer.credit_limit:,.2f}" if customer.credit_limit else "Not Set"
     cust_name_safe = xml_escape(str(customer.name or ""))
     cust_phone_safe = xml_escape(str(customer.phone or ""))
     cust_data = [
@@ -137,7 +140,7 @@ def generate_customer_passbook_pdf(customer, store=None):
     elements.append(cust_tbl)
     elements.append(Spacer(1, 8))
 
-    # Table of transactions
+    # Table of transactions (Rs. used instead of ₹ so ReportLab Helvetica renders cleanly)
     table_data = [
         [
             Paragraph("#", th_style),
@@ -146,32 +149,33 @@ def generate_customer_passbook_pdf(customer, store=None):
             Paragraph("Reference", th_style),
             Paragraph("Debit (+)", th_style),
             Paragraph("Credit (-)", th_style),
-            Paragraph("Balance (₹)", th_style),
+            Paragraph("Balance (Rs.)", th_style),
         ]
     ]
 
+    from decimal import Decimal
     entries = customer.ledger.all().order_by("created_at", "id")
-    bal = 0.0
-    total_dr = 0.0
-    total_cr = 0.0
+    bal = Decimal("0.00")
+    total_dr = Decimal("0.00")
+    total_cr = Decimal("0.00")
 
     for idx, e in enumerate(entries, 1):
-        amt = float(e.amount)
+        amt = Decimal(str(e.amount or "0.00")).quantize(Decimal("0.01"))
         if e.type == "DEBIT":
             bal += amt
             total_dr += amt
-            dr_p = Paragraph(f"₹{amt:,.2f}", cell_red)
+            dr_p = Paragraph(f"Rs. {amt:,.2f}", cell_red)
             cr_p = Paragraph("-", cell_style)
         else:
             bal -= amt
             total_cr += amt
             dr_p = Paragraph("-", cell_style)
-            cr_p = Paragraph(f"₹{amt:,.2f}", cell_green)
-        
+            cr_p = Paragraph(f"Rs. {amt:,.2f}", cell_green)
+
         dt = e.created_at.astimezone(ist).strftime("%d-%m-%Y %I:%M %p")
         ref = f"Order #{e.order_id}" if e.order_id else "-"
-        bal_p = Paragraph(f"<b>₹{bal:,.2f}</b>", cell_bold)
-        
+        bal_p = Paragraph(f"<b>Rs. {bal:,.2f}</b>", cell_bold)
+
         table_data.append([
             Paragraph(str(idx), cell_style),
             Paragraph(dt, cell_style),
@@ -209,9 +213,9 @@ def generate_customer_passbook_pdf(customer, store=None):
     # Summary Box
     sum_data = [
         [
-            Paragraph(f"<b>TOTAL PURCHASES / DEBITS</b><br/><font size=\"10\"><b>₹{total_dr:,.2f}</b></font>", cell_style),
-            Paragraph(f"<b>TOTAL PAYMENTS / CREDITS</b><br/><font size=\"10\" color=\"#15803d\"><b>₹{total_cr:,.2f}</b></font>", cell_style),
-            Paragraph(f"<b>NET CLOSING BALANCE DUE</b><br/><font size=\"11\" color=\"#b91c1c\"><b>₹{(total_dr - total_cr):,.2f}</b></font>", cell_style),
+            Paragraph(f"<b>TOTAL PURCHASES / DEBITS</b><br/><font size=\"10\"><b>Rs. {total_dr:,.2f}</b></font>", cell_style),
+            Paragraph(f"<b>TOTAL PAYMENTS / CREDITS</b><br/><font size=\"10\" color=\"#15803d\"><b>Rs. {total_cr:,.2f}</b></font>", cell_style),
+            Paragraph(f"<b>NET CLOSING BALANCE DUE</b><br/><font size=\"11\" color=\"#b91c1c\"><b>Rs. {(total_dr - total_cr):,.2f}</b></font>", cell_style),
         ]
     ]
     sum_tbl = Table(sum_data, colWidths=[185, 185, 185])

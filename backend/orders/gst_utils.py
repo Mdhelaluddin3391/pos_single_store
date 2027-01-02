@@ -18,10 +18,11 @@ def _has_registered_gst(order) -> bool:
     return bool(gstin) or order_tax > Decimal('0.00')
 
 
-def compute_order_gst_breakdown(order, force: bool = False):
+def compute_order_gst_breakdown(order, force: bool = False, subtract_returns: bool = False):
     """
     Computes HSN-wise and GST slab-wise CGST/SGST tax breakdown for an Order
-    using Indian retail MRP-inclusive GST calculation without schema changes.
+    using Indian retail MRP-inclusive GST calculation (CGST Act Section 15(3)
+    discount-prorated taxable value) without schema changes.
     Returns an empty disabled breakdown unless the store has a GSTIN or explicit tax > 0.
     """
     if not order or (not force and not _has_registered_gst(order)):
@@ -42,17 +43,64 @@ def compute_order_gst_breakdown(order, force: bool = False):
             order.items.filter(is_cancelled=False).select_related('product', 'product__parent_product', 'pos_item')
         )
 
-    is_offline = getattr(order, 'order_type', 'OFFLINE') == 'OFFLINE'
-    groups = {}
+    returned_qty_by_item = {}
+    if subtract_returns:
+        try:
+            from orders.models import CustomerReturnExchange
+            for ret in CustomerReturnExchange.objects.filter(order=order, action='RETURN').values('order_item_id', 'quantity'):
+                oid = ret['order_item_id']
+                returned_qty_by_item[oid] = returned_qty_by_item.get(oid, Decimal('0')) + _dec(ret['quantity'], '0')
+        except Exception:
+            pass
 
+    is_offline = getattr(order, 'order_type', 'OFFLINE') == 'OFFLINE'
+
+    # First pass: collect active lines & gross subtotal so order-level discount_amount is prorated cleanly
+    line_entries = []
+    gross_subtotal = Decimal('0.00')
     for item in raw_items:
+        if getattr(item, 'is_free_gift', False):
+            continue
         eff_qty = item.picked_quantity if item.picked_quantity is not None else item.quantity
         qty = _dec(item.quantity if is_offline else eff_qty, '1')
+        if subtract_returns and item.id in returned_qty_by_item:
+            qty = max(Decimal('0'), qty - returned_qty_by_item[item.id])
         if qty <= Decimal('0'):
             continue
-
         unit_price = _dec(item.price, '0.00')
         gross_line = (unit_price * qty).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+        if gross_line <= Decimal('0.00'):
+            continue
+        gross_subtotal += gross_line
+        line_entries.append((item, gross_line))
+
+    # Proportionally allocate order-level discount_amount across lines (CGST Sec 15(3))
+    bill_discount = min(max(Decimal('0.00'), _dec(getattr(order, 'discount_amount', 0), '0.00')), gross_subtotal)
+    net_target = (gross_subtotal - bill_discount).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+    net_lines = []
+    if bill_discount > Decimal('0.00') and gross_subtotal > Decimal('0.00'):
+        ratio = net_target / gross_subtotal
+        running_net = Decimal('0.00')
+        largest_idx = 0
+        largest_val = Decimal('-1')
+        for idx, (item, gross_line) in enumerate(line_entries):
+            nl = (gross_line * ratio).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+            net_lines.append([item, nl])
+            running_net += nl
+            if gross_line > largest_val:
+                largest_val = gross_line
+                largest_idx = idx
+        diff = net_target - running_net
+        if diff != Decimal('0.00') and net_lines:
+            net_lines[largest_idx][1] = max(Decimal('0.00'), net_lines[largest_idx][1] + diff)
+    else:
+        net_lines = [[item, gross_line] for item, gross_line in line_entries]
+
+    groups = {}
+
+    for item, net_line in net_lines:
+        if net_line <= Decimal('0.00'):
+            continue
 
         prod = getattr(item, 'product', None)
         parent = getattr(prod, 'parent_product', None) if prod else None
@@ -81,12 +129,12 @@ def compute_order_gst_breakdown(order, force: bool = False):
 
         if gst_rate > Decimal('0.00'):
             divisor = Decimal('1.00') + (gst_rate / Decimal('100.00'))
-            taxable = (gross_line / divisor).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
-            total_tax = (gross_line - taxable).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+            taxable = (net_line / divisor).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+            total_tax = (net_line - taxable).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
             cgst = (total_tax / Decimal('2')).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
             sgst = (total_tax - cgst).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
         else:
-            taxable = gross_line
+            taxable = net_line
             total_tax = Decimal('0.00')
             cgst = Decimal('0.00')
             sgst = Decimal('0.00')
@@ -110,7 +158,7 @@ def compute_order_gst_breakdown(order, force: bool = False):
         g['cgst_amount'] += cgst
         g['sgst_amount'] += sgst
         g['total_tax'] += total_tax
-        g['gross_total'] += gross_line
+        g['gross_total'] += net_line
 
     slabs = []
     tot_taxable = Decimal('0.00')

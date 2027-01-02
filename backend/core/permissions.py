@@ -82,10 +82,14 @@ class IsAdmin(permissions.BasePermission):
 
 
 class IsPlatformAdmin(permissions.BasePermission):
-    """Allows access only to platform-wide administrators."""
+    """Allows access only to platform-wide administrators (never tenant-scoped CEOs)."""
     def has_permission(self, request, view):
         user, role = _active_role(request)
-        return bool(user and (user.is_superuser or role == 'CEO'))
+        if not user:
+            return False
+        if user.is_superuser:
+            return True
+        return bool(role == 'CEO' and getattr(user, 'tenant_id', None) is None)
 
 
 class IsSuperAdminOrAdmin(permissions.BasePermission):
@@ -378,3 +382,115 @@ def can_user_view_cost(user):
         return False
     role = (getattr(user, 'role', '') or '').upper()
     return bool(getattr(user, 'is_superuser', False) or role in ('ADMIN', 'CEO', 'MANAGER', 'ACCOUNTANT'))
+
+
+CANONICAL_ROLE_CAPABILITIES = {
+    'CASHIER': {
+        'max_discount_pct': 5.0,
+        'max_discount_amount': 100.0,
+        'allow_unit_discount': True,
+        'allow_returns': True,
+        'max_return_refund_amount': 1000.0,
+        'allow_void_bill': False,
+        'allow_cash_drawer_no_sale': False,
+        'allow_credit_limit_override': False,
+        'allow_export_data': False,
+    },
+    'EMPLOYEE': {
+        'max_discount_pct': 5.0,
+        'max_discount_amount': 100.0,
+        'allow_unit_discount': True,
+        'allow_returns': True,
+        'max_return_refund_amount': 500.0,
+        'allow_void_bill': False,
+        'allow_cash_drawer_no_sale': False,
+        'allow_credit_limit_override': False,
+        'allow_export_data': False,
+    },
+    'STORE_SUPERVISOR': {
+        'max_discount_pct': 15.0,
+        'max_discount_amount': 500.0,
+        'allow_unit_discount': True,
+        'allow_returns': True,
+        'max_return_refund_amount': 5000.0,
+        'allow_void_bill': True,
+        'allow_cash_drawer_no_sale': True,
+        'allow_credit_limit_override': False,
+        'allow_export_data': False,
+    },
+    'INVENTORY_MANAGER': {
+        'max_discount_pct': 0.0,
+        'max_discount_amount': 0.0,
+        'allow_unit_discount': False,
+        'allow_returns': False,
+        'max_return_refund_amount': 0.0,
+        'allow_void_bill': False,
+        'allow_cash_drawer_no_sale': False,
+        'allow_credit_limit_override': False,
+        'allow_export_data': True,
+    },
+    'ACCOUNTANT': {
+        'max_discount_pct': 0.0,
+        'max_discount_amount': 0.0,
+        'allow_unit_discount': False,
+        'allow_returns': False,
+        'max_return_refund_amount': 0.0,
+        'allow_void_bill': False,
+        'allow_cash_drawer_no_sale': False,
+        'allow_credit_limit_override': False,
+        'allow_export_data': True,
+    },
+    'MANAGER': {
+        'max_discount_pct': 30.0,
+        'max_discount_amount': 5000.0,
+        'allow_unit_discount': True,
+        'allow_returns': True,
+        'max_return_refund_amount': 50000.0,
+        'allow_void_bill': True,
+        'allow_cash_drawer_no_sale': True,
+        'allow_credit_limit_override': True,
+        'allow_export_data': True,
+    },
+}
+
+
+def resolve_user_capabilities(user, store=None):
+    """
+    Merge canonical role defaults with store.terminal_config['rbac_policy'] role & per-user overrides.
+    Zero-DB-Migration granular RBAC policy resolver.
+    """
+    if not (user and user.is_authenticated and getattr(user, 'is_active', True)):
+        return {}
+    role = (getattr(user, 'role', '') or '').upper()
+    if getattr(user, 'is_superuser', False) or role in ('ADMIN', 'CEO'):
+        return {
+            'max_discount_pct': 100.0,
+            'max_discount_amount': 9999999.0,
+            'allow_unit_discount': True,
+            'allow_returns': True,
+            'max_return_refund_amount': 9999999.0,
+            'allow_void_bill': True,
+            'allow_cash_drawer_no_sale': True,
+            'allow_credit_limit_override': True,
+            'allow_export_data': True,
+            'can_view_cost': True,
+            'can_edit_selling_price': True,
+        }
+    base = dict(CANONICAL_ROLE_CAPABILITIES.get(role, CANONICAL_ROLE_CAPABILITIES['EMPLOYEE']))
+    base['can_view_cost'] = can_user_view_cost(user)
+    base['can_edit_selling_price'] = can_user_edit_selling_price(user, store=store)
+    target_store = store or getattr(user, 'store', None)
+    tcfg = getattr(target_store, 'terminal_config', None) if target_store else None
+    policy = tcfg.get('rbac_policy') if isinstance(tcfg, dict) else None
+    if isinstance(policy, dict):
+        role_ovr = (policy.get('roles') or {}).get(role)
+        if isinstance(role_ovr, dict):
+            for k, v in role_ovr.items():
+                if k in base and k not in ('can_view_cost', 'can_edit_selling_price'):
+                    base[k] = v
+        user_ovr = (policy.get('users') or {}).get(str(user.id))
+        if isinstance(user_ovr, dict):
+            for k, v in user_ovr.items():
+                if k in base and k not in ('can_view_cost', 'can_edit_selling_price'):
+                    base[k] = v
+    return base

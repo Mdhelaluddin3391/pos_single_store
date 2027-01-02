@@ -4,7 +4,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Settings, ArrowLeft, ScanBarcode, Camera, Flashlight, Server, CheckCircle2, XCircle, RefreshCw, LogOut, User, Volume2, Sparkles } from 'lucide-react-native';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { useAuthStore } from '../store/useAuthStore';
-import { api, getActiveApiUrl, updateApiUrl, testApiConnection, DEFAULT_API_URL } from '../api/client';
+import { api, getActiveApiUrl, updateApiUrl, testApiConnection, DEFAULT_API_URL, invalidateCache } from '../api/client';
+import { resolveStoreAppAccess } from '../config/rbac';
 import { useToastStore } from '../store/useToastStore';
 import { playScanBeep } from '../utils/soundService';
 import Constants from 'expo-constants';
@@ -28,6 +29,7 @@ export default function SettingsPage({ navigation }) {
   const pairedStore = useAuthStore((state) => state.pairedStore);
   const deviceId = useAuthStore((state) => state.deviceId);
   const isPaired = Boolean(deviceId);
+  const canSwitchCounter = resolveStoreAppAccess(user).canSwitchCounter;
   const storesList = Array.isArray(user?.registered_stores_details) ? user.registered_stores_details : [];
   const activeStoreObj = storesList.find((w) => Number(w.id) === Number(user?.store)) || storesList[0] || null;
   const countersList = Array.isArray(availableCounters) && availableCounters.length > 0 ? availableCounters : ['Counter 1'];
@@ -48,6 +50,7 @@ export default function SettingsPage({ navigation }) {
           text: 'Log Out',
           style: 'destructive',
           onPress: async () => {
+            invalidateCache();
             await logout();
           },
         },
@@ -125,7 +128,7 @@ export default function SettingsPage({ navigation }) {
               ? 'Wireless barcode scans and live customer UPI QR display sync directly with this billing counter.'
               : 'Open Scanner tray (or Settings → Hardware) on your POS PC and scan the Pairing QR here.'}
           </Text>
-          {countersList.length > 1 && (
+          {countersList.length > 1 && canSwitchCounter && (
             <View className="mb-3">
               <Text className="text-[11px] font-bold text-gray-400 uppercase mb-2">Active Counter (1–5)</Text>
               <View className="flex-row flex-wrap gap-2">
@@ -147,14 +150,47 @@ export default function SettingsPage({ navigation }) {
               </View>
             </View>
           )}
-          <TouchableOpacity
-            onPress={() => navigation.navigate('PosScanner', { pairMode: true })}
-            className="bg-emerald-600 py-3 rounded-xl items-center"
-          >
-            <Text className="text-white font-bold text-sm">
-              {isPaired ? 'Re-scan Counter QR Code' : 'Scan Counter QR to Connect'}
-            </Text>
-          </TouchableOpacity>
+          {countersList.length > 1 && !canSwitchCounter && (
+            <View className="mb-3 px-3 py-2 rounded-lg bg-black/30 border border-gray-700">
+              <Text className="text-[11px] text-gray-400">
+                Locked to <Text className="text-white font-bold">{counterName || 'Counter 1'}</Text> — scan a new Counter QR or ask a Manager to switch counters.
+              </Text>
+            </View>
+          )}
+          <View className="flex-row gap-2">
+            <TouchableOpacity
+              onPress={() => navigation.navigate('PosScanner', { pairMode: true })}
+              className="flex-1 bg-emerald-600 py-3 rounded-xl items-center"
+            >
+              <Text className="text-white font-bold text-sm">
+                {isPaired ? 'Re-scan Counter QR' : 'Scan Counter QR to Connect'}
+              </Text>
+            </TouchableOpacity>
+            {isPaired && (
+              <TouchableOpacity
+                onPress={() => {
+                  Alert.alert(
+                    'Unpair Scanner',
+                    'Disconnect this phone from the POS counter?',
+                    [
+                      { text: 'Cancel', style: 'cancel' },
+                      {
+                        text: 'Unpair',
+                        style: 'destructive',
+                        onPress: async () => {
+                          await useAuthStore.getState().clearPairing();
+                          useToastStore.getState().showToast('Unpaired from POS counter', 'info');
+                        },
+                      },
+                    ]
+                  );
+                }}
+                className="bg-red-950/70 border border-red-500/40 px-4 py-3 rounded-xl items-center justify-center"
+              >
+                <Text className="text-red-300 font-bold text-sm">Unpair</Text>
+              </TouchableOpacity>
+            )}
+          </View>
         </View>
 
         {/* Scanner Configuration */}

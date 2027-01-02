@@ -11,6 +11,7 @@ from rest_framework.permissions import AllowAny, SAFE_METHODS
 
 User = get_user_model()
 
+from exidash_backend.pagination import AdminPagination
 from core.permissions import (
     IsStaffOrAdmin,
     IsManagerOrAdmin,
@@ -44,6 +45,7 @@ class VendorViewSet(viewsets.ModelViewSet):
     queryset = Vendor.objects.all().prefetch_related('supplied_brands').order_by('-id')
     serializer_class = VendorSerializer
     permission_classes = [IsInventoryOrAdmin]
+    pagination_class = AdminPagination
 
     def get_permissions(self):
         if self.action == 'settle':
@@ -137,7 +139,7 @@ class VendorViewSet(viewsets.ModelViewSet):
             po_qs = po_qs.filter(store_id=sid)
         open_pos = 0
         for po in po_qs[:50]:
-            if po.status in ('DRAFT', 'SENT', 'PARTIALLY_RECEIVED'):
+            if po.status in ('DRAFT', 'CONFIRMED', 'DISPATCHED_WHATSAPP', 'PARTIALLY_RECEIVED'):
                 open_pos += 1
             entries.append({
                 'type': 'PO',
@@ -231,10 +233,11 @@ class VendorViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['get'], permission_classes=[IsStaffOrAdmin])
     def active_list(self, request):
         """
-        Lightweight list of active vendors for Inbound / Dropdowns.
+        Lightweight list of active vendors for Inbound / Dropdowns (tenant-scoped).
         Available to authenticated internal staff only.
         """
-        vendors = Vendor.objects.filter(is_active=True).values(
+        from core.utils.tenant_scope import filter_queryset_by_tenant
+        vendors = filter_queryset_by_tenant(Vendor.objects.filter(is_active=True), request).values(
             'id', 'name', 'phone', 'vendor_type', 'credit_period_days', 'default_commission_percentage'
         )
         return Response(list(vendors))
@@ -527,10 +530,33 @@ class VendorViewSet(viewsets.ModelViewSet):
             min_date = None
             max_date = None
 
+            # Subtract any completed customer returns/refunds on these unsettled items so partner is never overpaid!
+            from orders.models import CustomerReturnExchange
+            ret_by_item = {}
+            for row in (
+                CustomerReturnExchange.objects.filter(
+                    order_item_id__in=[i.id for i in items_to_settle],
+                    status='COMPLETED',
+                )
+                .values('order_item_id')
+                .annotate(rq=Sum('quantity'))
+            ):
+                ret_by_item[row['order_item_id']] = Decimal(str(row['rq'] or '0'))
+
             for item in items_to_settle:
-                item_gross = (item.price * item.quantity).quantize(Decimal('0.01'))
-                item_comm = item.commission_amount if item.commission_amount > Decimal('0.00') else (item_gross * (vendor.default_commission_percentage / Decimal('100.00'))).quantize(Decimal('0.01'))
-                item_net = item.vendor_payout if item.vendor_payout > Decimal('0.00') else (item_gross - item_comm)
+                orig_qty = Decimal(str(item.quantity or 0))
+                ret_qty = min(orig_qty, ret_by_item.get(item.id, Decimal('0')))
+                net_qty = max(Decimal('0'), orig_qty - ret_qty)
+                if net_qty <= Decimal('0'):
+                    continue
+                item_gross = (item.price * net_qty).quantize(Decimal('0.01'))
+                if orig_qty > 0 and ret_qty > 0 and item.vendor_payout > Decimal('0.00'):
+                    ratio = net_qty / orig_qty
+                    item_comm = (item.commission_amount * ratio).quantize(Decimal('0.01'))
+                    item_net = (item.vendor_payout * ratio).quantize(Decimal('0.01'))
+                else:
+                    item_comm = item.commission_amount if item.commission_amount > Decimal('0.00') else (item_gross * (vendor.default_commission_percentage / Decimal('100.00'))).quantize(Decimal('0.01'))
+                    item_net = item.vendor_payout if item.vendor_payout > Decimal('0.00') else (item_gross - item_comm)
 
                 # Persist frozen commission & payout fields before marking settled
                 fields_to_update = []
@@ -643,11 +669,13 @@ class VendorSettlementViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = VendorSettlement.objects.all().select_related('vendor', 'settled_by').order_by('-settled_at')
     serializer_class = VendorSettlementSerializer
     permission_classes = [IsAccountantOrAdmin]
+    pagination_class = AdminPagination
 
     def get_queryset(self):
         from rest_framework.exceptions import PermissionDenied
         from core.utils.stores import resolve_authorized_store_id
-        qs = super().get_queryset()
+        from core.utils.tenant_scope import filter_queryset_by_tenant
+        qs = filter_queryset_by_tenant(super().get_queryset(), self.request)
         vendor_id = self.request.query_params.get('vendor_id')
         if vendor_id:
             qs = qs.filter(vendor_id=vendor_id)
@@ -663,11 +691,13 @@ class DistributorInvoiceViewSet(viewsets.ModelViewSet):
     queryset = DistributorInvoice.objects.all().select_related('vendor', 'store', 'paid_by').order_by('due_date', '-id')
     serializer_class = DistributorInvoiceSerializer
     permission_classes = [IsFinanceOrInventoryOrManager]
+    pagination_class = AdminPagination
 
     def get_queryset(self):
         from rest_framework.exceptions import PermissionDenied
         from core.utils.stores import resolve_authorized_store_id
-        qs = super().get_queryset()
+        from core.utils.tenant_scope import filter_queryset_by_tenant
+        qs = filter_queryset_by_tenant(super().get_queryset(), self.request, field='vendor__tenant_id')
         sid, err = resolve_authorized_store_id(self.request, allow_global_for_admin=True)
         if err:
             raise PermissionDenied(detail=err.data.get('error', 'Unauthorized store access.'))
@@ -774,6 +804,19 @@ class DistributorInvoiceViewSet(viewsets.ModelViewSet):
             if notes:
                 invoice.notes = f"{invoice.notes}\nPayment of ₹{pay_amount}: {notes}".strip() if invoice.notes else notes
             invoice.save()
+
+            if str(payment_method or '').upper() in ('CASH', 'CASH_DRAWER'):
+                try:
+                    from core.accounting_services.shifts import sync_distributor_payment_to_shift
+                    sync_distributor_payment_to_shift(
+                        invoice,
+                        amount=pay_amount,
+                        payment_method=payment_method,
+                        user=request.user,
+                        counter_name=str(request.data.get('counter_name') or '').strip() or None,
+                    )
+                except Exception:
+                    pass
 
         return Response({
             'message': f'Payment of ₹{pay_amount} recorded successfully.',

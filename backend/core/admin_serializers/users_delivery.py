@@ -202,8 +202,19 @@ class AdminUserSerializer(serializers.ModelSerializer):
         return val if val else None
 
     def validate_password(self, value):
-        if value and str(value).strip() and len(str(value).strip()) < 6:
-            raise serializers.ValidationError("Password must be at least 6 characters long.")
+        if value and str(value).strip():
+            raw = str(value).strip()
+            if len(raw) < 6:
+                raise serializers.ValidationError("Password must be at least 6 characters long.")
+            from django.contrib.auth.password_validation import validate_password as django_validate_password
+            from django.core.exceptions import ValidationError as DjangoValidationError
+            try:
+                django_validate_password(raw, user=self.instance)
+            except DjangoValidationError as exc:
+                # Keep 6-char compatibility for store staff while enforcing non-trivial passwords
+                non_len_msgs = [m for m in exc.messages if 'at least 8 characters' not in m.lower()]
+                if non_len_msgs:
+                    raise serializers.ValidationError(non_len_msgs)
         return value
 
     def validate(self, attrs):
@@ -229,23 +240,30 @@ class AdminUserSerializer(serializers.ModelSerializer):
             was_privileged = self.instance.is_active and (self.instance.is_superuser or self.instance.role in ('ADMIN', 'CEO'))
             stays_privileged = bool(new_is_active) and (self.instance.is_superuser or role in ('ADMIN', 'CEO'))
             if was_privileged and not stays_privileged:
-                other_admins = User.objects.filter(
+                from core.utils.stores import resolve_user_tenant_id
+                target_tid = resolve_user_tenant_id(self.instance)
+                admin_qs = User.objects.filter(
                     is_active=True
                 ).filter(
                     Q(is_superuser=True) | Q(role__in=['ADMIN', 'CEO'])
-                ).exclude(id=self.instance.id).exists()
-                if not other_admins:
+                ).exclude(id=self.instance.id)
+                if target_tid is not None:
+                    admin_qs = admin_qs.filter(Q(tenant_id=target_tid) | Q(store__tenant_id=target_tid))
+                if not admin_qs.exists():
                     raise serializers.ValidationError(
-                        'Cannot suspend or demote the last active Admin/CEO account.'
+                        'Cannot suspend or demote the last active Admin/CEO account for this workspace.'
                     )
 
         if actor and not is_global_admin(actor):
             from core.utils.stores import resolve_user_tenant_id
             actor_tid = resolve_user_tenant_id(actor)
+            if self.instance and (self.instance.is_superuser or self.instance.role == 'CEO'):
+                raise serializers.ValidationError('Only a platform administrator can modify a CEO or Superuser account.')
             if role == 'CEO':
                 raise serializers.ValidationError({'role': 'Only a platform administrator can assign the CEO role.'})
-            if self.instance and self.instance.store_id:
-                if not actor_tid or self.instance.store.tenant_id != actor_tid:
+            if self.instance:
+                inst_tid = resolve_user_tenant_id(self.instance)
+                if not actor_tid or inst_tid != actor_tid:
                     raise serializers.ValidationError('You can only manage users in your tenant.')
             if store and (not actor_tid or store.tenant_id != actor_tid):
                 raise serializers.ValidationError({'store': 'You can only assign users to stores in your tenant.'})
@@ -280,13 +298,20 @@ class AdminUserSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError({
                     'role': 'Delivery Rider role can only be assigned to an Online Dark Store.'
                 })
-        # Enforce SaaS subscription max_staff limit on newly created staff accounts
-        if not self.instance and role:
-            from core.utils.stores import resolve_user_tenant_id
-            from saas.entitlements import check_can_create_staff
+        # Enforce SaaS subscription max_staff limit on new staff, reactivations, or promotions to staff
+        from core.utils.stores import resolve_user_tenant_id
+        from saas.entitlements import check_can_create_staff, INTERNAL_STAFF_ROLES
+        is_activating_or_promoting = (
+            not self.instance
+            or (not self.instance.is_active and attrs.get('is_active', False))
+            or (self.instance.role not in INTERNAL_STAFF_ROLES and role in INTERNAL_STAFF_ROLES)
+        )
+        if is_activating_or_promoting and role:
             target_tid = getattr(store, 'tenant_id', None) if store else resolve_user_tenant_id(actor)
             if target_tid:
-                ok_staff, staff_err = check_can_create_staff(target_tid, role)
+                ok_staff, staff_err = check_can_create_staff(
+                    target_tid, role, exclude_user_id=getattr(self.instance, 'id', None)
+                )
                 if not ok_staff:
                     raise serializers.ValidationError({'role': staff_err})
         return attrs

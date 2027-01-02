@@ -8,7 +8,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from users.models import User
-from orders.models import Order, OrderItem, PayLaterLedger, OrderPayment, PosCustomer, PosLoyaltyRedemption
+from orders.models import Order, OrderItem, PayLaterLedger, OrderPayment, PosCustomer, PosLoyaltyRedemption, CustomerReturnExchange
 from catalog.models import StoreProduct
 from inventory.models import Inventory, InventoryBatch, InboundLog, StockMovement
 from core.models import InboundTransportExpense, StoreExpense
@@ -99,7 +99,17 @@ class AdminDashboardView(APIView):
         total_orders = orders_q.count()
         
         delivered_orders = orders_q.filter(status='DELIVERED')
-        total_revenue = delivered_orders.aggregate(total=Sum('total_amount'))['total'] or 0
+        gross_delivered_rev = delivered_orders.aggregate(total=Sum('total_amount'))['total'] or Decimal('0.00')
+        ret_q = CustomerReturnExchange.objects.filter(action='RETURN')
+        if store_id:
+            ret_q = ret_q.filter(order__store_id=store_id)
+        if not is_all_time:
+            if start_date:
+                ret_q = ret_q.filter(created_at__gte=start_date)
+            if end_date:
+                ret_q = ret_q.filter(created_at__lte=end_date)
+        returns_refund_total = ret_q.aggregate(total=Sum('refund_amount'))['total'] or Decimal('0.00')
+        total_revenue = max(Decimal('0.00'), Decimal(str(gross_delivered_rev)) - Decimal(str(returns_refund_total)))
 
         delivered_items = OrderItem.objects.filter(order__in=delivered_orders, is_cancelled=False)
         total_items_sold = delivered_items.aggregate(total=Sum('quantity'))['total'] or 0
@@ -144,6 +154,22 @@ class AdminDashboardView(APIView):
             batch__expiry_date__lt=today_date,
             on_hand__gt=F('quarantined')
         ).values('product_id').distinct().count()
+
+        # Include unlinked POS-only items & PosItemBatches so single-store retail alerts are accurate
+        from pos.models import PosItem, PosItemBatch
+        pos_q = PosItem.objects.filter(is_active=True, linked_online_product__isnull=True)
+        pb_q = PosItemBatch.objects.filter(
+            quantity__gt=0,
+            pos_item__is_active=True,
+            pos_item__linked_online_product__isnull=True,
+        )
+        if store_id:
+            pos_q = pos_q.filter(store_id=store_id)
+            pb_q = pb_q.filter(pos_item__store_id=store_id)
+        out_of_stock_items += pos_q.filter(stock_quantity__lte=0).count()
+        low_stock_items += pos_q.filter(stock_quantity__gt=0, stock_quantity__lte=10).count()
+        expiring_15d_items += pb_q.filter(expiry_date__gte=today_date, expiry_date__lte=fifteen_days).values('pos_item_id').distinct().count()
+        expired_items += pb_q.filter(expiry_date__lt=today_date).values('pos_item_id').distinct().count()
 
         # Profit Calculation — cleanly bifurcated into Store Own (including Distributor/Wholesaler stock) and Consignment Partner
         from django.db.models import DecimalField
@@ -210,8 +236,8 @@ class AdminDashboardView(APIView):
             t=Sum('vendor_payout')
         )['t'] or Decimal('0.00')
 
-        # Total combined net profit (Store margin + Vendor platform commission)
-        gross_profit = store_own_profit + float(vendor_commission_earned)
+        # Total combined net profit (Store margin + Vendor platform commission - returns)
+        gross_profit = store_own_profit + float(vendor_commission_earned) - float(returns_refund_total)
         gross_margin = round((gross_profit / float(total_revenue) * 100), 2) if total_revenue > 0 else 0.0
 
         # Pay Later & Realized Revenue/Profit Bifurcation

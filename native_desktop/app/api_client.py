@@ -1,7 +1,7 @@
 """Thread-safe HTTP API client targeting the ExiDash Single-Store Django backend."""
 import threading
 import httpx
-from .config import load_config, save_config
+from .config import load_config, save_config, update_offline_lease
 
 
 class ApiError(Exception):
@@ -192,8 +192,34 @@ class ExiDashApiClient:
             raise ApiError(f"Download failed ({resp.status_code})", status_code=resp.status_code)
         return resp.content
 
+    def post_multipart(self, path: str, files: dict, data: dict | None = None, timeout: float = 25.0, _retry: bool = False):
+        """Authenticated multipart/form-data upload (e.g. Store Logo) with auto JWT refresh."""
+        url = f"{self.base_url()}/{path.lstrip('/')}"
+        headers = self._headers()
+        sent_token = (headers.get("Authorization") or "").replace("Bearer ", "").strip()
+        try:
+            resp = self._client().post(url, files=files, data=data or {}, headers=headers, timeout=timeout)
+            self._online = True
+        except httpx.RequestError as exc:
+            self._online = False
+            raise ApiError(f"Upload failed ({exc})", offline=True) from exc
+        if resp.status_code == 401 and not _retry:
+            if self._refresh_token(failed_access_token=sent_token):
+                return self.post_multipart(path, files=files, data=data, timeout=timeout, _retry=True)
+            raise ApiError("Session expired. Please sign in again.", status_code=401)
+        body = None
+        if resp.content:
+            try:
+                body = resp.json()
+            except Exception:
+                body = resp.text
+        if resp.status_code >= 400:
+            raise ApiError(_extract_error(body, f"Upload failed ({resp.status_code})"), status_code=resp.status_code, data=body)
+        return body
+
     # High-level helpers
     def login(self, email: str, password: str, store_code: str = "") -> dict:
+        from datetime import datetime, timedelta, timezone
         payload = {"email": email.strip(), "password": password}
         if store_code.strip():
             payload["store_code"] = store_code.strip()
@@ -205,6 +231,17 @@ class ExiDashApiClient:
             "user": user,
             "active_store_id": data.get("matched_store_id") or user.get("store"),
         })
+        # Seed offline lease immediately on login so instant internet loss never blocks counter billing
+        lease = data.get("offline_lease")
+        if not isinstance(lease, dict) or not lease.get("expires_at"):
+            sub = user.get("subscription") or {}
+            is_locked = bool(sub.get("is_locked") or sub.get("is_expired") or sub.get("is_suspended"))
+            lease = {
+                "is_locked": is_locked,
+                "expires_at": (datetime.now(timezone.utc) + timedelta(hours=72)).isoformat(),
+                "source": "login",
+            }
+        update_offline_lease(lease)
         return data
 
     def health_check(self) -> bool:

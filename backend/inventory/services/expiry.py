@@ -79,32 +79,35 @@ def sweep_expired_inventory(store_id=None, performed_by=None, reference_prefix='
     from django.db import transaction
     from catalog.models import StoreProduct
 
-    today = timezone.now().date()
-    expired_batches = InventoryBatch.objects.filter(expiry_date__lt=today)
+    today = timezone.localdate()
     count = Decimal('0.000')
 
     with transaction.atomic():
         affected_products = set()
-        for batch in expired_batches:
-            inv_qs = Inventory.objects.select_for_update(of=('self',)).filter(batch=batch, on_hand__gt=0)
-            if store_id:
-                inv_qs = inv_qs.filter(store_id=store_id)
-            for inv in inv_qs:
-                safe_to_quarantine = inv.on_hand - inv.reserved - inv.quarantined
-                if safe_to_quarantine > 0:
-                    inv.on_hand -= safe_to_quarantine
-                    if inv.on_hand == Decimal('0.000') and inv.reserved == Decimal('0.000') and inv.quarantined == Decimal('0.000'):
-                        inv.bin = None
-                    inv.save()
-                    StockMovement.objects.create(
-                        inventory=inv,
-                        movement_type='DAMAGE',
-                        quantity=-safe_to_quarantine,
-                        reference_id=reference_prefix,
-                        performed_by=performed_by if getattr(performed_by, 'is_authenticated', False) else None,
-                    )
-                    count += safe_to_quarantine
-                    affected_products.add((inv.store_id, inv.product_id))
+        # Single SQL query over expired live inventory rows (eliminates outer loop over all historical expired batches!)
+        inv_qs = (
+            Inventory.objects.select_for_update(of=('self',))
+            .filter(batch__expiry_date__lt=today, on_hand__gt=0)
+            .select_related('batch')
+        )
+        if store_id:
+            inv_qs = inv_qs.filter(store_id=store_id)
+        for inv in inv_qs:
+            safe_to_quarantine = inv.on_hand - inv.reserved - inv.quarantined
+            if safe_to_quarantine > 0:
+                inv.on_hand -= safe_to_quarantine
+                if inv.on_hand == Decimal('0.000') and inv.reserved == Decimal('0.000') and inv.quarantined == Decimal('0.000'):
+                    inv.bin = None
+                inv.save()
+                StockMovement.objects.create(
+                    inventory=inv,
+                    movement_type='DAMAGE',
+                    quantity=-safe_to_quarantine,
+                    reference_id=reference_prefix,
+                    performed_by=performed_by if getattr(performed_by, 'is_authenticated', False) else None,
+                )
+                count += safe_to_quarantine
+                affected_products.add((inv.store_id, inv.product_id))
 
         for s_id, p_id in affected_products:
             sp = StoreProduct.objects.filter(store_id=s_id, product_id=p_id).first()

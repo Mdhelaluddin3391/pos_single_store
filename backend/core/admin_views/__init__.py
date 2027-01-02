@@ -48,7 +48,7 @@ from .accounting import (
     AdminStaffPayrollViewSet,
 )
 from .wallets import AdminWalletViewSet
-from .audit_and_tenant import AdminAuditLogViewSet, TenantSettingsView, AdminClientConfigView
+from .audit_and_tenant import AdminAuditLogViewSet, AdminRbacPolicyView, TenantSettingsView, AdminClientConfigView
 from .hq import HqOverviewView, HqHierarchyView, HqStaffOverviewView
 
 __all__ = [
@@ -91,6 +91,7 @@ __all__ = [
     'AdminStaffPayrollViewSet',
     'AdminWalletViewSet',
     'AdminAuditLogViewSet',
+    'AdminRbacPolicyView',
     'TenantSettingsView',
     'AdminClientConfigView',
     'HqOverviewView',

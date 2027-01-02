@@ -67,7 +67,7 @@ class VendorSerializer(serializers.ModelSerializer):
 
     def get_open_po_count(self, obj):
         from inventory.models import PurchaseOrder
-        qs = PurchaseOrder.objects.filter(vendor=obj, status__in=['DRAFT', 'SENT', 'PARTIALLY_RECEIVED'])
+        qs = PurchaseOrder.objects.filter(vendor=obj, status__in=['DRAFT', 'CONFIRMED', 'DISPATCHED_WHATSAPP', 'PARTIALLY_RECEIVED'])
         sid = self._store_id()
         if sid:
             qs = qs.filter(store_id=sid)

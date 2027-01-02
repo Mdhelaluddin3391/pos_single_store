@@ -15,8 +15,13 @@ def _authenticate_ws_user(scope):
     if not token:
         return None
     try:
+        from django.core.cache import cache
+        from users.authentication import REVOKED_BEFORE_KEY_PREFIX
         access_token = AccessToken(token)
         user_id = access_token['user_id']
+        revoked_before = cache.get(f'{REVOKED_BEFORE_KEY_PREFIX}{user_id}')
+        if revoked_before is not None and int(access_token.get('iat') or 0) <= int(revoked_before):
+            return None
         User = get_user_model()
         return User.objects.filter(id=user_id, is_active=True).first()
     except (InvalidToken, TokenError, Exception):
@@ -123,17 +128,23 @@ class OrderTrackingConsumer(AsyncWebsocketConsumer):
         }))
 
 
+@database_sync_to_async
+def _is_active_store_id(store_id):
+    from warehouse.models import Store
+    return Store.objects.filter(id=store_id, is_active=True).exists()
+
+
 class StoreOrdersConsumer(AsyncWebsocketConsumer):
     async def connect(self):
         user = await _authenticate_ws_user(self.scope)
-        if not user or (getattr(user, 'role', '') not in ('ADMIN', 'CEO', 'MANAGER', 'EMPLOYEE', 'CASHIER') and not getattr(user, 'is_superuser', False)):
+        if not user or (getattr(user, 'role', '') not in ('ADMIN', 'CEO', 'MANAGER', 'STORE_SUPERVISOR', 'EMPLOYEE', 'CASHIER') and not getattr(user, 'is_superuser', False)):
             await self.close(code=4001)
             return
         query_string = self.scope.get('query_string', b'').decode('utf-8')
         params = urllib.parse.parse_qs(query_string)
         requested_store_id = params.get('store_id', [None])[0]
         store_id = await _resolve_ws_staff_store(user, requested_store_id)
-        if not store_id or not await _can_use_pos_scanner_store(store_id):
+        if not store_id or not await _is_active_store_id(store_id):
             await self.close(code=4003)
             return
         self.room_group_name = f"store_orders_{store_id}"
@@ -225,7 +236,14 @@ class POSScannerConsumer(AsyncWebsocketConsumer):
             return
 
         self.store_id = store_id
-        self.groups_to_join = [f'pos_scanner_group_{self.store_id}']
+        raw_counter = params.get('counter_name', params.get('counter', ['']))[0] or ''
+        import re as _re
+        c_slug = _re.sub(r'[^a-z0-9]+', '_', str(raw_counter).strip().lower()).strip('_')[:40]
+        self.counter_slug = c_slug
+        if c_slug:
+            self.groups_to_join = [f'pos_scanner_group_{self.store_id}_{c_slug}']
+        else:
+            self.groups_to_join = [f'pos_scanner_group_{self.store_id}']
 
         for g in self.groups_to_join:
             await self.channel_layer.group_add(g, self.channel_name)
@@ -257,6 +275,8 @@ class POSScannerConsumer(AsyncWebsocketConsumer):
             'store_id': event.get('store_id'),
             'counter_name': event.get('counter_name') or '',
             'counter_slug': event.get('counter_slug') or '',
+            'terminal_id': event.get('terminal_id') or '',
+            'session_id': event.get('session_id') or '',
             'error': event.get('error')
         }
         await self.send(text_data=json.dumps(payload))

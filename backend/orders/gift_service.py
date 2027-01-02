@@ -122,7 +122,10 @@ def evaluate_promotional_gifts(
         .order_by('-priority', '-id')
     )
     if store is not None:
-        qs = qs.filter(Q(store_id=store.id) | Q(store__isnull=True))
+        if hasattr(PromotionalGiftCampaign, 'tenant_id') and getattr(store, 'tenant_id', None):
+            qs = qs.filter(Q(store_id=store.id) | Q(store__isnull=True, tenant_id=store.tenant_id))
+        else:
+            qs = qs.filter(Q(store_id=store.id) | Q(store__isnull=True, gift_product__tenant_id=store.tenant_id))
     else:
         qs = qs.filter(store__isnull=True)
 
@@ -342,16 +345,12 @@ def resolve_and_apply_order_gift(
             return None, None, Decimal('0.00'), Decimal('0.00'), f"Free gift '{gift_prod.name}' just went out of stock."
         return None, None, Decimal('0.00'), Decimal('0.00'), None
 
-    reserve_stock(gift_prod, gift_qty, store=store)
-    if is_pos:
-        handle_pick_adjustment(gift_prod, gift_qty, store=store)
-
     gift_unit_cost = _dec(chosen.get('gift_unit_cost'), '0.00').quantize(Decimal('0.01'))
     gift_mrp = _dec(chosen.get('gift_mrp'), '0.00').quantize(Decimal('0.01'))
     gift_cost_total = (gift_unit_cost * Decimal(gift_qty)).quantize(Decimal('0.01'))
     gift_mrp_savings = (gift_mrp * Decimal(gift_qty)).quantize(Decimal('0.01'))
 
-    # Re-verify profit margin % AND rupee profit floor under locked state
+    # Re-verify profit margin % AND rupee profit floor under locked state BEFORE reserving stock!
     _, net_bill_revenue, net_profit_before_gift = _compute_order_economics(
         cart_items_resolved, discount_amount=discount_amount
     )
@@ -368,6 +367,10 @@ def resolve_and_apply_order_gift(
                 msg = f"Order profit falls below the {target_pct:.1f}% target margin floor after deducting gift cost."
             return None, None, Decimal('0.00'), Decimal('0.00'), msg
         return None, None, Decimal('0.00'), Decimal('0.00'), None
+
+    reserve_stock(gift_prod, gift_qty, store=store)
+    if is_pos:
+        handle_pick_adjustment(gift_prod, gift_qty, store=store)
 
     campaign.times_redeemed = int(campaign.times_redeemed or 0) + 1
     campaign.save(update_fields=['times_redeemed'])

@@ -44,10 +44,6 @@ class AdminProductViewSet(viewsets.ModelViewSet):
         qs = filter_queryset_by_tenant(self.queryset.all(), self.request)
         return _filter_admin_product_queryset(qs, self.request.query_params)
 
-    def perform_create(self, serializer):
-        from core.utils.tenant_scope import resolve_create_tenant
-        serializer.save(tenant=resolve_create_tenant(self.request))
-
     @action(detail=False, methods=['get'])
     def search_analytics(self, request):
         """
@@ -177,7 +173,8 @@ class AdminProductViewSet(viewsets.ModelViewSet):
                     )
 
     def perform_create(self, serializer):
-        instance = serializer.save()
+        from core.utils.tenant_scope import resolve_create_tenant
+        instance = serializer.save(tenant=resolve_create_tenant(self.request))
         if instance.gs1_record_id and not instance.image_primary:
             from catalog.bulk_io import _attach_product_image_from_url
             from catalog.gs1_service import extract_sku_defaults_from_fmcg

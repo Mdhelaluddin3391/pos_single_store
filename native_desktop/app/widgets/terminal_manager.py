@@ -222,6 +222,11 @@ class TerminalManagerDialog(FreeDialog):
 
         def on_ok(_res):
             self.unbind_btn.setEnabled(True)
+            cfg = load_config()
+            if t.get("device_fingerprint") and t.get("device_fingerprint") == (cfg.get("device_id") or ""):
+                save_config({"terminal_bound": False})
+                self.cur_lbl.setText(f"This PC ({platform.node()}) is currently unbound — select a counter to bind.")
+                self.terminal_changed.emit({"terminal_id": cfg.get("terminal_id") or "POS-001", "name": cfg.get("terminal_name") or "Counter 1", "unbound": True})
             self._load()
 
         def on_err(msg):

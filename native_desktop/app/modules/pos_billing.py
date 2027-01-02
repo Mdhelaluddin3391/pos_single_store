@@ -89,12 +89,15 @@ from ..utils.weight_barcode import (
 )
 from ..hardware import (
     cache_offline_catalog,
+    discard_offline_bill,
     get_offline_stats,
+    list_pending_offline_bills,
     lookup_offline_catalog,
     open_cash_drawer,
     print_receipt_direct,
     push_pole_display_state,
     queue_offline_bill,
+    retry_dead_letter_offline_bill,
     sync_pending_offline_bills,
 )
 from ..icons import svg_pixmap
@@ -110,12 +113,33 @@ from ..widgets.common import (
     show_info,
     unwrap_list,
 )
+from ..widgets.manager_pin_dialog import ManagerPinDialog
 from ..widgets.receipt_dialog import ReceiptDialog
 from ..workers import run_async
 
 
+def _norm_unit_tokens(unit_str: str, name_str: str) -> str:
+    """Normalize common weight/pack shorthand so '1kg'/'1000g'/'500 ml' all search cleanly."""
+    extra = []
+    low = f"{name_str} {unit_str}".lower()
+    if "1 kg" in low or "1kg" in low:
+        extra.append("1kg 1 kg 1000g")
+    if "500 g" in low or "500g" in low or "0.5 kg" in low:
+        extra.append("500g 500 g half kg")
+    if "250 g" in low or "250g" in low:
+        extra.append("250g 250 g")
+    if "1 l" in low or "1l" in low or "1000 ml" in low or "1000ml" in low:
+        extra.append("1l 1 l 1000ml")
+    return " ".join(extra)
+
+
 def _norm_item(raw: dict) -> dict:
-    pid = raw.get("id") or raw.get("pos_item_id") or raw.get("product_id")
+    pos_item_id = raw.get("pos_item_id")
+    product_id = raw.get("product_id")
+    pid = raw.get("id") or pos_item_id or product_id
+    src = "pos_item" if (pos_item_id and not product_id) else ("pos_item" if str(raw.get("source") or "").lower() == "pos_item" else "product")
+    if pos_item_id and str(raw.get("id") or "") == str(pos_item_id) and not product_id:
+        src = "pos_item"
     price = float(raw.get("price") if raw.get("price") is not None else (raw.get("selling_price") or 0))
     mrp = float(raw.get("mrp") or price)
     cost = float(raw.get("cost_price") if raw.get("cost_price") is not None else (raw.get("purchase_cost") or 0))
@@ -124,29 +148,175 @@ def _norm_item(raw: dict) -> dict:
     name = str(raw.get("name") or "Item")
     barcode = str(raw.get("barcode") or raw.get("gtin") or raw.get("sku") or "")
     sku = str(raw.get("sku") or barcode or "")
+    brand_name = str(raw.get("brand_name") or raw.get("brand") or "")
+    cat_name = str(raw.get("category_name") or raw.get("category") or "")
     extra_gtins = [str(g).strip() for g in (raw.get("extra_gtins") or []) if str(g).strip()]
     kws = str(raw.get("search_keywords") or "")
-    blob = f"{name} {barcode} {sku} {' '.join(extra_gtins)} {kws}".lower()
+    unit = str(raw.get("unit") or "pcs")
+    batches = raw.get("cost_batches") if isinstance(raw.get("cost_batches"), list) else []
+    blob = f"{name} {brand_name} {cat_name} {barcode} {sku} {' '.join(extra_gtins)} {kws} {_norm_unit_tokens(unit, name)}".lower()
+    batch_id = raw.get("batch_id")
+    cart_key = f"{src}:{pid}" + (f":b{batch_id}" if batch_id else "")
     return {
         "id": pid,
-        "pos_item_id": raw.get("pos_item_id"),
-        "product_id": raw.get("product_id"),
+        "source": src,
+        "cart_key": cart_key,
+        "pos_item_id": pos_item_id,
+        "product_id": product_id,
         "name": name,
+        "brand_name": brand_name,
+        "category_name": cat_name,
         "barcode": barcode,
         "sku": sku,
         "extra_gtins": extra_gtins,
         "search_keywords": kws,
-        "unit": str(raw.get("unit") or "pcs"),
+        "unit": unit,
         "price": price,
         "mrp": mrp,
         "cost": cost,
         "gst_rate": gst,
         "stock": stock,
         "is_loose": bool(raw.get("is_loose_item")),
-        "batch_id": raw.get("batch_id"),
+        "batch_id": batch_id,
+        "cost_batches": batches,
         "_name_l": name.lower(),
         "_blob": blob,
     }
+
+
+class BatchPickerDialog(FreeDialog):
+    """Multi-MRP / Multi-Batch Picker when an item has multiple active price/expiry batches."""
+    def __init__(self, parent, item: dict, batches: list[dict]):
+        super().__init__(parent)
+        self.setWindowTitle(f"Select MRP / Batch — {item.get('name')}")
+        self.setFixedWidth(500)
+        self.selected_batch: dict | None = None
+        self._batches = batches
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(10)
+
+        hdr = QLabel(f"<b>{item.get('name')}</b> has multiple batches / MRPs in stock. Choose the pack being billed:")
+        hdr.setWordWrap(True)
+        hdr.setStyleSheet("font-size: 12.5px; color: #E2E8F0;")
+        lay.addWidget(hdr)
+
+        self.tbl = make_table(["Batch #", "MRP", "Rate", "Expiry", "Stock"], stretch_cols=[0], row_height=34)
+        self.tbl.setRowCount(len(batches))
+        for i, b in enumerate(batches):
+            b_no = str(b.get("batch_number") or f"Batch #{b.get('id') or i + 1}")
+            mrp = float(b.get("mrp") or item.get("mrp") or item.get("price") or 0)
+            rate = float(b.get("selling_price") or item.get("price") or mrp)
+            exp = str(b.get("expiry_date") or "—")[:10]
+            qty = float(b.get("quantity") or b.get("available_stock") or 0)
+            set_cell(self.tbl, i, 0, b_no, bold=True, user_data=b)
+            set_cell(self.tbl, i, 1, fmt_inr(mrp), align_right=True)
+            set_cell(self.tbl, i, 2, fmt_inr(rate), align_right=True, bold=True, color="#4ADE80")
+            set_cell(self.tbl, i, 3, exp)
+            set_cell(self.tbl, i, 4, f"{qty:g}", align_right=True)
+        self.tbl.selectRow(0)
+        self.tbl.doubleClicked.connect(lambda _: self._pick())
+        lay.addWidget(self.tbl, 1)
+
+        row = QHBoxLayout()
+        row.addStretch()
+        row.addWidget(make_btn("Cancel", "", self.reject))
+        ok_b = make_btn("Select Batch (Enter)", "PrimaryBtn", self._pick)
+        ok_b.setDefault(True)
+        row.addWidget(ok_b)
+        lay.addLayout(row)
+
+    def _pick(self):
+        r = self.tbl.currentRow()
+        if r < 0:
+            r = 0
+        if 0 <= r < len(self._batches):
+            self.selected_batch = self._batches[r]
+            self.accept()
+
+
+class OfflineQueueDialog(FreeDialog):
+    """Inspect, retry, or discard Pending & Failed (Dead-Letter) Offline POS Bills."""
+    def __init__(self, parent, on_sync_now):
+        super().__init__(parent)
+        self._on_sync_now = on_sync_now
+        self.setWindowTitle("Offline Bills Queue & Failed Sync Manager")
+        self.resize(740, 440)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(10)
+
+        self.hdr_lbl = QLabel("")
+        self.hdr_lbl.setStyleSheet("font-size: 12.5px; font-weight: 700; color: #F1F5F9;")
+        lay.addWidget(self.hdr_lbl)
+
+        self.tbl = make_table(
+            ["Invoice #", "Created", "Mode", "Total", "Status", "Attempts", "Last Error"],
+            stretch_cols=[6],
+            row_height=34,
+        )
+        lay.addWidget(self.tbl, 1)
+
+        row = QHBoxLayout()
+        row.addWidget(make_btn("Retry Selected", "PrimaryBtn", self._retry_selected))
+        row.addWidget(make_btn("Discard Selected", "DangerBtn", self._discard_selected))
+        row.addWidget(make_btn("Sync All Now", "SuccessBtn", self._sync_all))
+        row.addStretch()
+        row.addWidget(make_btn("Close", "", self.accept))
+        lay.addLayout(row)
+        self._refresh()
+
+    def _refresh(self):
+        bills = list_pending_offline_bills(limit=200)
+        st = get_offline_stats()
+        self.hdr_lbl.setText(
+            f"Pending: {int(st.get('pending_bills') or 0)}   ·   "
+            f"Failed / Dead-Letter: {int(st.get('failed_bills') or 0)}   ·   "
+            f"Synced: {int(st.get('synced_bills') or 0)}"
+        )
+        self.tbl.setRowCount(len(bills))
+        for i, b in enumerate(bills):
+            st_s = str(b.get("status") or "PENDING").upper()
+            col = "#F87171" if st_s == "DEAD_LETTER" else "#FBBF24"
+            set_cell(self.tbl, i, 0, b.get("invoice_number") or b.get("client_bill_id", "")[:12], bold=True, user_data=b)
+            set_cell(self.tbl, i, 1, str(b.get("created_at") or "")[:19].replace("T", " "))
+            set_cell(self.tbl, i, 2, str(b.get("payment_method") or "CASH"))
+            set_cell(self.tbl, i, 3, fmt_inr(b.get("total_amount") or 0), align_right=True, bold=True)
+            set_cell(self.tbl, i, 4, st_s, bold=True, color=col)
+            set_cell(self.tbl, i, 5, str(b.get("attempts") or 0), align_right=True)
+            set_cell(self.tbl, i, 6, str(b.get("last_error") or "—"))
+
+    def _selected(self) -> dict | None:
+        r = self.tbl.currentRow()
+        if r < 0:
+            show_info(self, "Select Bill", "Select an offline bill row first.")
+            return None
+        return self.tbl.item(r, 0).data(Qt.ItemDataRole.UserRole)
+
+    def _retry_selected(self):
+        b = self._selected()
+        if not b:
+            return
+        cid = str(b.get("client_bill_id") or "")
+        if cid and retry_dead_letter_offline_bill(cid):
+            self._refresh()
+            self._sync_all()
+
+    def _discard_selected(self):
+        b = self._selected()
+        if not b:
+            return
+        cid = str(b.get("client_bill_id") or "")
+        inv = b.get("invoice_number") or cid[:10]
+        if not confirm(self, "Discard Offline Bill", f"Permanently discard offline bill {inv} ({fmt_inr(b.get('total_amount') or 0)})?\nOnly discard if already billed manually."):
+            return
+        if cid and discard_offline_bill(cid):
+            self._refresh()
+
+    def _sync_all(self):
+        self._on_sync_now()
+        QTimer.singleShot(900, self._refresh)
 
 
 class SmartDoubleSpinBox(QDoubleSpinBox):
@@ -437,8 +607,21 @@ def _atomic_write_json(path, data):
     os.replace(tmp, path)
 
 
+def _scoped_path(base_path):
+    """Store-scoped held/draft path so switching stores never leaks held bills across stores."""
+    sid = load_config().get("active_store_id")
+    if not sid:
+        return base_path
+    return base_path.with_name(f"{base_path.stem}_store_{sid}{base_path.suffix}")
+
+
 def _load_held() -> list[dict]:
-    p = get_held_bills_path()
+    p = _scoped_path(get_held_bills_path())
+    if not p.exists():
+        # Legacy fallback migration on first load
+        legacy = get_held_bills_path()
+        if legacy.exists():
+            p = legacy
     if p.exists():
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
@@ -449,11 +632,11 @@ def _load_held() -> list[dict]:
 
 
 def _save_held(bills: list[dict]):
-    _atomic_write_json(get_held_bills_path(), bills)
+    _atomic_write_json(_scoped_path(get_held_bills_path()), bills)
 
 
 def _load_active_draft() -> dict | None:
-    p = get_active_draft_path()
+    p = _scoped_path(get_active_draft_path())
     if p.exists():
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
@@ -466,14 +649,14 @@ def _load_active_draft() -> dict | None:
 
 def _save_active_draft(snapshot: dict):
     try:
-        _atomic_write_json(get_active_draft_path(), snapshot)
+        _atomic_write_json(_scoped_path(get_active_draft_path()), snapshot)
     except Exception:
         pass
 
 
 def _clear_active_draft():
     try:
-        p = get_active_draft_path()
+        p = _scoped_path(get_active_draft_path())
         if p.exists():
             p.unlink()
     except Exception:
@@ -760,7 +943,7 @@ class _QuickHoldNoteDialog(FreeDialog):
         lay.addWidget(lbl)
 
         self.note_in = QLineEdit()
-        self.note_in.setPlaceholderText("e.g. Blue shirt, Uncle, Phone call — press Enter to skip")
+        self.note_in.setPlaceholderText("e.g. Customer reference, Counter note — press Enter to skip")
         self.note_in.setMinimumHeight(38)
         self.note_in.returnPressed.connect(self._accept_note)
         lay.addWidget(self.note_in)
@@ -1101,6 +1284,14 @@ class PosBillingModule(QWidget):
         self._scan_primed = False
         self._loyalty_milestone_id: int | None = None
         self._loyalty_discount_amt: float = 0.0
+        self._is_checking_out: bool = False
+        self._active_client_bill_id: str | None = None
+        self._discount_tiers: list[dict] = []
+        self._applied_coupon_code: str = ""
+        self._applied_coupon_disc: float = 0.0
+        self._active_shift_info: dict | None = None
+        self._vfd_welcome_timer = QTimer(self)
+        self._vfd_welcome_timer.setSingleShot(True)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -1119,8 +1310,10 @@ class PosBillingModule(QWidget):
         left_col.setContentsMargins(14, 12, 14, 12)
         left_col.setSpacing(10)
 
+        scan_row = QHBoxLayout()
+        scan_row.setSpacing(6)
         self.scan_input = QLineEdit()
-        self.scan_input.setPlaceholderText("Scan barcode / GTIN or search item by name, SKU…  (F2)")
+        self.scan_input.setPlaceholderText("Scan barcode / bill QR or search item by name, SKU…  (F2)")
         self.scan_input.setMinimumHeight(40)
         self.scan_input.setStyleSheet(
             "QLineEdit { font-size: 13.5px; font-weight: 500; padding: 6px 14px; "
@@ -1128,7 +1321,40 @@ class PosBillingModule(QWidget):
         )
         self.scan_input.returnPressed.connect(self._on_scan_enter)
         self.scan_input.textChanged.connect(self._on_search_changed)
-        left_col.addWidget(self.scan_input)
+        scan_row.addWidget(self.scan_input, 1)
+
+        self._price_check_mode = False
+        self.price_check_btn = QPushButton("F3 Price Check")
+        self.price_check_btn.setCheckable(True)
+        self.price_check_btn.setFixedHeight(40)
+        self.price_check_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.price_check_btn.setToolTip("Toggle Price Check Mode (F3) — scan any item to inspect MRP, rate & stock without adding to cart")
+        self.price_check_btn.toggled.connect(self._toggle_price_check_mode)
+        scan_row.addWidget(self.price_check_btn)
+
+        self.fav_toggle_btn = QPushButton("★ Quick Keys")
+        self.fav_toggle_btn.setCheckable(True)
+        self.fav_toggle_btn.setChecked(False)
+        self.fav_toggle_btn.setFixedHeight(40)
+        self.fav_toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.fav_toggle_btn.setToolTip("Show/Hide Quick-Key Favorites Bar for fast-moving counter items")
+        self.fav_toggle_btn.toggled.connect(self._toggle_favorites_bar)
+        scan_row.addWidget(self.fav_toggle_btn)
+        left_col.addLayout(scan_row)
+
+        # Collapsible Quick-Key Favorites Bar (fast-moving items / loose staples / carry bags)
+        self.favorites_bar = QFrame()
+        self.favorites_bar.setObjectName("FavoritesBar")
+        self.favorites_bar.setStyleSheet(
+            "QFrame#FavoritesBar { background: #131E31; border: 1px solid #24344F; border-radius: 8px; }"
+        )
+        self._fav_lay = QHBoxLayout(self.favorites_bar)
+        self._fav_lay.setContentsMargins(8, 6, 8, 6)
+        self._fav_lay.setSpacing(6)
+        self.favorites_bar.hide()
+        left_col.addWidget(self.favorites_bar)
+
+        self._scan_undo_stack: list[tuple[str, float]] = []
         self._mobile_scan_enabled = True
 
         # Hidden state-holder widgets synced to MainWindow's bottom OS Taskbar Tray (zero double-footer clutter)
@@ -1183,7 +1409,18 @@ class PosBillingModule(QWidget):
         self.bill_hdr = QLabel("Current Bill (0 items)")
         self.bill_hdr.setStyleSheet("font-size: 14.5px; font-weight: 700;")
         lh.addWidget(self.bill_hdr)
-        lh.addSpacing(10)
+        lh.addSpacing(8)
+        self.shift_pill = QPushButton("Shift: Checking…")
+        self.shift_pill.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.shift_pill.setFixedHeight(24)
+        self.shift_pill.setToolTip("Current counter cash shift status — click to refresh")
+        self.shift_pill.setStyleSheet(
+            "QPushButton { background: #17253D; color: #94A3B8; border: 1px solid #2A3F63; "
+            "border-radius: 6px; padding: 0 9px; font-size: 10.5px; font-weight: 700; }"
+        )
+        self.shift_pill.clicked.connect(self._refresh_shift_status)
+        lh.addWidget(self.shift_pill)
+        lh.addSpacing(8)
         # Compact inline status feedback inside Bill Card header (replaces bulky bottom bar)
         self.status_lbl = QLabel("")
         self.status_lbl.setStyleSheet("font-size: 11.5px; color: #64748B;")
@@ -1449,6 +1686,27 @@ class PosBillingModule(QWidget):
         adj_row.addWidget(self.bill_disc, 1)
         adj_row.addWidget(self.bag_fee, 1)
         cc_lay.addLayout(adj_row)
+
+        # Promo Coupon Code Bar (compact single row)
+        cpn_row = QHBoxLayout()
+        cpn_row.setSpacing(6)
+        self.coupon_in = QLineEdit()
+        self.coupon_in.setMinimumHeight(32)
+        self.coupon_in.setPlaceholderText("Promo / Coupon code (optional)")
+        self.coupon_in.returnPressed.connect(self._apply_coupon_code)
+        self.coupon_btn = make_btn("Apply", "", self._apply_coupon_code)
+        self.coupon_btn.setFixedHeight(32)
+        cpn_row.addWidget(self.coupon_in, 1)
+        cpn_row.addWidget(self.coupon_btn)
+        cc_lay.addLayout(cpn_row)
+        self.coupon_status_lbl = QLabel("")
+        self.coupon_status_lbl.setStyleSheet("font-size: 10.5px; font-weight: 700; color: #4ADE80; background: transparent;")
+        self.coupon_status_lbl.hide()
+        cc_lay.addWidget(self.coupon_status_lbl)
+        self.tier_disc_lbl = QLabel("")
+        self.tier_disc_lbl.setStyleSheet("font-size: 10.5px; font-weight: 700; color: #FBBF24; background: transparent;")
+        self.tier_disc_lbl.hide()
+        cc_lay.addWidget(self.tier_disc_lbl)
         r_lay.addWidget(cust_card)
 
         # Section 3: Payment Mode & Tender Card
@@ -1506,6 +1764,28 @@ class PosBillingModule(QWidget):
         self.change_lbl.setStyleSheet("font-size: 13px; font-weight: 800; background: transparent; border: none;")
         cr.addWidget(self.change_lbl)
         cf.addLayout(cr)
+        # Fast Cash Quick-Tender Chips (1-click exact or common Indian currency notes)
+        qt_row = QHBoxLayout()
+        qt_row.setSpacing(5)
+        for lbl, mode, val in (
+            ("Exact", "exact", 0),
+            ("+₹50", "add", 50),
+            ("+₹100", "add", 100),
+            ("+₹200", "add", 200),
+            ("+₹500", "add", 500),
+        ):
+            qb = QPushButton(lbl)
+            qb.setAutoDefault(False)
+            qb.setCursor(Qt.CursorShape.PointingHandCursor)
+            qb.setFixedHeight(26)
+            qb.setStyleSheet(
+                "QPushButton { background: #17253D; color: #CBD5E1; border: 1px solid #2A3F63; "
+                "border-radius: 6px; font-size: 11px; font-weight: 700; padding: 0 6px; }"
+                "QPushButton:hover { background: #213A63; color: #FFFFFF; border-color: #4ADE80; }"
+            )
+            qb.clicked.connect(lambda _c=False, m=mode, v=val: self._quick_tender(m, v))
+            qt_row.addWidget(qb, 1)
+        cf.addLayout(qt_row)
         pc_lay.addWidget(self.cash_frame)
 
         # Split payment box (scoped QFrame#InnerPayPane so all 5 split spinboxes keep crisp borders!)
@@ -1670,11 +1950,20 @@ class PosBillingModule(QWidget):
 
         # Keyboard shortcuts
         QShortcut(QKeySequence("F2"), self, activated=lambda: (self.scan_input.setFocus(), self.scan_input.selectAll()))
+        QShortcut(QKeySequence("F3"), self, activated=lambda: self.price_check_btn.toggle())
         QShortcut(QKeySequence("F4"), self, activated=self._hold_bill)
         QShortcut(QKeySequence("F6"), self, activated=self._open_held)
+        QShortcut(QKeySequence("F7"), self, activated=self._open_quick_return)
         QShortcut(QKeySequence("F8"), self, activated=self._kick_drawer)
         QShortcut(QKeySequence("F9"), self, activated=self._sync_offline)
         QShortcut(QKeySequence("F10"), self, activated=self._checkout)
+        QShortcut(QKeySequence("Ctrl+Z"), self, activated=self._undo_last_scan)
+        QShortcut(QKeySequence("Alt+1"), self, activated=lambda: self._set_pay_method("CASH"))
+        QShortcut(QKeySequence("Alt+2"), self, activated=lambda: self._set_pay_method("UPI"))
+        QShortcut(QKeySequence("Alt+3"), self, activated=lambda: self._set_pay_method("CARD"))
+        QShortcut(QKeySequence("Alt+4"), self, activated=lambda: self._set_pay_method("PAY_LATER"))
+        QShortcut(QKeySequence("Alt+5"), self, activated=lambda: self._set_pay_method("SPLIT"))
+        QShortcut(QKeySequence("Alt+6"), self, activated=lambda: self._set_pay_method("CHEQUE"))
         QShortcut(QKeySequence("Ctrl+Delete"), self, activated=self._clear_cart)
         QShortcut(QKeySequence("Escape"), self, activated=lambda: (self.suggest_list.hide(), self.pl_suggest_list.hide()))
 
@@ -1855,11 +2144,14 @@ class PosBillingModule(QWidget):
                 "id": c.get("id"),
                 "name": str(c.get("name") or "Item"),
                 "quantity": float(c.get("quantity") or 1),
-                "price": float(c.get("price") or 0),
+                "price": max(0.0, float(c.get("price") or 0) - float(c.get("unit_discount") or 0)),
                 "mrp": float(c.get("mrp") or c.get("price") or 0),
             }
-            for c in self.cart[-30:]
+            for c in self.cart[:30]
         ] if active else []
+
+        if active and hasattr(self, "_vfd_welcome_timer") and self._vfd_welcome_timer.isActive():
+            self._vfd_welcome_timer.stop()
 
         # 1) Update local 2nd-screen Customer Display Window immediately if open
         win = get_customer_display_window(create=False)
@@ -1972,6 +2264,12 @@ class PosBillingModule(QWidget):
             )
         if bool(cfg.get("pole_display_enabled", False)) and cfg.get("pole_display_port"):
             self._last_pole_sig = None
+            if self._vfd_welcome_timer.isActive():
+                self._vfd_welcome_timer.stop()
+            try:
+                self._vfd_welcome_timer.timeout.disconnect()
+            except Exception:
+                pass
             run_async(
                 push_pole_display_state,
                 on_success=lambda _: None,
@@ -1981,14 +2279,14 @@ class PosBillingModule(QWidget):
                 paid_amount=paid_amount,
                 change_due=change_due,
             )
-            QTimer.singleShot(
-                6000,
-                lambda: (
-                    run_async(push_pole_display_state, on_success=lambda _: None, on_error=lambda _: None, mode="welcome", store_name=s_name)
+            self._vfd_welcome_timer.timeout.connect(
+                lambda sn=s_name: (
+                    run_async(push_pole_display_state, on_success=lambda _: None, on_error=lambda _: None, mode="welcome", store_name=sn)
                     if not self.cart
                     else None
-                ),
+                )
             )
+            self._vfd_welcome_timer.start(6000)
 
     def _add_summary_row_widget(self, parent_layout: QVBoxLayout, label: str, accent: str = "") -> tuple[QLabel, QWidget]:
         w = QWidget()
@@ -2128,7 +2426,7 @@ class PosBillingModule(QWidget):
         is_cash = method == "CASH"
         self.round_off_cb.setEnabled(is_cash)
         self.round_off_cb.setToolTip(
-            "Toggle paise rounding for this Cash bill."
+            "Toggle whole-currency rounding for this cash bill."
             if is_cash else
             "Round-off applies strictly to Cash payments only."
         )
@@ -2291,20 +2589,33 @@ class PosBillingModule(QWidget):
             else:
                 self.sp_paylater.setToolTip(f"Pay Later unlocked for {reg_cust.get('name')}")
 
-        # Registered Pay Later account status badge
+        # Registered Pay Later account status badge (with live credit limit exceedance alert!)
         if hasattr(self, "pl_account_lbl"):
             if self.pay_method_val in ("PAY_LATER", "MIXED"):
                 if reg_cust is not None:
                     due = float(reg_cust.get("total_due") or 0)
                     lim = reg_cust.get("credit_limit")
-                    avail_txt = f" · Avail: {fmt_inr(max(0.0, float(lim) - due), 0)}" if lim is not None else ""
-                    self.pl_account_lbl.setText(
-                        f"✓ Pay Later Account: {reg_cust.get('name')}  (Due: {fmt_inr(due, 0)}{avail_txt})"
-                    )
-                    self.pl_account_lbl.setStyleSheet(
-                        "background: #0D2E20; color: #86EFAC; border: 1px solid #166534; "
-                        "border-radius: 6px; padding: 4px 8px; font-size: 11px; font-weight: 600;"
-                    )
+                    pl_amt = self._total() if self.pay_method_val == "PAY_LATER" else float(self.sp_paylater.value())
+                    avail = max(0.0, float(lim) - due) if lim is not None else None
+                    will_exceed = (lim is not None) and (due + pl_amt > float(lim) + 0.005) and pl_amt > 0
+                    avail_txt = f" · Avail: {fmt_inr(avail, 0)}" if avail is not None else " · Unlimited"
+                    if will_exceed:
+                        over_by = round(due + pl_amt - float(lim), 2)
+                        self.pl_account_lbl.setText(
+                            f"⚠ Credit Limit Exceeded by {fmt_inr(over_by)} — {reg_cust.get('name')} (Due: {fmt_inr(due, 0)}{avail_txt}) · Manager PIN needed"
+                        )
+                        self.pl_account_lbl.setStyleSheet(
+                            "background: #450A0A; color: #FCA5A5; border: 1px solid #DC2626; "
+                            "border-radius: 6px; padding: 4px 8px; font-size: 11px; font-weight: 700;"
+                        )
+                    else:
+                        self.pl_account_lbl.setText(
+                            f"✓ Pay Later Account: {reg_cust.get('name')}  (Due: {fmt_inr(due, 0)}{avail_txt})"
+                        )
+                        self.pl_account_lbl.setStyleSheet(
+                            "background: #0D2E20; color: #86EFAC; border: 1px solid #166534; "
+                            "border-radius: 6px; padding: 4px 8px; font-size: 11px; font-weight: 600;"
+                        )
                     self.pl_account_lbl.show()
                 elif self.pay_method_val == "PAY_LATER" or valid_digits:
                     msg = (
@@ -2539,6 +2850,14 @@ class PosBillingModule(QWidget):
                 path="/orders/pos_customers/",
                 params={"page_size": 300},
             )
+            run_async(
+                api.get,
+                on_success=lambda d: (setattr(self, "_discount_tiers", unwrap_list(d)), self._recalc()),
+                on_error=lambda _: None,
+                path="/orders/pos_discount_tiers/",
+                params={"store_id": sid},
+            )
+        self._refresh_shift_status()
         if self._mobile_scan_enabled:
             self._connect_scan_ws()
             if not self._scan_timer.isActive():
@@ -2686,11 +3005,12 @@ class PosBillingModule(QWidget):
         if hasattr(self, "_ws_ping_timer"):
             self._ws_ping_timer.stop()
         if getattr(self, "_mobile_scan_enabled", True) and self.isVisible():
-            # Fall back to faster HTTP polling while reconnecting WS with backoff
+            # Fall back to faster HTTP polling while reconnecting WS with backoff (refresh JWT first!)
             self._scan_timer.start(1400)
             if not self._ws_reconnect_timer.isActive():
                 delay = int(getattr(self, "_ws_backoff_ms", 3000))
                 self._ws_backoff_ms = min(30000, delay * 2)
+                run_async(api._refresh_token, on_success=lambda _: None, on_error=lambda _: None)
                 self._ws_reconnect_timer.start(delay)
 
     def _ws_send_ping(self):
@@ -2705,7 +3025,14 @@ class PosBillingModule(QWidget):
             msg = json.loads(raw_text)
         except Exception:
             return
-        if not isinstance(msg, dict) or msg.get("type") != "scan":
+        if not isinstance(msg, dict):
+            return
+        mtype = str(msg.get("type") or "").strip()
+        # Real-time catalog update broadcast (price/MRP/name/archive changes sync in <200ms!)
+        if mtype.upper() == "CATALOG_ITEM_UPDATED":
+            self._apply_live_catalog_patch(msg.get("item") or msg)
+            return
+        if mtype != "scan":
             return
         # Counter isolation: ignore scans targeted at another billing counter
         target_slug = str(msg.get("counter_slug") or "").strip().lower()
@@ -2717,6 +3044,29 @@ class PosBillingModule(QWidget):
         if not target_slug and target_name and my_name and target_name != my_name:
             return
         self._on_remote_scans({"scans": [msg]})
+
+    def _apply_live_catalog_patch(self, raw_item: dict):
+        if not isinstance(raw_item, dict):
+            return
+        norm = _norm_item(raw_item)
+        if not norm.get("id"):
+            return
+        ck = f"{norm.get('source', 'product')}:{norm['id']}"
+        replaced = False
+        for i, cur in enumerate(self.catalog):
+            if f"{cur.get('source', 'product')}:{cur['id']}" == ck:
+                if raw_item.get("is_active") is False:
+                    self.catalog.pop(i)
+                else:
+                    self.catalog[i] = norm
+                replaced = True
+                break
+        if not replaced and raw_item.get("is_active", True):
+            self.catalog.insert(0, norm)
+        self._rebuild_catalog_indexes()
+        if self.favorites_bar.isVisible():
+            self._refresh_favorites_bar()
+        self._set_status(f"Live sync: updated '{norm['name']}' ({fmt_inr(norm['price'])})")
 
     def _poll_remote_scans(self):
         if not self._mobile_scan_enabled or getattr(self, "_scan_poll_busy", False):
@@ -2771,7 +3121,7 @@ class PosBillingModule(QWidget):
             self._record_scan_source("Store App")
             prod = sc.get("product")
             if isinstance(prod, dict) and (prod.get("id") or prod.get("pos_item_id") or prod.get("product_id")):
-                self._add_to_cart(_norm_item(prod))
+                self._handle_item_picked(_norm_item(prod))
                 if load_config().get("sound_enabled", True):
                     QApplication.beep()
                 self._set_status(f"Mobile scan added: {prod.get('name') or sc.get('barcode')}")
@@ -2814,6 +3164,11 @@ class PosBillingModule(QWidget):
                     cur = self.suggest_list.currentRow()
                     self.suggest_list.setCurrentRow(max(0, cur - 1))
                     return True
+                if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                    cur_item = self.suggest_list.currentItem()
+                    if cur_item is not None and getattr(self, "_pending_scan_src", "Manual") == "Manual":
+                        self._on_suggestion_clicked(cur_item)
+                        return True
                 if key == Qt.Key.Key_Escape:
                     self.suggest_list.hide()
                     return True
@@ -2874,10 +3229,10 @@ class PosBillingModule(QWidget):
             ranked.append((0, exact_hit))
             seen_ids.add(str(exact_hit["id"]))
 
-        # 2. Multi-token AND match (e.g. "bas 1kg" matches "Basmati Rice 1kg" in any word order!)
+        # 2. Multi-token AND match — rank ALL catalog matches BEFORE slicing top 10 so exact prefix hits never get dropped!
         q_tokens = [tok for tok in q.split() if tok]
         for it in self.catalog:
-            iid = str(it["id"])
+            iid = str(it.get("cart_key") or it["id"])
             if iid in seen_ids:
                 continue
             blob = it.get("_blob") or f"{it['name']} {it['barcode']} {it.get('sku') or ''} {it.get('search_keywords') or ''}".lower()
@@ -2891,8 +3246,6 @@ class PosBillingModule(QWidget):
                     rank = 3
                 ranked.append((rank, it))
                 seen_ids.add(iid)
-                if len(ranked) >= 30:
-                    break
 
         ranked.sort(key=lambda pair: (pair[0], pair[1].get("_name_l") or ""))
         hits = [it for _r, it in ranked[:10]]
@@ -2954,24 +3307,214 @@ class PosBillingModule(QWidget):
                 self._handle_item_picked(it)
         self.scan_input.setFocus()
 
-    def _handle_item_picked(self, it: dict):
-        loose_on = bool(load_config().get("loose_items_enabled", False))
-        if loose_on and bool(it.get("is_loose")):
-            dlg = LooseWeightDialog(self, it)
-            if dlg.exec():
-                self._add_to_cart(it, forced_qty=dlg.selected_qty)
+    def _toggle_price_check_mode(self, checked: bool):
+        self._price_check_mode = bool(checked)
+        if checked:
+            self.price_check_btn.setStyleSheet(
+                "QPushButton { background: #1E3A8A; color: #FFFFFF; border: 1.5px solid #60A5FA; border-radius: 8px; font-weight: 700; padding: 0 10px; }"
+            )
+            self._set_status("Price Check Mode ON (F3) — scan any item to inspect MRP, Selling Price & Stock without billing")
+        else:
+            self.price_check_btn.setStyleSheet("")
+            self._set_status("Price Check Mode OFF — ready for billing")
+        self.scan_input.setFocus()
+
+    def _toggle_favorites_bar(self, checked: bool):
+        self.favorites_bar.setVisible(bool(checked))
+        if checked:
+            self._refresh_favorites_bar()
+        self.scan_input.setFocus()
+
+    def _refresh_favorites_bar(self):
+        while self._fav_lay.count():
+            ch = self._fav_lay.takeAt(0)
+            if ch and ch.widget():
+                ch.widget().deleteLater()
+        # Show up to 8 top fast-moving / carry-bag / loose items from catalog
+        favs = sorted(
+            [it for it in self.catalog if float(it.get("price") or 0) > 0],
+            key=lambda x: (0 if "bag" in x["name"].lower() else (1 if x.get("is_loose") else 2), -float(x.get("stock") or 0)),
+        )[:8]
+        if not favs:
+            lbl = QLabel("No quick-key items loaded yet.")
+            lbl.setStyleSheet("font-size: 11px; color: #94A3B8; background: transparent;")
+            self._fav_lay.addWidget(lbl)
             return
-        self._add_to_cart(it)
+        for it in favs:
+            short_nm = it["name"][:18] + ("…" if len(it["name"]) > 18 else "")
+            b = QPushButton(f"{short_nm}\n{fmt_inr(it['price'], 0)}")
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setStyleSheet(
+                "QPushButton { background: #1B2A44; color: #E2E8F0; border: 1px solid #2A3F63; border-radius: 7px; "
+                "padding: 4px 8px; font-size: 11px; font-weight: 700; text-align: left; }"
+                "QPushButton:hover { background: #24385A; border-color: #4ADE80; }"
+            )
+            b.clicked.connect(lambda _c=False, item=it: self._handle_item_picked(item))
+            self._fav_lay.addWidget(b)
+        self._fav_lay.addStretch(1)
+
+    def _show_price_check(self, it: dict):
+        batches = it.get("cost_batches") or []
+        b_lines = "\n".join(
+            f"  • Batch {b.get('batch_number') or '—'} | MRP {fmt_inr(b.get('mrp') or it.get('mrp') or 0)} | Exp {b.get('expiry_date') or '—'} | Qty {b.get('quantity') or b.get('available_stock') or 0}"
+            for b in batches[:5]
+        )
+        msg = (
+            f"Product: {it.get('name')}\n"
+            f"Barcode / SKU: {it.get('barcode') or '—'} / {it.get('sku') or '—'}\n"
+            f"Selling Price: {fmt_inr(it.get('price') or 0)}   (MRP: {fmt_inr(it.get('mrp') or 0)})\n"
+            f"Unit: {it.get('unit') or 'pcs'}   ·   GST: {float(it.get('gst_rate') or 0):g}%\n"
+            f"Available Stock: {float(it.get('stock') or 0):g}"
+            + (f"\n\nActive Batches:\n{b_lines}" if b_lines else "")
+        )
+        show_info(self, "Price Check (F3)", msg)
+        self._set_status(f"Price Check: {it.get('name')} — {fmt_inr(it.get('price') or 0)} (Stock {float(it.get('stock') or 0):g})")
+
+    def _open_quick_return(self, prefill_invoice: str = ""):
+        from .sales_history import ReturnExchangeDialog
+        ReturnExchangeDialog(self, prefill_invoice=prefill_invoice).exec()
+        self.scan_input.setFocus()
+
+    def _undo_last_scan(self):
+        if not self._scan_undo_stack:
+            self._set_status("Nothing to undo.", is_error=True)
+            return
+        ckey, qty_added = self._scan_undo_stack.pop()
+        for idx, c in enumerate(self.cart):
+            if str(c.get("cart_key") or f"{c.get('source', 'product')}:{c['id']}") == ckey:
+                rem = round(float(c.get("quantity") or 0) - float(qty_added), 3)
+                if rem <= 0.0001:
+                    removed_name = c.get("name") or "Item"
+                    self.cart.pop(idx)
+                    self._set_status(f"Undo (Ctrl+Z): Removed {removed_name}")
+                else:
+                    c["quantity"] = rem
+                    self._set_status(f"Undo (Ctrl+Z): Reverted {c.get('name')} qty to {rem:g}")
+                self._render_cart()
+                return
+
+    def _quick_add_unknown_barcode(self, barcode: str):
+        dlg = FreeDialog(self)
+        dlg.setWindowTitle(f"Quick-Add Unknown Barcode — {barcode}")
+        dlg.setFixedWidth(440)
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(10)
+        lay.addWidget(QLabel(f"Barcode '{barcode}' was not found. Register & add to bill immediately:"))
+        form = QFormLayout()
+        nm_in = QLineEdit(); nm_in.setPlaceholderText("Product Name *")
+        mrp_in = QDoubleSpinBox(); mrp_in.setRange(0.01, 999999.0); mrp_in.setPrefix("₹ "); mrp_in.setValue(10.0)
+        sp_in = QDoubleSpinBox(); sp_in.setRange(0.01, 999999.0); sp_in.setPrefix("₹ "); sp_in.setValue(10.0)
+        unit_cb = QComboBox(); unit_cb.addItems(["pcs", "kg", "g", "pack", "L", "ml"])
+        gst_cb = QComboBox()
+        for g in (0, 5, 12, 18, 28):
+            gst_cb.addItem(f"{g}%", g)
+        form.addRow("Name *:", nm_in)
+        form.addRow("MRP *:", mrp_in)
+        form.addRow("Selling Price *:", sp_in)
+        form.addRow("Unit:", unit_cb)
+        form.addRow("GST %:", gst_cb)
+        lay.addLayout(form)
+        br = QHBoxLayout(); br.addStretch()
+        br.addWidget(make_btn("Cancel", "", dlg.reject))
+        save_b = make_btn("Create & Add to Bill", "PrimaryBtn", lambda: _submit())
+        br.addWidget(save_b)
+        lay.addLayout(br)
+
+        def _submit():
+            nm = nm_in.text().strip()
+            if not nm:
+                show_error(dlg, "Validation", "Product name is required.")
+                return
+            if sp_in.value() > mrp_in.value():
+                show_error(dlg, "Validation", "Selling price cannot exceed MRP.")
+                return
+            save_b.setEnabled(False)
+            payload = {
+                "name": nm,
+                "barcode": barcode,
+                "sku": barcode,
+                "mrp": round(mrp_in.value(), 2),
+                "selling_price": round(sp_in.value(), 2),
+                "unit": unit_cb.currentText(),
+                "gst_rate": int(gst_cb.currentData() or 0),
+                "quantity": 1,
+                "store_id": load_config().get("active_store_id"),
+            }
+            def _ok(res):
+                item_dict = (res or {}).get("product") or res or payload
+                norm = _norm_item(item_dict)
+                self.catalog.insert(0, norm)
+                self._rebuild_catalog_indexes()
+                dlg.accept()
+                self._handle_item_picked(norm)
+            run_async(
+                api.post,
+                on_success=_ok,
+                on_error=lambda m: (save_b.setEnabled(True), show_error(dlg, "Create Failed", m)),
+                path="/pos/items/quick_create/",
+                json_body=payload,
+            )
+
+        dlg.exec()
+
+    def _handle_item_picked(self, it: dict):
+        if getattr(self, "_price_check_mode", False):
+            self._show_price_check(it)
+            return
+        picked = dict(it)
+        # Multi-MRP / Batch Picker when item has >=2 distinct active price/expiry batches
+        batches = [b for b in (picked.get("cost_batches") or []) if isinstance(b, dict) and float(b.get("quantity") or b.get("available_stock") or 1) > 0]
+        if len(batches) >= 2:
+            distinct_prices = {
+                (round(float(b.get("mrp") or 0), 2), round(float(b.get("selling_price") or picked.get("price") or 0), 2))
+                for b in batches
+            }
+            if len(distinct_prices) >= 2:
+                bdlg = BatchPickerDialog(self, picked, batches)
+                if not bdlg.exec() or not bdlg.selected_batch:
+                    return
+                sb = bdlg.selected_batch
+                picked["batch_id"] = sb.get("id")
+                if sb.get("mrp"):
+                    picked["mrp"] = float(sb["mrp"])
+                if sb.get("selling_price"):
+                    picked["price"] = float(sb["selling_price"])
+                if sb.get("purchase_cost") or sb.get("cost_price"):
+                    picked["cost"] = float(sb.get("purchase_cost") or sb.get("cost_price") or picked.get("cost") or 0)
+                picked["cart_key"] = f"{picked.get('source', 'product')}:{picked['id']}:b{picked['batch_id']}"
+
+        loose_on = bool(load_config().get("loose_items_enabled", False))
+        if loose_on and bool(picked.get("is_loose")):
+            dlg = LooseWeightDialog(self, picked)
+            if dlg.exec():
+                self._add_to_cart(picked, forced_qty=dlg.selected_qty)
+            return
+        self._add_to_cart(picked)
 
     def _on_scan_enter(self):
         code = self.scan_input.text().strip()
         if not code:
             return
+        # Clear scan box IMMEDIATELY so rapid double-scans never concatenate into one corrupt barcode!
+        self.scan_input.clear()
         src = self._pending_scan_src
         self._key_times.clear()
         self._pending_scan_src = "Manual"
         self._record_scan_source(src)
         self.suggest_list.hide()
+
+        # 0. Receipt / E-Bill QR Scan right in POS box -> open Quick Return / Reprint!
+        bill_qr_match = re.search(r"/bill/([^/?#]+)", code, flags=re.IGNORECASE)
+        if bill_qr_match or re.match(r"^[A-Z0-9]{2,6}-POS-[A-Z0-9-]+$", code.upper()):
+            inv_code = bill_qr_match.group(1).strip() if bill_qr_match else code.upper()
+            if confirm(
+                self,
+                f"Receipt QR Detected — {inv_code}",
+                f"Scanned bill invoice '{inv_code}'.\n\nOpen Return / Exchange wizard for this bill?",
+            ):
+                self._open_quick_return(prefill_invoice=inv_code)
+            return
 
         # 1. GS1 Variable-Weight EAN-13 Auto-Decode (O(1) PLU lookup)
         cfg = load_config()
@@ -2985,7 +3528,6 @@ class PosBillingModule(QWidget):
                 if match is not None:
                     qty = float(encoded) if is_piece_unit(match.get("unit")) else round(encoded / 1000.0, 3)
                     self._add_to_cart(match, forced_qty=qty)
-                    self.scan_input.clear()
                     self._set_status(
                         f"Scale barcode added: {match['name']} · {format_preset_qty(qty, match.get('unit'))} = {fmt_inr(qty * float(match['price']))}"
                     )
@@ -2994,20 +3536,29 @@ class PosBillingModule(QWidget):
         exact = self._find_exact_item(code)
         if exact:
             self._handle_item_picked(exact)
-            self.scan_input.clear()
             return
-        name_hits = [it for it in self.catalog if code.lower() in it["name"].lower()]
-        if len(name_hits) == 1:
-            self._handle_item_picked(name_hits[0])
-            self.scan_input.clear()
-            return
+        if src == "Manual":
+            name_hits = [it for it in self.catalog if code.lower() in it["name"].lower()]
+            if len(name_hits) == 1:
+                self._handle_item_picked(name_hits[0])
+                return
 
         sid = load_config().get("active_store_id")
+        is_manual = (src == "Manual")
 
         def lookup():
-            # Check local SQLite FIRST (<1ms) before falling back to remote server lookup!
-            hits = lookup_offline_catalog(code, limit=5)
-            if hits:
+            # Check local SQLite FIRST (<1ms) — ONLY accept exact barcode/SKU/extra_gtin matches (zero substring mis-scans!)
+            hits = lookup_offline_catalog(code, limit=8)
+            code_l = code.lower()
+            for h in hits:
+                norm_h = _norm_item(h)
+                if (
+                    norm_h["barcode"].lower() == code_l
+                    or norm_h["sku"].lower() == code_l
+                    or any(g.lower() == code_l for g in norm_h["extra_gtins"])
+                ):
+                    return norm_h
+            if is_manual and len(hits) == 1:
                 return _norm_item(hits[0])
             try:
                 res = api.get("/catalog/products/by_barcode/", params={"barcode": code, "store_id": sid}, timeout=6.0)
@@ -3017,24 +3568,48 @@ class PosBillingModule(QWidget):
                 pass
             raise RuntimeError(f"Item not found: {code}")
 
+        def _on_not_found(m):
+            if load_config().get("sound_enabled", True):
+                QApplication.beep()
+            self._set_status(m, True)
+            if len(code) >= 4 and confirm(
+                self,
+                "Barcode Not Found",
+                f"No product matched '{code}'.\n\nQuick-register this item now and add to bill?",
+            ):
+                self._quick_add_unknown_barcode(code)
+
         run_async(
             lookup,
-            on_success=lambda it: (self._add_to_cart(it), self.scan_input.clear(), self.scan_input.setFocus()),
-            on_error=lambda m: (QApplication.beep() if load_config().get("sound_enabled", True) else None, self._set_status(m, True)),
+            on_success=lambda it: (self._handle_item_picked(it), self.scan_input.setFocus()),
+            on_error=_on_not_found,
         )
 
     def _add_to_cart(self, item: dict, forced_qty: float | None = None):
-        self.last_scanned_id = str(item["id"])
+        ckey = str(item.get("cart_key") or f"{item.get('source', 'product')}:{item['id']}")
+        self.last_scanned_id = ckey
         add_q = round(float(forced_qty), 3) if forced_qty is not None else 1.0
-        ex = next((c for c in self.cart if str(c["id"]) == str(item["id"])), None)
+        self._scan_undo_stack.append((ckey, add_q))
+        if len(self._scan_undo_stack) > 50:
+            self._scan_undo_stack.pop(0)
+        ex = next((c for c in self.cart if str(c.get("cart_key") or f"{c.get('source', 'product')}:{c['id']}") == ckey), None)
         if ex:
             ex["quantity"] = round(float(ex["quantity"]) + add_q, 3)
+            new_q = ex["quantity"]
             self.cart.remove(ex)
             self.cart.insert(0, ex)
         else:
-            self.cart.insert(0, {**item, "quantity": add_q, "unit_discount": 0.0})
+            new_q = add_q
+            self.cart.insert(0, {**item, "cart_key": ckey, "quantity": add_q, "unit_discount": 0.0})
         self._render_cart()
-        self._set_status(f"Added: {item['name']} ({add_q:g} {item.get('unit') or 'pcs'})  ·  Rate {fmt_inr(item['price'])}")
+        stk = float(item.get("stock") or 0)
+        if stk > 0 and new_q > stk:
+            self._set_status(
+                f"⚠ Low Stock: {item['name']} — Billing {new_q:g} {item.get('unit') or 'pcs'} (Available: {stk:g})",
+                is_error=True,
+            )
+        else:
+            self._set_status(f"Added: {item['name']} ({add_q:g} {item.get('unit') or 'pcs'})  ·  Rate {fmt_inr(item['price'])}")
 
     def _change_qty(self, idx: int, delta: float):
         if not (0 <= idx < len(self.cart)):
@@ -3161,7 +3736,8 @@ class PosBillingModule(QWidget):
             f"border: 1px solid {'#2A3F63' if dark else '#CBD5E1'}; border-radius: 7px; font-size: 15px; font-weight: 800; padding: 0; }}"
             "QPushButton:hover { background: #213A63; color: #FFFFFF; }"
         )
-        minus_b.clicked.connect(lambda checked=False, i=idx: self._change_qty(i, -1))
+        step = 0.25 if (not is_piece_unit(unit) and str(unit or "").strip().lower() in ("kg", "kgs", "l", "ltr", "litre", "liter")) else 1.0
+        minus_b.clicked.connect(lambda checked=False, i=idx, s=step: self._change_qty(i, -s))
 
         u_short = str(unit or "pcs").strip().lower()[:4]
         qty_b = QPushButton(f"{qty:g} {u_short}")
@@ -3184,7 +3760,7 @@ class PosBillingModule(QWidget):
             "border-radius: 7px; font-size: 15px; font-weight: 800; padding: 0; }"
             "QPushButton:hover { background: #15803D; }"
         )
-        plus_b.clicked.connect(lambda checked=False, i=idx: self._change_qty(i, 1))
+        plus_b.clicked.connect(lambda checked=False, i=idx, s=step: self._change_qty(i, s))
 
         h.addWidget(minus_b)
         h.addWidget(qty_b, 1)
@@ -3267,7 +3843,8 @@ class PosBillingModule(QWidget):
 
         for row, it in enumerate(self.cart):
             self.bill_tbl.setRowHeight(row, 52)
-            is_latest = str(it["id"]) == str(self.last_scanned_id)
+            ckey = str(it.get("cart_key") or f"{it.get('source', 'product')}:{it['id']}")
+            is_latest = ckey == str(self.last_scanned_id)
             qty = float(it["quantity"])
             unit = str(it.get("unit") or "pcs")
             total_qty += qty
@@ -3356,6 +3933,116 @@ class PosBillingModule(QWidget):
             return round(self._loyalty_discount_amt, 2)
         return 0.0
 
+    def _auto_tier_discount(self) -> tuple[float, str]:
+        """Compute best matching active PosDiscountTier automatically on current subtotal."""
+        if not self.cart or not getattr(self, "_discount_tiers", None):
+            return 0.0, ""
+        sub = self._subtotal()
+        best_amt = 0.0
+        best_name = ""
+        for t in self._discount_tiers:
+            if not t.get("is_active", True):
+                continue
+            min_o = float(t.get("min_order_amount") or 0)
+            if sub < min_o:
+                continue
+            dtype = str(t.get("discount_type") or "PERCENTAGE").upper()
+            val = float(t.get("discount_value") or 0)
+            amt = round(sub * val / 100.0, 2) if dtype == "PERCENTAGE" else round(val, 2)
+            max_cap = float(t.get("max_discount_amount") or 0)
+            if max_cap > 0:
+                amt = min(amt, max_cap)
+            if amt > best_amt:
+                best_amt = amt
+                best_name = str(t.get("name") or f"Tier ({min_o:g}+)")
+        return round(min(best_amt, sub), 2), best_name
+
+    def _max_safe_bill_discount(self) -> float:
+        """Margin-safe maximum bill discount above total line cost."""
+        sub = self._subtotal()
+        known_cost = sum(float(c.get("cost") or 0) * float(c.get("quantity") or 0) for c in self.cart if float(c.get("cost") or 0) > 0)
+        if known_cost <= 0:
+            return sub
+        return max(0.0, round(sub - known_cost, 2))
+
+    def _quick_tender(self, mode: str, val: float):
+        grand = self._total()
+        if mode == "exact":
+            self.cash_recv.setValue(grand)
+        else:
+            cur = float(self.cash_recv.value())
+            self.cash_recv.setValue(round(cur + val, 2))
+
+    def _refresh_shift_status(self):
+        sid = load_config().get("active_store_id")
+        cname = str(load_config().get("terminal_name") or "Counter 1").strip()
+        if not sid:
+            return
+
+        def _on_shift(raw):
+            d = raw.get("shift") if isinstance(raw, dict) and "shift" in raw else raw
+            self._active_shift_info = d if isinstance(d, dict) else None
+            if isinstance(d, dict) and d.get("id") and str(d.get("status") or "").upper() == "OPEN":
+                self.shift_pill.setText(f"● Shift #{d['id']} OPEN")
+                self.shift_pill.setStyleSheet(
+                    "QPushButton { background: #0D2E20; color: #4ADE80; border: 1px solid #166534; "
+                    "border-radius: 6px; padding: 0 9px; font-size: 10.5px; font-weight: 700; }"
+                )
+            else:
+                self.shift_pill.setText("⚠ No Open Shift")
+                self.shift_pill.setStyleSheet(
+                    "QPushButton { background: #3B2606; color: #FDE68A; border: 1px solid #92400E; "
+                    "border-radius: 6px; padding: 0 9px; font-size: 10.5px; font-weight: 700; }"
+                )
+
+        run_async(
+            api.get,
+            on_success=_on_shift,
+            on_error=lambda _: None,
+            path="/admin/pos-shifts/current_shift/",
+            params={"store_id": sid, "counter_name": cname},
+            timeout=4.0,
+        )
+
+    def _apply_coupon_code(self):
+        code = self.coupon_in.text().strip().upper()
+        if not code:
+            self._applied_coupon_code = ""
+            self._applied_coupon_disc = 0.0
+            self.coupon_status_lbl.hide()
+            self._recalc()
+            return
+        if not self.cart:
+            show_info(self, "Empty Bill", "Add items before applying a promo coupon.")
+            return
+        sid = load_config().get("active_store_id")
+        self.coupon_btn.setEnabled(False)
+
+        def _ok(res):
+            self.coupon_btn.setEnabled(True)
+            disc = float((res or {}).get("discount_amount") or 0)
+            self._applied_coupon_code = code
+            self._applied_coupon_disc = round(disc, 2)
+            self.coupon_status_lbl.setText(f"✓ Coupon {code} applied: −{fmt_inr(self._applied_coupon_disc)}")
+            self.coupon_status_lbl.show()
+            self._recalc()
+
+        def _err(msg):
+            self.coupon_btn.setEnabled(True)
+            self._applied_coupon_code = ""
+            self._applied_coupon_disc = 0.0
+            self.coupon_status_lbl.hide()
+            self._recalc()
+            show_error(self, "Coupon Invalid", msg)
+
+        run_async(
+            api.post,
+            on_success=_ok,
+            on_error=_err,
+            path="/orders/validate_coupon/",
+            json_body={"code": code, "subtotal": round(self._subtotal(), 2), "store_id": sid},
+        )
+
     def _on_store_loaded(self, d):
         if isinstance(d, dict):
             self.active_store = d
@@ -3382,7 +4069,9 @@ class PosBillingModule(QWidget):
         return bool(en), mode
 
     def _raw_total(self) -> float:
-        return max(0.0, round(self._subtotal() - float(self.bill_disc.value()) - self._active_loyalty_disc() + float(self.bag_fee.value()), 2))
+        tier_d, _ = self._auto_tier_discount()
+        cpn_d = float(getattr(self, "_applied_coupon_disc", 0.0) or 0.0)
+        return max(0.0, round(self._subtotal() - float(self.bill_disc.value()) - tier_d - cpn_d - self._active_loyalty_disc() + float(self.bag_fee.value()), 2))
 
     def _round_off_amount(self) -> float:
         import math
@@ -3413,26 +4102,44 @@ class PosBillingModule(QWidget):
         mrp_save = max(0.0, mrp_tot - self._rate_total())
         item_d = self._item_disc_total()
         bill_d = float(self.bill_disc.value())
+        tier_d, tier_nm = self._auto_tier_discount()
+        cpn_d = float(getattr(self, "_applied_coupon_disc", 0.0) or 0.0)
         loy_d = self._active_loyalty_disc()
         bag = float(self.bag_fee.value())
         sub = self._subtotal()
         ro_amt = self._round_off_amount()
         grand = self._total()
-        total_save = mrp_save + item_d + bill_d + loy_d
+        all_bill_disc = round(bill_d + tier_d + cpn_d + loy_d, 2)
+        total_save = mrp_save + item_d + all_bill_disc
+
+        if hasattr(self, "tier_disc_lbl"):
+            if tier_d > 0:
+                self.tier_disc_lbl.setText(f"★ Auto Tier Offer ({tier_nm}): −{fmt_inr(tier_d)}")
+                self.tier_disc_lbl.show()
+            else:
+                self.tier_disc_lbl.hide()
+
+        # Live Cost-Floor warning on manual bill discount
+        max_safe = self._max_safe_bill_discount()
+        if bill_d > 0 and max_safe < sub and all_bill_disc > max_safe + 0.01:
+            self.bill_disc.setToolTip(f"⚠ Exceeds margin cost floor ({fmt_inr(max_safe)} max safe) — Manager PIN required at checkout.")
+        else:
+            self.bill_disc.setToolTip("")
 
         # Update right-side compact Summary Box (including GST & Round-Off)
         gst_incl = 0.0
+        disc_ratio = max(0.0, (sub - all_bill_disc) / sub) if sub > 0 else 1.0
         for c in self.cart:
             gr = float(c.get("gst_rate") or 0)
             if gr > 0:
-                line_net = max(0.0, (float(c["price"]) - float(c.get("unit_discount") or 0)) * float(c["quantity"]))
+                line_net = max(0.0, (float(c["price"]) - float(c.get("unit_discount") or 0)) * float(c["quantity"])) * disc_ratio
                 gst_incl += line_net * gr / (100.0 + gr)
         qty_summary = _format_cart_qty_parts(self.cart)
         self.sum_items_val.setText(f"{len(self.cart)}  ({qty_summary})" if qty_summary else str(len(self.cart)))
         self.sum_mrp_val.setText(fmt_inr(mrp_tot))
         self.sum_mrp_save_val.setText(f"−{fmt_inr(mrp_save)}" if mrp_save > 0 else "₹0.00")
         self.sum_item_disc_val.setText(f"−{fmt_inr(item_d)}" if item_d > 0 else "₹0.00")
-        self.sum_bill_disc_val.setText(f"−{fmt_inr(bill_d + loy_d)}" if (bill_d + loy_d) > 0 else "₹0.00")
+        self.sum_bill_disc_val.setText(f"−{fmt_inr(all_bill_disc)}" if all_bill_disc > 0 else "₹0.00")
         if hasattr(self, "sum_gst_val"):
             self.sum_gst_val.setText(fmt_inr(gst_incl))
         self.sum_bag_val.setText(fmt_inr(bag))
@@ -3441,7 +4148,7 @@ class PosBillingModule(QWidget):
         self._apply_admin_profit_role()
         if self._is_admin_viewer() and getattr(self, "_show_profit", False) and hasattr(self, "sum_profit_val"):
             tot_cost = sum(float(c.get("cost") or 0) * float(c.get("quantity") or 0) for c in self.cart if float(c.get("cost") or 0) > 0)
-            net_sales = max(0.0, sub - bill_d - loy_d)
+            net_sales = max(0.0, sub - all_bill_disc)
             if tot_cost > 0:
                 est_prof = net_sales - tot_cost
                 est_pct = (est_prof / net_sales * 100.0) if net_sales > 0 else 0.0
@@ -3454,7 +4161,7 @@ class PosBillingModule(QWidget):
 
         self.sub_lbl.setText(f"Subtotal: {fmt_inr(sub)}" + (f"  ·  Bag: {fmt_inr(bag)}" if bag > 0 else ""))
         ro_txt = f"  ·  Round Off: {ro_amt:+.2f}" if abs(ro_amt) >= 0.01 else ""
-        self.disc_lbl.setText(f"Discount: −{fmt_inr(item_d + bill_d + loy_d)}{ro_txt}")
+        self.disc_lbl.setText(f"Discount: −{fmt_inr(item_d + all_bill_disc)}{ro_txt}")
         if hasattr(self, "ro_badge_lbl"):
             if self.pay_method_val != "CASH":
                 self.ro_badge_lbl.setText("Exact amount")
@@ -3545,8 +4252,17 @@ class PosBillingModule(QWidget):
             loy_label = ""
             try:
                 g = api.post("/orders/pos_gift_preview/", json_body={"store_id": sid, "items": items_payload}, timeout=4.0)
-                if isinstance(g, dict) and g.get("eligible") and g.get("gift"):
-                    msgs.append(f"Free Gift: {g['gift'].get('name') or g['gift'].get('title') or 'Eligible'}")
+                if isinstance(g, dict):
+                    bg = g.get("best_gift") or g.get("gift")
+                    nm_g = g.get("near_miss_gift")
+                    if bg and (g.get("eligible", True) or g.get("best_gift")):
+                        gname = bg.get("gift_item_name") or bg.get("name") or bg.get("title") or "Free Gift"
+                        msgs.append(f"🎁 Free Gift Unlocked: {gname}")
+                    elif isinstance(nm_g, dict):
+                        gap = float(nm_g.get("amount_needed") or nm_g.get("remaining") or 0)
+                        gname = nm_g.get("gift_item_name") or nm_g.get("title") or "Free Gift"
+                        if gap > 0:
+                            msgs.append(f"Add {fmt_inr(gap, 0)} more for FREE {gname}")
             except Exception:
                 pass
             if len(phone) >= 10:
@@ -3744,6 +4460,13 @@ class PosBillingModule(QWidget):
             self.cust_name.clear()
             self.cust_phone.clear()
             self.ref_in.clear()
+            self._applied_coupon_code = ""
+            self._applied_coupon_disc = 0.0
+            self._active_client_bill_id = None
+            if hasattr(self, "coupon_in"):
+                self.coupon_in.clear()
+            if hasattr(self, "coupon_status_lbl"):
+                self.coupon_status_lbl.hide()
             self._ro_user_override = False
             en_def, _mode = self._round_off_config()
             self.round_off_cb.blockSignals(True)
@@ -3846,8 +4569,16 @@ class PosBillingModule(QWidget):
         )
 
     def _refresh_sync_badge(self):
-        pend = int(get_offline_stats().get("pending_bills") or 0)
-        self.sync_btn.setText(f"Sync ({pend}) · F9" if pend else "Sync (F9)")
+        st = get_offline_stats()
+        pend = int(st.get("pending_bills") or 0)
+        fail = int(st.get("failed_bills") or 0)
+        tot = pend + fail
+        if fail > 0:
+            self.sync_btn.setText(f"Sync ({pend} · {fail}!)")
+        elif pend > 0:
+            self.sync_btn.setText(f"Sync ({pend}) · F9")
+        else:
+            self.sync_btn.setText("Sync (F9)")
 
     def _set_status(self, msg: str, is_error: bool = False):
         self.status_lbl.setText(msg)
@@ -3857,6 +4588,8 @@ class PosBillingModule(QWidget):
         )
 
     def _checkout(self, *_args, skip_upi_qr: bool = False):
+        if getattr(self, "_is_checking_out", False):
+            return
         if not self.cart:
             self._set_status("Scan at least one item first.", True)
             return
@@ -3874,6 +4607,7 @@ class PosBillingModule(QWidget):
         raw_name_in = self.cust_name.text().strip()
 
         min_digits = get_phone_min_digits()
+        credit_override_token = None
         if self._pay_later_required():
             if len(phone_digits) < min_digits:
                 self._update_phone_validation()
@@ -3904,6 +4638,21 @@ class PosBillingModule(QWidget):
                     self.cust_name.setFocus()
                     show_error(self, "Customer Name Required", "Customer name is required for Pay Later billing.")
                     return
+            # Check credit limit before hitting server; allow Manager PIN override!
+            pl_lim = reg_pl.get("credit_limit")
+            pl_due = float(reg_pl.get("total_due") or 0)
+            pl_amt = grand if method == "PAY_LATER" else round(float(self.sp_paylater.value()), 2)
+            if pl_lim is not None and (pl_due + pl_amt) > float(pl_lim) + 0.005:
+                over_by = round(pl_due + pl_amt - float(pl_lim), 2)
+                pin_dlg = ManagerPinDialog(
+                    self,
+                    action="CREDIT_LIMIT_OVERRIDE",
+                    summary=f"{reg_pl.get('name')} exceeds credit limit {fmt_inr(pl_lim)} by {fmt_inr(over_by)}.",
+                    store_id=cfg.get("active_store_id"),
+                )
+                if not pin_dlg.exec() or not pin_dlg.override_token:
+                    return
+                credit_override_token = pin_dlg.override_token
         if req_phone_all and len(phone_digits) < min_digits:
             self._update_phone_validation()
             self.cust_phone.setFocus()
@@ -3922,6 +4671,21 @@ class PosBillingModule(QWidget):
             )
             return
 
+        # Margin cost-floor check for manual bill discount (Manager PIN override if over floor)
+        discount_override_token = None
+        bill_d_val = round(float(self.bill_disc.value()), 2)
+        max_safe = self._max_safe_bill_discount()
+        if bill_d_val > 0 and max_safe < self._subtotal() and bill_d_val > max_safe + 0.01:
+            pin_dlg = ManagerPinDialog(
+                self,
+                action="DISCOUNT_OVERRIDE",
+                summary=f"Manual discount {fmt_inr(bill_d_val)} exceeds cost-floor safe limit ({fmt_inr(max_safe)}).",
+                store_id=cfg.get("active_store_id"),
+            )
+            if not pin_dlg.exec() or not pin_dlg.override_token:
+                return
+            discount_override_token = pin_dlg.override_token
+
         # Confirm if Cash received was typed below Grand Total
         cash_used = False
         if method == "CASH":
@@ -3932,7 +4696,12 @@ class PosBillingModule(QWidget):
                     self.cash_recv.setFocus()
                     return
 
+        if not self._active_client_bill_id:
+            self._active_client_bill_id = str(uuid.uuid4())
+        client_bill_id = self._active_client_bill_id
+
         payload = {
+            "client_bill_id": client_bill_id,
             "store_id": cfg.get("active_store_id"),
             "items": [
                 {
@@ -3948,9 +4717,12 @@ class PosBillingModule(QWidget):
             "terminal_id": str(load_config().get("terminal_id") or "").strip(),
             "customer_name": name,
             "customer_phone": phone,
-            "discount_amount": float(self.bill_disc.value()),
+            "discount_amount": bill_d_val,
             "handling_fee": float(self.bag_fee.value()),
             "round_off": self._round_off_amount(),
+            **({"coupon_code": self._applied_coupon_code} if self._applied_coupon_code else {}),
+            **({"override_token": discount_override_token} if discount_override_token else {}),
+            **({"credit_override_token": credit_override_token} if credit_override_token else {}),
             **(
                 {
                     "loyalty_milestone_id": self._loyalty_milestone_id,
@@ -3992,7 +4764,7 @@ class PosBillingModule(QWidget):
                 show_error(self, "Split Payment", "Enter at least one split payment amount.")
                 return
             split_tot = round(c_amt + u_amt + cd_amt + cq_amt + pl_amt, 2)
-            if abs(split_tot - grand) > 0.50:
+            if abs(split_tot - grand) > 0.05:
                 show_error(
                     self,
                     "Split Amount Mismatch",
@@ -4020,17 +4792,19 @@ class PosBillingModule(QWidget):
         payload.setdefault("counter_name", cfg_now.get("terminal_name") or "Counter 1")
         payload.setdefault("terminal_id", cfg_now.get("terminal_id") or "POS-001")
 
+        cash_tendered_val = round(float(self.cash_recv.value()), 2) if method == "CASH" else 0.0
         cash_change_due = (
-            max(0.0, round(float(self.cash_recv.value()) - grand, 2))
-            if method == "CASH" and float(self.cash_recv.value()) > grand
+            max(0.0, round(cash_tendered_val - grand, 2))
+            if method == "CASH" and cash_tendered_val > grand
             else 0.0
         )
 
         snap_subtotal = self._subtotal()
-        snap_disc = float(self.bill_disc.value())
+        snap_disc = round(bill_d_val + self._auto_tier_discount()[0] + float(self._applied_coupon_disc or 0), 2)
         snap_bag = float(self.bag_fee.value())
         snap_cart = [dict(it) for it in self.cart]
 
+        self._is_checking_out = True
         self.charge_btn.setEnabled(False)
         self.charge_btn.setText("Processing…")
 
@@ -4047,7 +4821,7 @@ class PosBillingModule(QWidget):
                 c_name = cfg_now.get("terminal_name") or "Counter 1"
                 t_id = cfg_now.get("terminal_id") or "POS-001"
                 bill = {
-                    "client_bill_id": str(uuid.uuid4()),
+                    "client_bill_id": client_bill_id,
                     "terminal_code": t_id,
                     "counter_name": c_name,
                     "invoice_number": f"OFF-{t_id}-{datetime.now().strftime('%H%M%S')}",
@@ -4089,13 +4863,16 @@ class PosBillingModule(QWidget):
                 return ("OFFLINE", bill)
 
         def on_ok(res):
+            self._is_checking_out = False
             mode, order = res
+            order = dict(order or {})
+            if cash_tendered_val > 0:
+                order["cash_tendered"] = cash_tendered_val
+                order["change_returned"] = cash_change_due
             self.charge_btn.setEnabled(True)
             self.last_order = order
             self.reprint_btn.setEnabled(True)
             inv = order.get("invoice_number") or order.get("order_number") or "Bill"
-            auto_ok = False
-            auto_msg = ""
             cfg_now = load_config()
             bill_store = dict(self.active_store or {})
             if cfg_now.get("bill_template"):
@@ -4110,26 +4887,6 @@ class PosBillingModule(QWidget):
                 bill_store["logo"] = cfg_now["receipt_logo_path"]
 
             want_print = self.auto_print_cb.isChecked()
-            if want_print:
-                def _bg_print():
-                    ok, msg = print_receipt_direct(order, store=bill_store)
-                    if cash_used:
-                        open_cash_drawer()
-                    return ok, msg
-
-                run_async(
-                    _bg_print,
-                    on_success=lambda r: self._set_status(
-                        f"Bill {inv} saved ({mode})" + ("" if r[0] else f" · Print note: {r[1]}"),
-                        is_error=not r[0],
-                    ),
-                    on_error=lambda m: self._set_status(f"Bill {inv} saved ({mode}) · Print note: {m}", is_error=True),
-                )
-                self._set_status(f"Bill {inv} saved ({mode}) · Printing in background…")
-            else:
-                if cash_used:
-                    run_async(open_cash_drawer, on_success=lambda _: None, on_error=lambda _: None)
-                self._set_status(f"Bill {inv} completed ({mode}).")
             self._reset_bill_state(clear_draft=True)
             self._notify_customer_payment_complete(
                 paid_amount=grand,
@@ -4139,11 +4896,39 @@ class PosBillingModule(QWidget):
                 store_name=str(bill_store.get("pos_display_name") or bill_store.get("name") or ""),
             )
             self._refresh_sync_badge()
-            # Open Bill Preview IMMEDIATELY without blocking on printer spooler! (P = Print, Space = New Sale)
-            ReceiptDialog(self, order, store=bill_store, auto_printed=want_print, print_msg="").exec()
+
+            dlg = ReceiptDialog(self, order, store=bill_store, printing_in_bg=want_print)
+            if want_print:
+                def _bg_print():
+                    ok, msg = print_receipt_direct(order, store=bill_store)
+                    if cash_used:
+                        open_cash_drawer()
+                    return ok, msg
+
+                def _print_done(r):
+                    ok_p, msg_p = r
+                    dlg.set_print_status(ok_p, msg_p)
+                    self._set_status(
+                        f"Bill {inv} saved ({mode})" + ("" if ok_p else f" · Print note: {msg_p}"),
+                        is_error=not ok_p,
+                    )
+
+                run_async(
+                    _bg_print,
+                    on_success=_print_done,
+                    on_error=lambda m: _print_done((False, m)),
+                )
+                self._set_status(f"Bill {inv} saved ({mode}) · Printing in background…")
+            else:
+                if cash_used:
+                    run_async(open_cash_drawer, on_success=lambda _: None, on_error=lambda _: None)
+                self._set_status(f"Bill {inv} completed ({mode}).")
+
+            dlg.exec()
             self.scan_input.setFocus()
 
         def on_err(msg):
+            self._is_checking_out = False
             self.charge_btn.setEnabled(True)
             self._recalc()
             show_error(self, "Checkout Failed", msg)
@@ -4152,9 +4937,17 @@ class PosBillingModule(QWidget):
 
     def _reprint_last(self):
         if self.last_order:
-            ReceiptDialog(self, self.last_order, store=self.active_store).exec()
+            ReceiptDialog(self, self.last_order, store=self.active_store, is_reprint=True).exec()
 
     def _sync_offline(self):
+        st = get_offline_stats()
+        if int(st.get("failed_bills") or 0) > 0:
+            OfflineQueueDialog(self, self._run_offline_sync_now).exec()
+            self._refresh_sync_badge()
+            return
+        self._run_offline_sync_now()
+
+    def _run_offline_sync_now(self):
         tok = load_config().get("access_token") or ""
         if not tok:
             return

@@ -384,6 +384,8 @@ class CustomerDisplayWindow(QWidget):
 
         self.done_thanks_lbl.setText(f"Thank you for shopping at {s_name}! Visit again.")
         self.stack.setCurrentIndex(1)
+        if self._thankyou_timer.isActive():
+            self._thankyou_timer.stop()
         self._thankyou_timer.start(max(2500, int(auto_reset_ms)))
 
     def _reset_to_standby(self):

@@ -24,8 +24,13 @@ except ImportError:
     HAS_QRCODE = False
     qrcode = None
 
-from orders.models import Order
+from orders.models import Order, CustomerReturnExchange
 from orders.discount_utils import compute_order_discount_metrics
+from orders.digital_receipt_service import (
+    make_receipt_token,
+    verify_receipt_token,
+    mask_phone_pii,
+)
 
 
 def generate_qr_svg(text):
@@ -133,7 +138,12 @@ def digital_receipt_view(request, invoice_id):
             except Exception:
                 store_logo_url = ""
 
-    # 3. Customer & Cashier Info
+    # 3. Customer & Cashier Info (mask PII if public link lacks a valid HMAC token)
+    invoice_ref_for_token = order.invoice_number or order.order_id or invoice_id
+    req_token = request.GET.get('t') or request.GET.get('token') or ''
+    is_staff_viewer = bool(getattr(request, 'user', None) and request.user.is_authenticated and getattr(request.user, 'is_staff', False))
+    has_valid_token = is_staff_viewer or verify_receipt_token(invoice_ref_for_token, req_token) or verify_receipt_token(invoice_id, req_token)
+
     user = order.user
     customer_name = order.customer_name or (getattr(user, 'name', None) if user else None) or "Valued Customer"
     customer_phone = order.customer_phone or (getattr(user, 'phone', '') if user else "")
@@ -142,6 +152,9 @@ def digital_receipt_view(request, invoice_id):
     clean_cust_name = ''.join(c for c in str(customer_name) if c.isdigit())
     if len(clean_cust_name) >= 10 and not any(c.isdigit() for c in str(customer_phone)):
         customer_name, customer_phone = customer_phone or "Valued Customer", customer_name
+
+    if not has_valid_token:
+        customer_phone = mask_phone_pii(customer_phone)
 
     cashier_name = ""
     if order.cashier:
@@ -239,12 +252,15 @@ def digital_receipt_view(request, invoice_id):
     )
 
     pay_later_details = None
-    if order.order_type == 'OFFLINE':
+    if order.order_type == 'OFFLINE' and has_valid_token:
         try:
             from orders.passbook import get_order_pay_later_details
             pay_later_details = get_order_pay_later_details(order)
         except Exception as e:
             logger.debug("PayLater extraction note: %s", e)
+
+    is_cancelled = str(order.status or '').upper() == 'CANCELLED'
+    has_returns = CustomerReturnExchange.objects.filter(order=order).exists()
 
     is_pay_later = (
         order.order_type == 'OFFLINE' and (
@@ -290,7 +306,8 @@ def digital_receipt_view(request, invoice_id):
         logger.error("QR SVG generation error: %s", e)
 
     site_url = getattr(settings, 'SITE_URL', 'http://localhost:8000').rstrip('/')
-    bill_url = f"{site_url}/bill/{invoice_number}/"
+    signed_tok = make_receipt_token(invoice_number)
+    bill_url = f"{site_url}/bill/{invoice_number}/?t={signed_tok}" if has_valid_token else f"{site_url}/bill/{invoice_number}/"
     og_image_url = f"{site_url}/bill/{invoice_number}/qr.png"
 
     expected_total = (subtotal + (order.delivery_fee or Decimal('0.00')) + (order.handling_fee or Decimal('0.00')) + (order.delivery_tip or Decimal('0.00')) + (order.tax or Decimal('0.00')) - (order.discount_amount or Decimal('0.00'))).quantize(Decimal('0.01'))
@@ -339,7 +356,10 @@ def digital_receipt_view(request, invoice_id):
         'store_logo_url': store_logo_url,
         'customer_name': customer_name,
         'customer_phone': customer_phone,
-        'delivery_address': order.address_text if order.order_type == 'ONLINE' else '',
+        'delivery_address': (order.address_text if (order.order_type == 'ONLINE' and has_valid_token) else ''),
+        'is_cancelled': is_cancelled,
+        'has_returns': has_returns,
+        'has_valid_token': has_valid_token,
         'cashier_name': cashier_name,
         'formatted_date_time': formatted_date_time,
         'items': processed_items,
@@ -373,13 +393,18 @@ def digital_receipt_view(request, invoice_id):
         'og_image_url': og_image_url,
     }
 
-    return render(request, 'digital_receipt/bill.html', context)
+    resp = render(request, 'digital_receipt/bill.html', context)
+    resp['X-Robots-Tag'] = 'noindex, nofollow'
+    resp['Cache-Control'] = 'private, no-store'
+    return resp
 
 
 def a4_gst_invoice_view(request, invoice_id):
-    """Printable A4 B2B/B2C GST Tax Invoice with HSN/CGST/SGST breakdown & QR code."""
+    """Printable A4 B2B/B2C GST Tax Invoice with discount-prorated HSN/CGST/SGST breakdown & QR code."""
     from html import escape
     from django.db.models import Q
+    from orders.gst_utils import compute_order_gst_breakdown
+
     order = (
         Order.objects.select_related('store')
         .prefetch_related('items__product', 'items__pos_item', 'payments')
@@ -389,56 +414,101 @@ def a4_gst_invoice_view(request, invoice_id):
     if not order:
         return HttpResponse("<h2>Invoice not found</h2>", status=404)
 
+    inv_raw = order.invoice_number or order.order_id or str(order.id)
+    req_token = request.GET.get('t') or request.GET.get('token') or ''
+    is_staff_viewer = bool(getattr(request, 'user', None) and request.user.is_authenticated and getattr(request.user, 'is_staff', False))
+    has_valid_token = is_staff_viewer or verify_receipt_token(inv_raw, req_token) or verify_receipt_token(invoice_id, req_token)
+
     store = order.store
-    store_name = escape(getattr(store, 'name', '') or 'Retail Store')
+    store_name = escape(getattr(store, 'pos_display_name', '') or getattr(store, 'name', '') or 'Retail Store')
     store_addr = escape(getattr(store, 'address', '') or '')
     raw_store_gst = str(getattr(store, 'gstin', '') or getattr(store, 'gst_number', '') or '').strip()
     has_store_gst = bool(raw_store_gst)
     store_gst_html = f"<div style='font-size:12px;margin-top:2px;'><b>GSTIN:</b> {escape(raw_store_gst)}</div>" if has_store_gst else ""
     doc_title = "TAX INVOICE" if has_store_gst else "RETAIL INVOICE"
-    inv_no = escape(order.invoice_number or order.order_id or str(order.id))
-    dt = order.created_at.strftime('%d-%b-%Y %H:%M') if order.created_at else ''
+    inv_no = escape(inv_raw)
+    ist = ZoneInfo('Asia/Kolkata')
+    dt = order.created_at.astimezone(ist).strftime('%d-%b-%Y %I:%M %p') if order.created_at else ''
     cust = escape(order.customer_name or 'Walk-in Customer')
-    phone = escape(order.customer_phone or '—')
-    qr_svg = generate_qr_svg(inv_no)
+    raw_phone = order.customer_phone or ''
+    phone = escape(raw_phone if has_valid_token else (mask_phone_pii(raw_phone) or '—')) or '—'
+    qr_svg = generate_qr_svg(inv_raw)
+    is_cancelled = str(order.status or '').upper() == 'CANCELLED'
+    void_banner = (
+        "<div style='background:#fef2f2;border:2px solid #dc2626;color:#991b1b;padding:8px 12px;"
+        "border-radius:6px;text-align:center;font-weight:800;margin-bottom:14px;letter-spacing:1px;'>"
+        "VOID / CANCELLED INVOICE — NOT VALID FOR TAX CREDIT</div>"
+        if is_cancelled else ""
+    )
+
+    active_items = list(order.items.filter(is_cancelled=False))
+    gst_bd = compute_order_gst_breakdown(order)
+    tot_taxable = Decimal(str(gst_bd.get('total_taxable') or 0)).quantize(Decimal('0.01'))
+    tot_cgst = Decimal(str(gst_bd.get('total_cgst') or 0)).quantize(Decimal('0.01'))
+    tot_sgst = Decimal(str(gst_bd.get('total_sgst') or 0)).quantize(Decimal('0.01'))
+    tot_gst = (tot_cgst + tot_sgst).quantize(Decimal('0.01'))
+    gross_subtotal = sum((Decimal(str(it.quantity or 0)) * Decimal(str(it.price or 0)) for it in active_items), Decimal('0.00'))
+    disc_total = Decimal(str(order.discount_amount or 0))
+    disc_factor = (
+        max(Decimal('0'), (gross_subtotal - disc_total) / gross_subtotal)
+        if gross_subtotal > 0 and disc_total > 0 else Decimal('1')
+    )
 
     rows_html = []
-    tot_taxable = Decimal('0.00')
-    tot_gst = Decimal('0.00')
-    for idx, it in enumerate(order.items.all(), start=1):
+    for idx, it in enumerate(active_items, start=1):
         qty = Decimal(str(it.quantity or 0))
         rate = Decimal(str(it.price or 0))
         line_gross = (qty * rate).quantize(Decimal('0.01'))
+        line_net = (line_gross * disc_factor).quantize(Decimal('0.01'))
         raw_gst = getattr(it, 'gst_rate', None)
         if raw_gst is None:
             prod = getattr(it, 'product', None)
             pos_it = getattr(it, 'pos_item', None)
             raw_gst = getattr(prod, 'gst_rate', None) if (prod and getattr(prod, 'gst_rate', None) is not None) else getattr(pos_it, 'gst_rate', 0)
-        gst_rate = Decimal(str(raw_gst or 0))
-        if gst_rate > 0:
-            taxable = (line_gross / (Decimal('1') + gst_rate / Decimal('100'))).quantize(Decimal('0.01'))
-            gst_amt = line_gross - taxable
+        gst_rate = Decimal(str(raw_gst or 0)) if has_store_gst else Decimal('0')
+        if has_store_gst and gst_rate > 0:
+            taxable = (line_net / (Decimal('1') + gst_rate / Decimal('100'))).quantize(Decimal('0.01'))
+            gst_amt = (line_net - taxable).quantize(Decimal('0.01'))
         else:
-            taxable = line_gross
+            taxable = line_net
             gst_amt = Decimal('0.00')
         half = (gst_amt / Decimal('2')).quantize(Decimal('0.01'))
-        tot_taxable += taxable
-        tot_gst += gst_amt
         raw_hsn = (getattr(it, 'hsn_code', None) or '').strip()
         if not raw_hsn:
             prod = getattr(it, 'product', None)
             pos_it = getattr(it, 'pos_item', None)
             raw_hsn = (getattr(prod, 'hsn_code', None) or '').strip() or (getattr(pos_it, 'hsn_code', None) or '').strip()
         hsn = escape(raw_hsn or '—')
-        rows_html.append(
-            f"<tr><td>{idx}</td><td><b>{escape(it.product_name)}</b></td><td>{hsn}</td>"
-            f"<td class='r'>{qty:g}</td><td class='r'>₹{rate:.2f}</td><td class='r'>₹{taxable:.2f}</td>"
-            f"<td class='r'>{gst_rate:g}%</td><td class='r'>₹{half:.2f}</td><td class='r'>₹{gst_amt-half:.2f}</td>"
-            f"<td class='r'><b>₹{line_gross:.2f}</b></td></tr>"
-        )
+        if has_store_gst:
+            rows_html.append(
+                f"<tr><td>{idx}</td><td><b>{escape(it.product_name)}</b></td><td>{hsn}</td>"
+                f"<td class='r'>{qty:g}</td><td class='r'>₹{rate:.2f}</td><td class='r'>₹{taxable:.2f}</td>"
+                f"<td class='r'>{gst_rate:g}%</td><td class='r'>₹{half:.2f}</td><td class='r'>₹{gst_amt-half:.2f}</td>"
+                f"<td class='r'><b>₹{line_net:.2f}</b></td></tr>"
+            )
+        else:
+            rows_html.append(
+                f"<tr><td>{idx}</td><td><b>{escape(it.product_name)}</b></td>"
+                f"<td class='r'>{qty:g}</td><td class='r'>₹{rate:.2f}</td>"
+                f"<td class='r'><b>₹{line_gross:.2f}</b></td></tr>"
+            )
+
+    thead_html = (
+        "<tr><th>#</th><th>Item Description</th><th>HSN</th><th class='r'>Qty</th><th class='r'>Rate</th>"
+        "<th class='r'>Taxable</th><th class='r'>GST%</th><th class='r'>CGST</th><th class='r'>SGST</th><th class='r'>Net</th></tr>"
+        if has_store_gst else
+        "<tr><th>#</th><th>Item Description</th><th class='r'>Qty</th><th class='r'>Rate</th><th class='r'>Amount</th></tr>"
+    )
+    tax_summary_rows = (
+        f"<tr><td>Taxable Value</td><td class='r'>₹{tot_taxable:.2f}</td></tr>"
+        f"<tr><td>CGST Total</td><td class='r'>₹{tot_cgst:.2f}</td></tr>"
+        f"<tr><td>SGST Total</td><td class='r'>₹{tot_sgst:.2f}</td></tr>"
+        if has_store_gst else
+        f"<tr><td>Item Subtotal</td><td class='r'>₹{gross_subtotal:.2f}</td></tr>"
+    )
 
     pays_html = ", ".join(f"{escape(p.payment_method)}: ₹{Decimal(str(p.amount)):.2f}" for p in order.payments.all()) or escape(order.payment_method or 'CASH')
-    html = f"""<!doctype html><html><head><meta charset='utf-8'><title>{doc_title} {inv_no}</title>
+    html = f"""<!doctype html><html><head><meta charset='utf-8'><meta name='robots' content='noindex, nofollow'><title>{doc_title} {inv_no}</title>
 <style>
 @page {{ size: A4; margin: 14mm; }}
 body {{ font-family: Arial, sans-serif; color: #172B4D; margin: 0; padding: 20px; background: #fff; }}
@@ -456,6 +526,7 @@ th {{ background: #f1f5f9; text-align: left; }}
 </style></head><body>
 <button class='btn' onclick='window.print()'>Print / Save as A4 PDF</button>
 <div class='box'>
+  {void_banner}
   <div class='top'>
     <div>
       <span class='badge'>{doc_title}</span>
@@ -471,7 +542,7 @@ th {{ background: #f1f5f9; text-align: left; }}
     </div>
   </div>
   <table>
-    <thead><tr><th>#</th><th>Item Description</th><th>HSN</th><th class='r'>Qty</th><th class='r'>Rate</th><th class='r'>Taxable</th><th class='r'>GST%</th><th class='r'>CGST</th><th class='r'>SGST</th><th class='r'>Amount</th></tr></thead>
+    <thead>{thead_html}</thead>
     <tbody>{''.join(rows_html)}</tbody>
   </table>
   <div class='tot'>
@@ -480,10 +551,8 @@ th {{ background: #f1f5f9; text-align: left; }}
       <div style='margin-top:6px;'><b>Payment:</b> {pays_html}</div>
     </div>
     <table style='width:290px;margin-top:0;'>
-      <tr><td>Taxable Value</td><td class='r'>₹{tot_taxable:.2f}</td></tr>
-      <tr><td>CGST Total</td><td class='r'>₹{(tot_gst/Decimal('2')):.2f}</td></tr>
-      <tr><td>SGST Total</td><td class='r'>₹{(tot_gst - (tot_gst/Decimal('2'))):.2f}</td></tr>
-      <tr><td>Discount</td><td class='r'>−₹{Decimal(str(order.discount_amount or 0)):.2f}</td></tr>
+      {tax_summary_rows}
+      <tr><td>Discount</td><td class='r'>−₹{disc_total:.2f}</td></tr>
       <tr style='background:#172B4D;color:#fff;font-size:15px;'><td><b>Grand Total</b></td><td class='r'><b>₹{Decimal(str(order.total_amount or 0)):.2f}</b></td></tr>
     </table>
   </div>
@@ -492,4 +561,7 @@ th {{ background: #f1f5f9; text-align: left; }}
     <span><b>Authorized Signatory</b></span>
   </div>
 </div></body></html>"""
-    return HttpResponse(html, content_type='text/html; charset=utf-8')
+    resp = HttpResponse(html, content_type='text/html; charset=utf-8')
+    resp['X-Robots-Tag'] = 'noindex, nofollow'
+    resp['Cache-Control'] = 'private, no-store'
+    return resp

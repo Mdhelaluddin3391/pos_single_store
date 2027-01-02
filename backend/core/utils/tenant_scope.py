@@ -19,20 +19,21 @@ def get_request_tenant_id(request):
     return resolve_user_tenant_id(user)
 
 
-def filter_queryset_by_tenant(qs, request, *, allow_null_defaults=False):
-    """Apply strict tenant_id isolation to any queryset with a `tenant` FK."""
+def filter_queryset_by_tenant(qs, request, *, allow_null_defaults=False, field='tenant_id'):
+    """Apply strict tenant_id isolation to any queryset (direct `tenant_id` or relation path like `store__tenant_id`)."""
     user = getattr(request, 'user', None)
+    null_lookup = field[:-3] + '__isnull' if field.endswith('_id') else f'{field}__isnull'
     if is_global_admin(user):
         explicit_tid = get_request_tenant_id(request)
         if explicit_tid:
-            return qs.filter(Q(tenant_id=explicit_tid) | Q(tenant__isnull=True)) if allow_null_defaults else qs.filter(tenant_id=explicit_tid)
+            return qs.filter(Q(**{field: explicit_tid}) | Q(**{null_lookup: True})) if allow_null_defaults else qs.filter(**{field: explicit_tid})
         return qs
     tid = resolve_user_tenant_id(user)
     if tid is None:
-        return qs.filter(tenant__isnull=True) if allow_null_defaults else qs.none()
+        return qs.filter(**{null_lookup: True}) if allow_null_defaults else qs.none()
     if allow_null_defaults:
-        return qs.filter(Q(tenant_id=tid) | Q(tenant__isnull=True))
-    return qs.filter(tenant_id=tid)
+        return qs.filter(Q(**{field: tid}) | Q(**{null_lookup: True}))
+    return qs.filter(**{field: tid})
 
 
 def resolve_create_tenant_id(request):

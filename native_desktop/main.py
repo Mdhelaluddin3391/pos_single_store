@@ -23,18 +23,26 @@ from app.windows.main_window import MainWindow
 
 
 def _install_crash_guard():
-    """Log unexpected exceptions to app_data/crash.log so the app never dies silently mid-bill."""
+    """Log unexpected exceptions to rotating app_data/crash.log so the app never dies silently mid-bill."""
+    import logging
+    from logging.handlers import RotatingFileHandler
+
+    crash_logger = logging.getLogger("exidash.crash")
+    crash_logger.setLevel(logging.ERROR)
+    try:
+        log_path = get_app_data_dir() / "crash.log"
+        handler = RotatingFileHandler(str(log_path), maxBytes=512_000, backupCount=3, encoding="utf-8")
+        handler.setFormatter(logging.Formatter("\n[%(asctime)s] %(message)s"))
+        crash_logger.addHandler(handler)
+    except Exception:
+        pass
+
     def _log_exc(exc_type, exc_val, exc_tb, context: str = "main"):
         if issubclass(exc_type, KeyboardInterrupt):
             return
         try:
-            log_path = get_app_data_dir() / "crash.log"
-            # Cap log file size (~500 KB) for low-disk PCs
-            if log_path.exists() and log_path.stat().st_size > 512_000:
-                log_path.write_text("", encoding="utf-8")
             tb_txt = "".join(traceback.format_exception(exc_type, exc_val, exc_tb))
-            with open(log_path, "a", encoding="utf-8") as fh:
-                fh.write(f"\n[{datetime.now().isoformat()}] ({context})\n{tb_txt}")
+            crash_logger.error("(%s)\n%s", context, tb_txt)
         except Exception:
             pass
 

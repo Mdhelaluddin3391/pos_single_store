@@ -1,5 +1,6 @@
 from django.urls import path
 from .views import (
+    AccountLedgerView,
     AccountsListCreateView,
     FinancialStatementsView,
     JournalReverseView,
@@ -15,6 +16,7 @@ from .views import (
 
 urlpatterns = [
     path('accounts/', AccountsListCreateView.as_view(), name='accounting-accounts'),
+    path('accounts/<str:code>/ledger/', AccountLedgerView.as_view(), name='accounting-account-ledger'),
     path('journals/', JournalsListCreateView.as_view(), name='accounting-journals'),
     path('journals/<int:pk>/reverse/', JournalReverseView.as_view(), name='accounting-journal-reverse'),
     path('sync-from-operations/', SyncOperationsView.as_view(), name='accounting-sync'),

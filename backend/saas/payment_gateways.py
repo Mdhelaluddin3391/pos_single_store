@@ -145,6 +145,21 @@ def verify_razorpay_webhook_signature(raw_body, signature):
     return hmac.compare_digest(expected, signature)
 
 
+def fetch_razorpay_payment(payment_id):
+    """Fetch authoritative Razorpay payment details from Razorpay API for server-side verification."""
+    key_id, key_secret, _ = get_razorpay_keys()
+    if not key_id or not key_secret or not payment_id:
+        return None
+    resp = requests.get(
+        f'https://api.razorpay.com/v1/payments/{payment_id}',
+        auth=(key_id, key_secret),
+        timeout=15,
+    )
+    if resp.status_code >= 400:
+        raise RuntimeError(f'Razorpay payment lookup failed ({resp.status_code}).')
+    return resp.json()
+
+
 def create_stripe_checkout_session(invoice, tenant, user, success_url, cancel_url):
     """
     Create a Stripe Hosted Checkout Session via official REST API v1.
@@ -265,6 +280,9 @@ def activate_invoice_payment(invoice_id, *, payment_ref='', gateway_payment_id='
 
         if inv.status == 'PAID':
             return inv, False
+        if inv.status == 'VOID':
+            logger.warning(f'Refusing to activate VOID invoice {inv.invoice_number} (id={inv.id})')
+            return inv, False
 
         sub = inv.subscription or get_tenant_subscription(inv.tenant_id, auto_create=True)
         billed_plan = inv.plan or sub.plan
@@ -285,17 +303,17 @@ def activate_invoice_payment(invoice_id, *, payment_ref='', gateway_payment_id='
             'plan', 'billing_cycle', 'preferred_currency', 'status',
             'current_period_end', 'paused_at', 'purge_warning_sent_at', 'updated_at',
         ])
-        period_end_date = timezone.localdate() + timedelta(days=days)
-        expiry_label = sub.current_period_end.strftime('%d %b %Y')
+        period_start_date = timezone.localtime(base).date()
+        period_end_date = timezone.localtime(sub.current_period_end).date()
+        expiry_label = timezone.localtime(sub.current_period_end).strftime('%d %b %Y')
 
         inv.tenant.license_plan = billed_plan.code
         inv.tenant.is_active = True
         inv.tenant.save(update_fields=['license_plan', 'is_active', 'updated_at'])
 
-        today = timezone.localdate()
         inv.status = 'PAID'
         inv.paid_at = now
-        inv.period_start = inv.period_start or today
+        inv.period_start = period_start_date
         inv.period_end = period_end_date
         if payment_ref:
             inv.payment_ref = str(payment_ref)[:140]

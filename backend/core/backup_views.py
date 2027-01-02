@@ -10,7 +10,7 @@ from core.backup_service import (
     get_backup_status_summary,
     run_full_postgres_backup,
 )
-from core.utils.stores import resolve_authorized_store_id
+from core.utils.stores import is_global_admin, resolve_authorized_store_id
 
 BACKUP_ALLOWED_ROLES = {'ADMIN', 'CEO', 'MANAGER'}
 
@@ -32,7 +32,12 @@ class BackupStatusView(APIView):
         if err:
             return err
         store = Store.objects.filter(id=store_id).first()
-        return Response(get_backup_status_summary(store=store))
+        summary = get_backup_status_summary(store=store)
+        if not is_global_admin(request.user):
+            # Never expose global multi-tenant server filesystem paths or disk stats to tenant users
+            for k in ('postgres_backup', 'latest_server_backup', 'server_db_backup_count', 'total_db_backup_bytes', 'free_disk_mb', 'backups_root'):
+                summary.pop(k, None)
+        return Response(summary)
 
 
 class BackupDownloadView(APIView):
@@ -76,10 +81,17 @@ class BackupRunNowView(APIView):
         filename, gz_bytes, counts = export_store_backup_gz_bytes(store, save_copy=True)
         pg_info = None
         pg_error = None
-        try:
-            pg_info = run_full_postgres_backup()
-        except Exception as exc:
-            pg_error = str(exc)
+        is_platform = is_global_admin(request.user)
+        if is_platform:
+            try:
+                pg_info = run_full_postgres_backup()
+            except Exception as exc:
+                pg_error = str(exc)
+
+        summary = get_backup_status_summary(store=store)
+        if not is_platform:
+            for k in ('postgres_backup', 'latest_server_backup', 'server_db_backup_count', 'total_db_backup_bytes', 'free_disk_mb', 'backups_root'):
+                summary.pop(k, None)
 
         return Response({
             'status': 'completed',
@@ -88,7 +100,7 @@ class BackupRunNowView(APIView):
                 'size_bytes': len(gz_bytes),
                 'counts': counts,
             },
-            'postgres_backup': pg_info,
-            'postgres_warning': pg_error,
-            'summary': get_backup_status_summary(store=store),
+            'postgres_backup': pg_info if is_platform else None,
+            'postgres_warning': pg_error if is_platform else None,
+            'summary': summary,
         })

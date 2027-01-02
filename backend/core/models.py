@@ -580,6 +580,14 @@ class AuditLog(models.Model):
             models.Index(fields=['action', 'created_at'], name='audit_action_created_idx'),
         ]
 
+    def save(self, *args, **kwargs):
+        if self.pk is not None and not kwargs.get('force_insert', False):
+            raise PermissionError('AuditLog entries are immutable and cannot be modified.')
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise PermissionError('AuditLog entries are immutable and cannot be deleted.')
+
     def __str__(self):
         return f"[{self.action}] {self.summary}"
 

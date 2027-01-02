@@ -36,13 +36,40 @@ PIECE_PRESETS: tuple[tuple[str, float], ...] = (
 
 def is_piece_unit(unit: str | None) -> bool:
     u = str(unit or "").strip().lower()
-    return u in ("pc", "pcs", "piece", "pieces", "egg", "eggs", "unit", "units", "dozen")
+    return u in ("pc", "pcs", "piece", "pieces", "egg", "eggs", "unit", "units", "pack", "pkt")
+
+
+def is_dozen_unit(unit: str | None) -> bool:
+    u = str(unit or "").strip().lower()
+    return u in ("dozen", "doz", "dz")
+
+
+def is_gram_or_ml_unit(unit: str | None) -> bool:
+    """True when the product's base unit is ALREADY grams/millilitres (do NOT multiply by 1000!)."""
+    u = str(unit or "").strip().lower()
+    return u in ("g", "gm", "gms", "gram", "grams", "ml", "milliliter", "millilitre")
 
 
 def get_presets_for_unit(unit: str | None) -> tuple[tuple[str, float], ...]:
     u = str(unit or "").strip().lower()
+    if is_dozen_unit(u):
+        return (
+            ("¼ doz (3)", 0.25),
+            ("½ doz (6)", 0.50),
+            ("1 doz (12)", 1.00),
+            ("2 doz (24)", 2.00),
+        )
     if is_piece_unit(u):
         return PIECE_PRESETS
+    if is_gram_or_ml_unit(u):
+        sfx = "ml" if "ml" in u or "milli" in u else "g"
+        return (
+            (f"50{sfx}", 50.0),
+            (f"100{sfx}", 100.0),
+            (f"250{sfx}", 250.0),
+            (f"500{sfx}", 500.0),
+            (f"1000{sfx}", 1000.0),
+        )
     if u in ("l", "ltr", "litre", "liter"):
         return (
             ("50ml", 0.050),
@@ -57,9 +84,14 @@ def get_presets_for_unit(unit: str | None) -> tuple[tuple[str, float], ...]:
 
 def format_preset_qty(qty: float, unit: str | None) -> str:
     u = str(unit or "kg").strip().lower()
+    if is_dozen_unit(u):
+        return f"{qty:g} doz ({int(round(qty * 12))} pcs)"
     if is_piece_unit(u):
         n = int(round(qty))
         return f"{n} pc" if n == 1 else f"{n} pcs"
+    if is_gram_or_ml_unit(u):
+        sfx = "ml" if "ml" in u or "milli" in u else "g"
+        return f"{qty:g}{sfx}"
     if u in ("l", "ltr", "litre", "liter"):
         return f"{int(round(qty * 1000))}ml" if qty < 1.0 else f"{qty:g} L"
     return f"{int(round(qty * 1000))}g" if qty < 1.0 else f"{qty:g} kg"
@@ -95,8 +127,10 @@ def build_weight_ean13(plu: int, qty_in_base_unit: float, unit: str = "kg", pref
     """
     pref = "".join(ch for ch in str(prefix or "20") if ch.isdigit())[:2].zfill(2)
     plu_val = max(1, min(99999, int(plu)))
-    if is_piece_unit(unit):
+    if is_piece_unit(unit) or is_gram_or_ml_unit(unit):
         encoded = max(1, min(99999, int(round(float(qty_in_base_unit)))))
+    elif is_dozen_unit(unit):
+        encoded = max(1, min(99999, int(round(float(qty_in_base_unit) * 12.0))))
     else:
         encoded = max(1, min(99999, int(round(float(qty_in_base_unit) * 1000.0))))
     body12 = f"{pref}{plu_val:05d}{encoded:05d}"

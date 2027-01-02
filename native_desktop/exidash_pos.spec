@@ -52,6 +52,12 @@ hiddenimports = [
     "PySide6.QtWebSockets",
     "PySide6.QtPrintSupport",
     "app.document_printer",
+    "app.updater",
+    "app.widgets.animations",
+    "app.widgets.customer_display",
+    "app.widgets.mobile_pairing_dialog",
+    "app.widgets.receipt_dialog",
+    "app.widgets.terminal_manager",
     "app.widgets.touch_keyboard",
 ]
 if sys.platform == "win32":

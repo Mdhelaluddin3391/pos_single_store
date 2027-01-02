@@ -49,10 +49,13 @@ from core.permissions import (
     IsPromoManagerOrReadOnly,
     IsSupervisorOrManagerOrAdmin,
 )
+from core.utils.audit import record_audit_log
 from core.utils.dates import parse_indian_date
+from core.utils.security import sanitize_csv_row
 from core.utils.stores import (
     parse_store_id,
     resolve_authorized_store_id,
+    resolve_user_tenant_id,
     get_user_allowed_store_ids,
     is_global_admin,
 )
@@ -77,12 +80,17 @@ NON_ADMIN_ROLES_DESIGNATION_GUARD = (
 )
 
 
-def _has_other_active_admin(exclude_user_id):
-    return User.objects.filter(
+def _has_other_active_admin(exclude_user_id, tenant_id=None, lock=False):
+    qs = User.objects.filter(
         is_active=True
     ).filter(
         Q(is_superuser=True) | Q(role__in=PRIVILEGED_ADMIN_ROLES)
-    ).exclude(id=exclude_user_id).exists()
+    ).exclude(id=exclude_user_id)
+    if tenant_id is not None:
+        qs = qs.filter(Q(tenant_id=tenant_id) | Q(store__tenant_id=tenant_id))
+    if lock:
+        qs = qs.select_for_update()
+    return qs.exists()
 
 
 class AdminUserViewSet(viewsets.ModelViewSet):
@@ -92,6 +100,9 @@ class AdminUserViewSet(viewsets.ModelViewSet):
 
     def _base_scoped_queryset(self):
         qs = User.objects.all()
+        if not is_global_admin(self.request.user):
+            # Tenant admins must never view, mutate, or reset platform superusers / CEOs
+            qs = qs.exclude(Q(is_superuser=True) | Q(role='CEO'))
         allowed = get_user_allowed_store_ids(self.request.user)
         if allowed is not None:
             if not allowed:
@@ -279,29 +290,77 @@ class AdminUserViewSet(viewsets.ModelViewSet):
             'role_counts': role_counts,
         })
 
+    def perform_create(self, serializer):
+        user = serializer.save()
+        record_audit_log(
+            action='USER_CREATE',
+            summary=f'Created {user.role} account {user.user_code} ({user.name or user.phone})',
+            request=self.request,
+            store=user.store,
+            target_model='User',
+            target_id=str(user.id),
+            changes={'role': user.role, 'is_active': user.is_active, 'store_id': user.store_id},
+        )
+
+    def perform_update(self, serializer):
+        inst = serializer.instance
+        old_role = inst.role
+        old_active = inst.is_active
+        has_password = bool(serializer.validated_data.get('password'))
+        user = serializer.save()
+        if user.role != old_role or (old_active and not user.is_active) or has_password:
+            from users.authentication import revoke_user_sessions
+            revoke_user_sessions(user, revoke_store_devices=(not user.is_active or user.role != old_role))
+        action_code = 'USER_ROLE_CHANGE' if user.role != old_role else 'USER_UPDATE'
+        record_audit_log(
+            action=action_code,
+            summary=f'Updated {user.user_code} ({user.name or user.phone})',
+            request=self.request,
+            store=user.store,
+            target_model='User',
+            target_id=str(user.id),
+            changes={
+                'role': {'old': old_role, 'new': user.role},
+                'is_active': {'old': old_active, 'new': user.is_active},
+                'password_changed': has_password,
+            },
+        )
+
     @action(detail=True, methods=['post'])
     def toggle_active(self, request, pk=None):
-        """Quickly suspend or reactivate a user account with self-lock and last-admin guards."""
+        """Quickly suspend or reactivate a user account with self-lock, seat-quota, and last-admin guards."""
         if request.user.role not in PRIVILEGED_ADMIN_ROLES and not request.user.is_superuser:
             return Response({'detail': 'Only administrators can suspend or reactivate accounts.'}, status=status.HTTP_403_FORBIDDEN)
 
-        user = self.get_object()
-        target_active = request.data.get('is_active')
-        if target_active is None:
-            new_active = not user.is_active
-        else:
-            new_active = str(target_active).lower() in ('true', '1', 'yes') if isinstance(target_active, str) else bool(target_active)
+        with transaction.atomic():
+            user = User.objects.select_for_update().get(pk=self.get_object().pk)
+            target_active = request.data.get('is_active')
+            if target_active is None:
+                new_active = not user.is_active
+            else:
+                new_active = str(target_active).lower() in ('true', '1', 'yes') if isinstance(target_active, str) else bool(target_active)
 
-        if user.id == request.user.id and not new_active:
-            return Response({'detail': 'Security restriction: You cannot suspend your own account.'}, status=status.HTTP_400_BAD_REQUEST)
+            if user.id == request.user.id and not new_active:
+                return Response({'detail': 'Security restriction: You cannot suspend your own account.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        if user.is_active and not new_active and (user.is_superuser or user.role in PRIVILEGED_ADMIN_ROLES):
-            if not _has_other_active_admin(user.id):
-                return Response({'detail': 'Cannot suspend the last active Admin/CEO account.'}, status=status.HTTP_400_BAD_REQUEST)
+            user_tid = resolve_user_tenant_id(user)
+            if user.is_active and not new_active and (user.is_superuser or user.role in PRIVILEGED_ADMIN_ROLES):
+                if not _has_other_active_admin(user.id, tenant_id=user_tid, lock=True):
+                    return Response({'detail': 'Cannot suspend the last active Admin/CEO account.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        user.is_active = new_active
-        user.save(update_fields=['is_active'])
-        from core.utils.audit import record_audit_log
+            if not user.is_active and new_active and user_tid:
+                from saas.entitlements import check_can_create_staff
+                ok_staff, staff_err = check_can_create_staff(user_tid, user.role, exclude_user_id=user.id)
+                if not ok_staff:
+                    return Response({'detail': staff_err}, status=status.HTTP_400_BAD_REQUEST)
+
+            user.is_active = new_active
+            user.save(update_fields=['is_active'])
+
+        if not new_active:
+            from users.authentication import revoke_user_sessions
+            revoke_user_sessions(user, revoke_store_devices=True, reason='user_suspended')
+
         record_audit_log(
             action='USER_REACTIVATE' if new_active else 'USER_SUSPEND',
             summary=f'{"Reactivated" if new_active else "Suspended"} {user.user_code} ({user.name or user.phone})',
@@ -320,7 +379,7 @@ class AdminUserViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'])
     def set_password(self, request, pk=None):
-        """Reset a user's Admin Web dashboard password (Admin/CEO only)."""
+        """Reset a user's Admin Web dashboard password (Admin/CEO only) and revoke active sessions."""
         if request.user.role not in PRIVILEGED_ADMIN_ROLES and not request.user.is_superuser:
             return Response({'detail': 'Only administrators can reset user passwords.'}, status=status.HTTP_403_FORBIDDEN)
 
@@ -329,9 +388,21 @@ class AdminUserViewSet(viewsets.ModelViewSet):
         if len(password) < 6:
             return Response({'detail': 'Password must be at least 6 characters long.'}, status=status.HTTP_400_BAD_REQUEST)
 
+        from django.contrib.auth.password_validation import validate_password as django_validate_password
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        try:
+            django_validate_password(password, user=user)
+        except DjangoValidationError as exc:
+            non_len_msgs = [m for m in exc.messages if 'at least 8 characters' not in m.lower()]
+            if non_len_msgs:
+                return Response({'detail': non_len_msgs[0]}, status=status.HTTP_400_BAD_REQUEST)
+
         user.set_password(password)
         user.save(update_fields=['password'])
-        from core.utils.audit import record_audit_log
+
+        from users.authentication import revoke_user_sessions
+        revoke_user_sessions(user, revoke_store_devices=True, reason='password_reset')
+
         record_audit_log(
             action='USER_PASSWORD_RESET',
             summary=f'Reset password for {user.user_code} ({user.name or user.phone})',
@@ -341,12 +412,36 @@ class AdminUserViewSet(viewsets.ModelViewSet):
             target_id=str(user.id),
         )
         return Response({
-            'detail': f'Password updated for {user.user_code} ({user.name or user.phone}).',
+            'detail': f'Password updated and all active sessions revoked for {user.user_code} ({user.name or user.phone}).',
+        }, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=['post'])
+    def force_logout(self, request, pk=None):
+        """Revoke all active JWT tokens and paired store-app sessions for a user immediately."""
+        if request.user.role not in (PRIVILEGED_ADMIN_ROLES | {'MANAGER'}) and not request.user.is_superuser:
+            return Response({'detail': 'Only managers or administrators can force-logout staff.'}, status=status.HTTP_403_FORBIDDEN)
+
+        user = self.get_object()
+        from users.authentication import revoke_user_sessions
+        revoke_user_sessions(user, revoke_store_devices=True, reason='admin_force_logout')
+        record_audit_log(
+            action='USER_FORCE_LOGOUT',
+            summary=f'Force-logged out {user.user_code} ({user.name or user.phone}) from all counters & devices',
+            request=request,
+            store=user.store,
+            target_model='User',
+            target_id=str(user.id),
+        )
+        return Response({
+            'detail': f'All active sessions revoked for {user.user_code} ({user.name or user.phone}).',
         }, status=status.HTTP_200_OK)
 
     @action(detail=False, methods=['get'])
     def export_csv(self, request):
-        """Export filtered staff/user directory as UTF-8 BOM CSV."""
+        """Export filtered staff/user directory as UTF-8 BOM CSV (Manager/Admin only, formula-safe)."""
+        if not IsManagerOrAdmin().has_permission(request, self):
+            return Response({'detail': 'Only Managers and Administrators can export user directories.'}, status=status.HTTP_403_FORBIDDEN)
+
         qs = self.get_queryset()
         response = HttpResponse(content_type='text/csv; charset=utf-8')
         stamp = timezone.localtime(timezone.now()).strftime('%Y%m%d_%H%M')
@@ -358,6 +453,7 @@ class AdminUserViewSet(viewsets.ModelViewSet):
             'Primary Store', 'Additional Stores', 'Status', 'Orders', 'Deliveries',
             'Last Login', 'Joined',
         ])
+        exported = 0
         for u in qs.iterator(chunk_size=500):
             primary_name = u.store.name if u.store else ''
             extra_stores = ', '.join(
@@ -365,7 +461,7 @@ class AdminUserViewSet(viewsets.ModelViewSet):
             )
             last_login = timezone.localtime(u.last_login).strftime('%Y-%m-%d %H:%M') if u.last_login else ''
             joined = timezone.localtime(u.date_joined).strftime('%Y-%m-%d') if u.date_joined else ''
-            writer.writerow([
+            writer.writerow(sanitize_csv_row([
                 u.user_code,
                 u.name or '',
                 u.phone or '',
@@ -379,71 +475,123 @@ class AdminUserViewSet(viewsets.ModelViewSet):
                 getattr(u, '_deliveries_count', 0) or 0,
                 last_login,
                 joined,
-            ])
+            ]))
+            exported += 1
+
+        record_audit_log(
+            action='USER_EXPORT',
+            summary=f'Exported {exported} user account(s) to CSV',
+            request=request,
+            store=getattr(request.user, 'store', None),
+            target_model='User',
+            changes={'count': exported},
+        )
         return response
 
     def destroy(self, request, *args, **kwargs):
         if request.user.role not in PRIVILEGED_ADMIN_ROLES and not request.user.is_superuser:
             return Response({'detail': 'Only administrators can delete user accounts.'}, status=status.HTTP_403_FORBIDDEN)
-        
-        user = self.get_object()
-        if user.id == request.user.id:
-            return Response({'detail': 'Security restriction: You cannot delete your own admin account.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        if user.is_active and (user.is_superuser or user.role in PRIVILEGED_ADMIN_ROLES):
-            if not _has_other_active_admin(user.id):
-                return Response({'detail': 'Cannot delete or suspend the last active Admin/CEO account.'}, status=status.HTTP_400_BAD_REQUEST)
+        with transaction.atomic():
+            user = User.objects.select_for_update().get(pk=self.get_object().pk)
+            if user.id == request.user.id:
+                return Response({'detail': 'Security restriction: You cannot delete your own admin account.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        orders_count = Order.objects.filter(Q(user=user) | Q(cashier=user)).count()
-        deliveries_count = Delivery.objects.filter(rider__user=user).count() if hasattr(user, 'rider_profile') else 0
-        total_dependencies = orders_count + deliveries_count
+            user_tid = resolve_user_tenant_id(user)
+            if user.is_active and (user.is_superuser or user.role in PRIVILEGED_ADMIN_ROLES):
+                if not _has_other_active_admin(user.id, tenant_id=user_tid, lock=True):
+                    return Response({'detail': 'Cannot delete or suspend the last active Admin/CEO account.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        force_hard = request.query_params.get('force_hard') == 'true'
+            orders_count = Order.objects.filter(Q(user=user) | Q(cashier=user)).count()
+            deliveries_count = Delivery.objects.filter(rider__user=user).count() if hasattr(user, 'rider_profile') else 0
+            total_dependencies = orders_count + deliveries_count
 
-        if total_dependencies == 0 or force_hard:
+            force_hard = request.query_params.get('force_hard') == 'true'
             user_code = user.user_code
             user_name = user.name or user.phone
-            user.delete()
-            return Response({
-                'detail': f'User {user_code} ({user_name}) was permanently deleted from the system.',
-                'hard_deleted': True,
-                'user_code': user_code
-            }, status=status.HTTP_200_OK)
-        else:
-            # User has existing orders/deliveries: Soft Deactivate to preserve financial & audit history
-            user.is_active = False
-            user.save(update_fields=['is_active'])
-            return Response({
-                'detail': f'User {user.user_code} has {orders_count} orders and {deliveries_count} deliveries. To preserve financial audit trails, the account was deactivated & suspended.',
-                'hard_deleted': False,
-                'suspended': True,
-                'orders_count': orders_count,
-                'deliveries_count': deliveries_count,
-                'user_code': user.user_code
-            }, status=status.HTTP_200_OK)
+            user_store = user.store
+            user_id_str = str(user.id)
+
+            from users.authentication import revoke_user_sessions
+            revoke_user_sessions(user, revoke_store_devices=True, reason='user_deleted')
+
+            if total_dependencies == 0 or force_hard:
+                user.delete()
+                record_audit_log(
+                    action='USER_DELETE',
+                    summary=f'Permanently deleted user {user_code} ({user_name})',
+                    request=request,
+                    store=user_store,
+                    target_model='User',
+                    target_id=user_id_str,
+                    changes={'hard_deleted': True},
+                )
+                return Response({
+                    'detail': f'User {user_code} ({user_name}) was permanently deleted from the system.',
+                    'hard_deleted': True,
+                    'user_code': user_code
+                }, status=status.HTTP_200_OK)
+            else:
+                # User has existing orders/deliveries: Soft Deactivate to preserve financial & audit history
+                user.is_active = False
+                user.save(update_fields=['is_active'])
+                record_audit_log(
+                    action='USER_SUSPEND',
+                    summary=f'Soft-deactivated user {user_code} ({user_name}) due to {orders_count} orders / {deliveries_count} deliveries',
+                    request=request,
+                    store=user_store,
+                    target_model='User',
+                    target_id=user_id_str,
+                    changes={'hard_deleted': False, 'orders_count': orders_count, 'deliveries_count': deliveries_count},
+                )
+                return Response({
+                    'detail': f'User {user_code} has {orders_count} orders and {deliveries_count} deliveries. To preserve financial audit trails, the account was deactivated & suspended.',
+                    'hard_deleted': False,
+                    'suspended': True,
+                    'orders_count': orders_count,
+                    'deliveries_count': deliveries_count,
+                    'user_code': user_code
+                }, status=status.HTTP_200_OK)
 
     @action(detail=True, methods=['post'])
     def anonymize(self, request, pk=None):
         """GDPR / Privacy 'Right to be Forgotten': scrubs personal data while preserving financial ledger totals."""
         if request.user.role not in PRIVILEGED_ADMIN_ROLES and not request.user.is_superuser:
             return Response({'detail': 'Only administrators can anonymize user accounts.'}, status=status.HTTP_403_FORBIDDEN)
-        
-        user = self.get_object()
-        if user.id == request.user.id:
-            return Response({'detail': 'Security restriction: You cannot anonymize your own admin account.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        import uuid
-        random_suffix = uuid.uuid4().hex[:6]
-        user.name = f"Former Customer ({user.user_code})"
-        user.phone = f"+910000{random_suffix}"
-        user.email = None
-        user.is_active = False
-        user.set_unusable_password()
-        user.save()
+        with transaction.atomic():
+            user = User.objects.select_for_update().get(pk=self.get_object().pk)
+            if user.id == request.user.id:
+                return Response({'detail': 'Security restriction: You cannot anonymize your own admin account.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Delete physical delivery addresses
-        user.addresses.all().delete()
+            user_tid = resolve_user_tenant_id(user)
+            if user.is_active and (user.is_superuser or user.role in PRIVILEGED_ADMIN_ROLES):
+                if not _has_other_active_admin(user.id, tenant_id=user_tid, lock=True):
+                    return Response({'detail': 'Cannot anonymize the last active Admin/CEO account.'}, status=status.HTTP_400_BAD_REQUEST)
 
+            import uuid
+            random_suffix = uuid.uuid4().hex[:6]
+            user.name = f"Former Customer ({user.user_code})"
+            user.phone = f"+910000{random_suffix}"
+            user.email = None
+            user.is_active = False
+            user.set_unusable_password()
+            user.save()
+
+            # Delete physical delivery addresses
+            user.addresses.all().delete()
+
+        from users.authentication import revoke_user_sessions
+        revoke_user_sessions(user, revoke_store_devices=True, reason='user_anonymized')
+
+        record_audit_log(
+            action='USER_ANONYMIZE',
+            summary=f'Anonymized PII for {user.user_code}',
+            request=request,
+            store=user.store,
+            target_model='User',
+            target_id=str(user.id),
+        )
         return Response({
             'detail': f'Personal identifiable information (PII) for {user.user_code} was scrubbed and anonymized under privacy compliance.',
             'anonymized': True,
@@ -475,46 +623,74 @@ class AdminUserViewSet(viewsets.ModelViewSet):
         if not clean_ids:
             return Response({'detail': 'No valid user IDs provided.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        scoped_qs = self._base_scoped_queryset().filter(id__in=clean_ids)
+        from users.authentication import revoke_user_sessions
+        from saas.entitlements import check_can_create_staff
+
         processed = 0
         hard_deleted = 0
         suspended = 0
         activated = 0
         skipped = 0
 
-        for u in scoped_qs:
-            if u.id == request.user.id:
-                skipped += 1
-                continue
-
-            if action_type == 'delete':
-                if u.is_active and (u.is_superuser or u.role in PRIVILEGED_ADMIN_ROLES) and not _has_other_active_admin(u.id):
+        with transaction.atomic():
+            scoped_ids = list(self._base_scoped_queryset().filter(id__in=clean_ids).values_list('id', flat=True))
+            locked_users = list(User.objects.select_for_update().filter(id__in=scoped_ids).order_by('id'))
+            for u in locked_users:
+                if u.id == request.user.id:
                     skipped += 1
                     continue
-                orders_count = Order.objects.filter(Q(user=u) | Q(cashier=u)).count()
-                deliveries_count = Delivery.objects.filter(rider__user=u).count() if hasattr(u, 'rider_profile') else 0
-                if orders_count == 0 and deliveries_count == 0:
-                    u.delete()
-                    hard_deleted += 1
-                else:
+
+                u_tid = resolve_user_tenant_id(u)
+                if action_type == 'delete':
+                    if u.is_active and (u.is_superuser or u.role in PRIVILEGED_ADMIN_ROLES) and not _has_other_active_admin(u.id, tenant_id=u_tid, lock=True):
+                        skipped += 1
+                        continue
+                    revoke_user_sessions(u, revoke_store_devices=True, reason='bulk_delete')
+                    orders_count = Order.objects.filter(Q(user=u) | Q(cashier=u)).count()
+                    deliveries_count = Delivery.objects.filter(rider__user=u).count() if hasattr(u, 'rider_profile') else 0
+                    if orders_count == 0 and deliveries_count == 0:
+                        u.delete()
+                        hard_deleted += 1
+                    else:
+                        u.is_active = False
+                        u.save(update_fields=['is_active'])
+                        suspended += 1
+                    processed += 1
+                elif action_type == 'suspend':
+                    if u.is_active and (u.is_superuser or u.role in PRIVILEGED_ADMIN_ROLES) and not _has_other_active_admin(u.id, tenant_id=u_tid, lock=True):
+                        skipped += 1
+                        continue
                     u.is_active = False
                     u.save(update_fields=['is_active'])
+                    revoke_user_sessions(u, revoke_store_devices=True, reason='bulk_suspend')
                     suspended += 1
-                processed += 1
-            elif action_type == 'suspend':
-                if u.is_active and (u.is_superuser or u.role in PRIVILEGED_ADMIN_ROLES) and not _has_other_active_admin(u.id):
-                    skipped += 1
-                    continue
-                u.is_active = False
-                u.save(update_fields=['is_active'])
-                suspended += 1
-                processed += 1
-            elif action_type == 'activate':
-                u.is_active = True
-                u.save(update_fields=['is_active'])
-                activated += 1
-                processed += 1
+                    processed += 1
+                elif action_type == 'activate':
+                    if not u.is_active and u_tid:
+                        ok_staff, _ = check_can_create_staff(u_tid, u.role, exclude_user_id=u.id)
+                        if not ok_staff:
+                            skipped += 1
+                            continue
+                    u.is_active = True
+                    u.save(update_fields=['is_active'])
+                    activated += 1
+                    processed += 1
 
+        record_audit_log(
+            action='USER_BULK_ACTION',
+            summary=f'Bulk {action_type} on {processed} user account(s) (skipped {skipped})',
+            request=request,
+            store=getattr(request.user, 'store', None),
+            target_model='User',
+            changes={
+                'action': action_type,
+                'processed': processed,
+                'hard_deleted': hard_deleted,
+                'suspended': suspended,
+                'activated': activated,
+                'skipped': skipped,
+            },
+        )
         msg = f'Bulk action {action_type} completed on {processed} accounts.'
         if skipped:
             msg += f' {skipped} protected account(s) skipped.'
@@ -532,6 +708,29 @@ class AdminOrderViewSet(viewsets.ModelViewSet):
     permission_classes = [IsStaffOrAdmin]
     serializer_class = AdminOrderSerializer
     pagination_class = AdminPagination
+
+    def get_permissions(self):
+        if self.action in ('update', 'partial_update', 'destroy', 'partial_cancel_item', 'create'):
+            return [IsSupervisorOrManagerOrAdmin()]
+        return [IsStaffOrAdmin()]
+
+    def create(self, request, *args, **kwargs):
+        return Response(
+            {'error': 'Direct order creation is disabled. Use POS or Store checkout endpoints.'},
+            status=status.HTTP_405_METHOD_NOT_ALLOWED,
+        )
+
+    @staticmethod
+    def _strip_bill_qr_url(raw_text):
+        """Extract invoice/order identifier if cashier scanned a digital receipt QR URL."""
+        import re
+        s = str(raw_text or '').strip()
+        if not s:
+            return ''
+        m = re.search(r'/bill/([^/?#]+)', s, flags=re.IGNORECASE)
+        if m:
+            s = m.group(1).strip()
+        return s.lstrip('#').strip()
 
     def get_queryset(self):
         qs = Order.objects.all().select_related(
@@ -570,17 +769,29 @@ class AdminOrderViewSet(viewsets.ModelViewSet):
             elif st_type == 'DARK_STORE':
                 qs = qs.filter(order_type='ONLINE')
             
-        time_filter = self.request.query_params.get('filter') or self.request.query_params.get('period')
+        time_filter = (self.request.query_params.get('filter') or self.request.query_params.get('period') or '').strip().lower()
         start_date_str = self.request.query_params.get('start_date')
         end_date_str = self.request.query_params.get('end_date')
-        
-        search = self.request.query_params.get('search')
-        clean_search = str(search or '').strip().lstrip('#').strip()
 
-        # Date filtering: Preset filters (today, week, month) apply when not actively searching a specific order
-        # When searching by order ID/phone/invoice, preset filters are relaxed so older orders can be found immediately
-        apply_presets = bool(time_filter and not clean_search)
-        if apply_presets:
+        search = self.request.query_params.get('search') or self.request.query_params.get('q')
+        clean_search = self._strip_bill_qr_url(search)
+
+        # Custom date range applies explicitly whenever start_date/end_date are provided (fixing dead elif!)
+        if time_filter == 'custom' or start_date_str or end_date_str:
+            if start_date_str:
+                d = parse_indian_date(str(start_date_str).strip())
+                if d:
+                    dt = datetime.combine(d, time.min)
+                    s_dt = timezone.make_aware(dt) if timezone.is_naive(dt) else dt
+                    qs = qs.filter(created_at__gte=s_dt)
+            if end_date_str:
+                d = parse_indian_date(str(end_date_str).strip())
+                if d:
+                    dt = datetime.combine(d, time.max)
+                    e_dt = timezone.make_aware(dt) if timezone.is_naive(dt) else dt
+                    qs = qs.filter(created_at__lte=e_dt)
+        elif time_filter and not clean_search:
+            # Preset filters (today, week, month) apply when not actively searching a specific order
             local_now = timezone.localtime(timezone.now())
             if time_filter == 'today':
                 start_date = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -594,19 +805,6 @@ class AdminOrderViewSet(viewsets.ModelViewSet):
                 start_date = (local_now - timedelta(days=29)).replace(hour=0, minute=0, second=0, microsecond=0)
                 end_date = local_now.replace(hour=23, minute=59, second=59, microsecond=999999)
                 qs = qs.filter(created_at__gte=start_date, created_at__lte=end_date)
-        elif time_filter == 'custom':
-            if start_date_str:
-                d = parse_indian_date(start_date_str.strip())
-                if d:
-                    dt = datetime.combine(d, time.min)
-                    s_dt = timezone.make_aware(dt) if timezone.is_naive(dt) else dt
-                    qs = qs.filter(created_at__gte=s_dt)
-            if end_date_str:
-                d = parse_indian_date(end_date_str.strip())
-                if d:
-                    dt = datetime.combine(d, time.max)
-                    e_dt = timezone.make_aware(dt) if timezone.is_naive(dt) else dt
-                    qs = qs.filter(created_at__lte=e_dt)
 
         if clean_search:
             search_q = (
@@ -645,6 +843,25 @@ class AdminOrderViewSet(viewsets.ModelViewSet):
         status_param = self.request.query_params.get('status')
         if status_param and status_param != 'all':
             qs = qs.filter(status=status_param)
+        pm_param = (self.request.query_params.get('payment_method') or '').strip().upper()
+        if pm_param and pm_param != 'ALL':
+            if pm_param == 'SPLIT':
+                pm_param = 'MIXED'
+            qs = qs.filter(payment_method__iexact=pm_param)
+        counter_param = (self.request.query_params.get('counter_name') or '').strip()
+        if counter_param and counter_param.lower() != 'all':
+            qs = qs.filter(counter_name__iexact=counter_param)
+        cashier_param = (self.request.query_params.get('cashier_id') or '').strip()
+        if cashier_param.isdigit():
+            qs = qs.filter(cashier_id=int(cashier_param))
+        refund_param = (self.request.query_params.get('refund_status') or '').strip().upper()
+        if refund_param and refund_param != 'ALL':
+            qs = qs.filter(refund_status__iexact=refund_param)
+        offline_param = (self.request.query_params.get('synced_from_offline') or '').strip().lower()
+        if offline_param in ('true', '1', 'yes'):
+            qs = qs.filter(synced_from_offline=True)
+        elif offline_param in ('false', '0', 'no'):
+            qs = qs.filter(synced_from_offline=False)
         return qs
 
     def get_object(self):
@@ -711,12 +928,36 @@ class AdminOrderViewSet(viewsets.ModelViewSet):
             return self.get_paginated_response(serializer.data)
         return Response(serializer.data)
 
+    @staticmethod
+    def _restock_pos_item_with_batch(pos_item_id, qty_decimal):
+        from pos.models import PosItem, PosItemBatch
+        if not pos_item_id or qty_decimal <= Decimal('0'):
+            return
+        PosItem.objects.filter(id=pos_item_id).update(
+            stock_quantity=F('stock_quantity') + qty_decimal
+        )
+        today = timezone.localdate()
+        batch = (
+            PosItemBatch.objects.select_for_update()
+            .filter(pos_item_id=pos_item_id)
+            .filter(Q(expiry_date__isnull=True) | Q(expiry_date__gte=today))
+            .order_by('-created_at', '-id')
+            .first()
+        )
+        if batch:
+            batch.quantity = Decimal(str(batch.quantity or 0)) + qty_decimal
+            batch.save(update_fields=['quantity'])
+
     @transaction.atomic
     def perform_update(self, serializer):
-        order = self.get_object()
+        order = Order.objects.select_for_update().get(pk=self.get_object().pk)
         old_status = order.status
         new_status = serializer.validated_data.get('status', old_status)
-        
+
+        if old_status == 'CANCELLED' and new_status == 'CANCELLED':
+            serializer.save()
+            return
+
         # Save the updated order
         updated_order = serializer.save()
 
@@ -730,7 +971,7 @@ class AdminOrderViewSet(viewsets.ModelViewSet):
                     item.save(update_fields=['picked_quantity'])
                 if item.product_id:
                     handle_pick_adjustment(item.product, item.quantity, store=updated_order.store, reference_id=f'MANUAL_PICK_{updated_order.order_id}')
-        
+
         # Always synchronize PickTask when status advances
         if new_status in ['PACKING', 'OUT_FOR_DELIVERY', 'DELIVERED', 'COMPLETED']:
             if hasattr(updated_order, 'pick_task') and updated_order.pick_task.status not in ['COMPLETED', 'CANCELLED']:
@@ -756,53 +997,58 @@ class AdminOrderViewSet(viewsets.ModelViewSet):
                                 pkg.delivery.delivered_at = timezone.now()
                             pkg.delivery.save()
 
-        # If admin cancels the order
+        # If admin cancels the order: reverse stock (minus already returned qty), Pay Later, loyalty, gift & open shift
         if old_status != 'CANCELLED' and new_status == 'CANCELLED':
+            already_returned_map = dict(
+                CustomerReturnExchange.objects.filter(order=updated_order)
+                .values('order_item_id')
+                .annotate(ret_q=Sum('quantity'))
+                .values_list('order_item_id', 'ret_q')
+            )
+
             if old_status in ['PENDING', 'PAYMENT_PENDING', 'CONFIRMED']:
-                # It was just reserved, release the reservation
                 from inventory.services import release_stock
-                for item in updated_order.items.all():
+                for item in updated_order.items.filter(is_cancelled=False):
+                    rem_qty = max(
+                        Decimal('0'),
+                        Decimal(str(item.quantity or 0)) - Decimal(str(already_returned_map.get(item.id) or 0)),
+                    )
+                    if rem_qty <= Decimal('0'):
+                        continue
                     if item.product_id:
-                        release_stock(item.product, item.quantity, store=updated_order.store, reference_id=f'MANUAL_CANCEL_{updated_order.order_id}')
+                        release_stock(item.product, rem_qty, store=updated_order.store, reference_id=f'MANUAL_CANCEL_{updated_order.order_id}')
                     elif item.pos_item_id:
-                        from pos.models import PosItem
-                        PosItem.objects.filter(id=item.pos_item_id).update(stock_quantity=F('stock_quantity') + Decimal(str(item.quantity or 0)))
+                        self._restock_pos_item_with_batch(item.pos_item_id, rem_qty)
             else:
-                # Stock was already picked, so we create a ReturnTask for the STORE staff to put away
                 from orders.models import ReturnTask, ReturnTaskItem
-                
                 task, _ = ReturnTask.objects.get_or_create(
                     order=updated_order,
                     defaults={'store': updated_order.store, 'status': 'PENDING'}
                 )
-                
                 has_items = False
-                for item in updated_order.items.all():
-                    qty_to_return = item.picked_quantity if item.picked_quantity is not None else item.quantity
-                    if qty_to_return > 0:
+                for item in updated_order.items.filter(is_cancelled=False):
+                    base_qty = Decimal(str(item.picked_quantity if item.picked_quantity is not None else item.quantity or 0))
+                    rem_qty = max(Decimal('0'), base_qty - Decimal(str(already_returned_map.get(item.id) or 0)))
+                    if rem_qty > Decimal('0'):
                         if item.product_id:
                             ReturnTaskItem.objects.get_or_create(
                                 task=task,
                                 product=item.product,
-                                defaults={'quantity_to_return': qty_to_return, 'quantity_returned': 0}
+                                defaults={'quantity_to_return': rem_qty, 'quantity_returned': 0}
                             )
                             has_items = True
                         elif item.pos_item_id:
-                            from pos.models import PosItem
-                            PosItem.objects.filter(id=item.pos_item_id).update(stock_quantity=F('stock_quantity') + Decimal(str(qty_to_return)))
-                
+                            self._restock_pos_item_with_batch(item.pos_item_id, rem_qty)
                 if not has_items and task.status == 'PENDING':
                     task.status = 'COMPLETED'
                     task.save(update_fields=['status'])
-                    
-                # If this order was already assigned to a rider, cancel the delivery
+
                 for pkg in updated_order.packages.all():
                     if hasattr(pkg, 'delivery') and pkg.delivery:
                         if pkg.delivery.status not in ['DELIVERED', 'FAILED']:
                             pkg.delivery.status = 'FAILED'
                             pkg.delivery.save()
-                        
-            # Also cancel PickTask if it was still active
+
             if hasattr(updated_order, 'pick_task') and updated_order.pick_task.status not in ['COMPLETED', 'CANCELLED']:
                 updated_order.pick_task.status = 'CANCELLED'
                 updated_order.pick_task.save()
@@ -810,64 +1056,218 @@ class AdminOrderViewSet(viewsets.ModelViewSet):
                 pkg.staging_bin_barcode = None
                 pkg.save()
 
+            # Reverse Pay Later DEBIT ledger & reduce customer total_due if any
+            try:
+                from orders.models import PosCustomer
+                debits = list(PayLaterLedger.objects.select_for_update().filter(order=updated_order, type='DEBIT'))
+                already_reversed = PayLaterLedger.objects.filter(
+                    order=updated_order, type='CREDIT', notes__icontains='Order Void/Cancel'
+                ).exists()
+                if debits and not already_reversed:
+                    for deb in debits:
+                        cust = PosCustomer.objects.select_for_update().filter(id=deb.customer_id).first()
+                        if cust:
+                            rev_amt = Decimal(str(deb.amount or 0))
+                            PayLaterLedger.objects.create(
+                                customer=cust,
+                                order=updated_order,
+                                type='CREDIT',
+                                amount=rev_amt,
+                                notes=f'Order Void/Cancel Reversal ({updated_order.invoice_number or updated_order.order_id})',
+                                created_by=self.request.user,
+                            )
+                            cust.total_due = max(Decimal('0.00'), Decimal(str(cust.total_due or 0)) - rev_amt)
+                            cust.save(update_fields=['total_due'])
+            except Exception:
+                pass
+
+            # Reverse loyalty redemption & spend if applied on this order
+            try:
+                from orders.models import PosCustomer
+                redemptions = list(PosLoyaltyRedemption.objects.select_for_update().filter(order=updated_order, status='APPLIED'))
+                for red in redemptions:
+                    red.status = 'REVERSED'
+                    red.save(update_fields=['status'])
+                    cust = PosCustomer.objects.select_for_update().filter(id=red.customer_id).first()
+                    if cust:
+                        cust.loyalty_spend = max(Decimal('0.00'), Decimal(str(cust.loyalty_spend or 0)) - Decimal(str(updated_order.total_amount or 0)))
+                        cust.save(update_fields=['loyalty_spend'])
+            except Exception:
+                pass
+
+            # Decrement gift campaign usage counter if a free gift was granted
+            try:
+                if getattr(updated_order, 'gift_campaign_id', None):
+                    PromotionalGiftCampaign.objects.filter(
+                        id=updated_order.gift_campaign_id, times_redeemed__gt=0
+                    ).update(times_redeemed=F('times_redeemed') - 1)
+            except Exception:
+                pass
+
+            # Reverse same-day open POSShift drawer totals for voided POS bills
+            try:
+                if updated_order.order_type == 'OFFLINE' and updated_order.store_id:
+                    from orders.models import POSShift, OrderPayment
+                    open_shift = (
+                        POSShift.objects.select_for_update()
+                        .filter(store_id=updated_order.store_id, status='OPEN', opening_time__lte=updated_order.created_at)
+                        .order_by('-opening_time')
+                        .first()
+                    )
+                    if open_shift:
+                        payments = list(OrderPayment.objects.filter(order=updated_order))
+                        cash_rev = Decimal('0.00')
+                        upi_rev = Decimal('0.00')
+                        card_rev = Decimal('0.00')
+                        if payments:
+                            for p in payments:
+                                pm = str(p.payment_method or '').upper()
+                                amt = Decimal(str(p.amount or 0))
+                                if pm in ('CASH', 'COD'):
+                                    cash_rev += amt
+                                elif pm in ('UPI', 'ONLINE'):
+                                    upi_rev += amt
+                                elif pm in ('CARD',):
+                                    card_rev += amt
+                        else:
+                            pm = str(updated_order.payment_method or '').upper()
+                            amt = Decimal(str(updated_order.total_amount or 0))
+                            if pm in ('CASH', 'COD'):
+                                cash_rev = amt
+                            elif pm in ('UPI', 'ONLINE'):
+                                upi_rev = amt
+                            elif pm == 'CARD':
+                                card_rev = amt
+                        open_shift.cash_sales_total = max(Decimal('0.00'), Decimal(str(open_shift.cash_sales_total or 0)) - cash_rev)
+                        open_shift.upi_sales_total = max(Decimal('0.00'), Decimal(str(open_shift.upi_sales_total or 0)) - upi_rev)
+                        open_shift.card_sales_total = max(Decimal('0.00'), Decimal(str(open_shift.card_sales_total or 0)) - card_rev)
+                        open_shift.expected_cash_in_drawer = max(Decimal('0.00'), Decimal(str(open_shift.expected_cash_in_drawer or 0)) - cash_rev)
+                        open_shift.save(update_fields=['cash_sales_total', 'upi_sales_total', 'card_sales_total', 'expected_cash_in_drawer'])
+            except Exception:
+                pass
+
+            record_audit_log(
+                action='ORDER_CANCEL',
+                summary=f'Cancelled order {updated_order.invoice_number or updated_order.order_id} (₹{updated_order.total_amount})',
+                request=self.request,
+                store=updated_order.store,
+                target_model='Order',
+                target_id=str(updated_order.id),
+                changes={'old_status': old_status, 'new_status': new_status, 'total_amount': float(updated_order.total_amount or 0)},
+            )
+        elif old_status != new_status:
+            record_audit_log(
+                action='ORDER_STATUS_UPDATE',
+                summary=f'Updated order {updated_order.invoice_number or updated_order.order_id} from {old_status} to {new_status}',
+                request=self.request,
+                store=updated_order.store,
+                target_model='Order',
+                target_id=str(updated_order.id),
+                changes={'old_status': old_status, 'new_status': new_status},
+            )
+
     @action(detail=True, methods=['post'])
     @transaction.atomic
     def partial_cancel_item(self, request, pk=None):
-        order = self.get_object()
+        order = Order.objects.select_for_update().get(pk=self.get_object().pk)
         if order.status == 'CANCELLED':
             return Response({'error': 'Order is already cancelled.'}, status=status.HTTP_400_BAD_REQUEST)
         item_id = request.data.get('item_id')
-        
+
         try:
-            item = order.items.get(id=item_id)
+            item = order.items.select_for_update().get(id=item_id)
         except OrderItem.DoesNotExist:
             return Response({'error': 'Item not found in order'}, status=status.HTTP_404_NOT_FOUND)
-            
+
         if getattr(item, 'is_cancelled', False):
             return Response({'error': 'Item is already cancelled'}, status=status.HTTP_400_BAD_REQUEST)
-            
-        qty_to_cancel = item.picked_quantity if item.picked_quantity is not None else item.quantity
-        cancel_amount = item.price * qty_to_cancel
-        
-        order.total_amount = order.total_amount - cancel_amount
-        if order.total_amount < 0: order.total_amount = 0
-        order.refund_amount = order.refund_amount + cancel_amount
-        
+
+        already_ret = CustomerReturnExchange.objects.filter(
+            order=order, order_item=item
+        ).aggregate(s=Sum('quantity'))['s'] or Decimal('0')
+        raw_qty = Decimal(str(item.picked_quantity if item.picked_quantity is not None else item.quantity or 0))
+        qty_to_cancel = max(Decimal('0'), raw_qty - Decimal(str(already_ret)))
+        if qty_to_cancel <= Decimal('0'):
+            return Response({'error': 'This item has already been fully returned.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        # Deduct proportional bill-level discount so refund matches net collected price (CGST Act Sec 15(3))
+        line_gross = (Decimal(str(item.price or 0)) * qty_to_cancel).quantize(Decimal('0.01'))
+        active_gross = sum(
+            (Decimal(str(it.price or 0)) * Decimal(str(it.quantity or 0)) for it in order.items.filter(is_cancelled=False) if not getattr(it, 'is_free_gift', False)),
+            Decimal('0.00'),
+        )
+        bill_disc = Decimal(str(order.discount_amount or 0))
+        prop_disc = Decimal('0.00')
+        if active_gross > Decimal('0.00') and bill_disc > Decimal('0.00') and not getattr(item, 'is_free_gift', False):
+            prop_disc = min(line_gross, (bill_disc * (line_gross / active_gross)).quantize(Decimal('0.01')))
+        cancel_amount = max(Decimal('0.00'), (line_gross - prop_disc).quantize(Decimal('0.01')))
+
+        order.total_amount = max(Decimal('0.00'), Decimal(str(order.total_amount or 0)) - cancel_amount)
+        order.refund_amount = Decimal(str(order.refund_amount or 0)) + cancel_amount
+
         # Properly handle inventory release based on order status
         if order.status in ['PENDING', 'PAYMENT_PENDING', 'CONFIRMED']:
             if item.product_id:
                 from inventory.services import release_stock
-                release_stock(item.product, item.quantity, store=order.store)
+                release_stock(item.product, qty_to_cancel, store=order.store)
             elif item.pos_item_id:
-                from pos.models import PosItem
-                PosItem.objects.filter(id=item.pos_item_id).update(stock_quantity=F('stock_quantity') + Decimal(str(item.quantity or 0)))
+                self._restock_pos_item_with_batch(item.pos_item_id, qty_to_cancel)
         elif order.status in ['PACKING', 'PACKED', 'OUT_FOR_DELIVERY', 'DELIVERED', 'COMPLETED']:
             from orders.models import ReturnTask, ReturnTaskItem
-            qty_to_return = item.picked_quantity if item.picked_quantity is not None else item.quantity
-            if qty_to_return > 0:
-                if item.product_id:
-                    task, _ = ReturnTask.objects.get_or_create(
-                        order=order,
-                        defaults={'store': order.store, 'status': 'PENDING'}
-                    )
-                    if task.status == 'COMPLETED':
-                        task.status = 'PENDING'
-                        task.save(update_fields=['status'])
-                    task_item, _ = ReturnTaskItem.objects.get_or_create(
-                        task=task,
-                        product=item.product,
-                        defaults={'quantity_to_return': 0, 'quantity_returned': 0}
-                    )
-                    task_item.quantity_to_return += qty_to_return
-                    task_item.save()
-                elif item.pos_item_id:
-                    from pos.models import PosItem
-                    PosItem.objects.filter(id=item.pos_item_id).update(stock_quantity=F('stock_quantity') + Decimal(str(qty_to_return)))
-        
+            if item.product_id:
+                task, _ = ReturnTask.objects.get_or_create(
+                    order=order,
+                    defaults={'store': order.store, 'status': 'PENDING'}
+                )
+                if task.status == 'COMPLETED':
+                    task.status = 'PENDING'
+                    task.save(update_fields=['status'])
+                task_item, _ = ReturnTaskItem.objects.get_or_create(
+                    task=task,
+                    product=item.product,
+                    defaults={'quantity_to_return': 0, 'quantity_returned': 0}
+                )
+                task_item.quantity_to_return += qty_to_cancel
+                task_item.save()
+            elif item.pos_item_id:
+                self._restock_pos_item_with_batch(item.pos_item_id, qty_to_cancel)
+
+        # If paid via Pay Later, credit back the cancelled net amount to customer's Pay Later account
+        try:
+            from orders.models import PosCustomer
+            deb = PayLaterLedger.objects.select_for_update().filter(order=order, type='DEBIT').first()
+            if deb and cancel_amount > Decimal('0.00'):
+                cust = PosCustomer.objects.select_for_update().filter(id=deb.customer_id).first()
+                if cust:
+                    credit_amt = min(cancel_amount, Decimal(str(cust.total_due or 0)))
+                    if credit_amt > Decimal('0.00'):
+                        PayLaterLedger.objects.create(
+                            customer=cust,
+                            order=order,
+                            type='CREDIT',
+                            amount=credit_amt,
+                            notes=f'Partial Cancel Credit: {item.product_name} ({order.invoice_number or order.order_id})',
+                            created_by=request.user,
+                        )
+                        cust.total_due = max(Decimal('0.00'), Decimal(str(cust.total_due or 0)) - credit_amt)
+                        cust.save(update_fields=['total_due'])
+        except Exception:
+            pass
+
         item.is_cancelled = True
-        item.save()
-        order.save()
-        
+        item.save(update_fields=['is_cancelled'])
+        order.save(update_fields=['total_amount', 'refund_amount'])
+
+        record_audit_log(
+            action='ORDER_PARTIAL_CANCEL',
+            summary=f'Cancelled item "{item.product_name}" (qty {qty_to_cancel}, ₹{cancel_amount}) on {order.invoice_number or order.order_id}',
+            request=request,
+            store=order.store,
+            target_model='Order',
+            target_id=str(order.id),
+            changes={'item_id': item.id, 'qty': float(qty_to_cancel), 'refund_amount': float(cancel_amount)},
+        )
+
         serializer = self.get_serializer(order)
         return Response(serializer.data)
 
@@ -972,6 +1372,18 @@ class AdminCouponViewSet(viewsets.ModelViewSet):
         store = Store.objects.filter(id=sid).first() if sid else None
         serializer.save(store=store, tenant=store.tenant if store else resolve_create_tenant(self.request))
 
+    def perform_update(self, serializer):
+        from rest_framework.exceptions import PermissionDenied
+        if serializer.instance.store_id is None and not is_global_admin(self.request.user):
+            raise PermissionDenied('Only Admin/CEO can modify global coupons.')
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        from rest_framework.exceptions import PermissionDenied
+        if instance.store_id is None and not is_global_admin(self.request.user):
+            raise PermissionDenied('Only Admin/CEO can delete global coupons.')
+        instance.delete()
+
 
 class AdminPosDiscountTierViewSet(viewsets.ModelViewSet):
     permission_classes = [IsCentralCatalogManagerOrReadOnly]
@@ -999,6 +1411,18 @@ class AdminPosDiscountTierViewSet(viewsets.ModelViewSet):
             raise PermissionDenied(detail=err.data.get('error', 'Unauthorized store access.'))
         store = Store.objects.filter(id=sid).first() if sid else None
         serializer.save(store=store, tenant=store.tenant if store else resolve_create_tenant(self.request))
+
+    def perform_update(self, serializer):
+        from rest_framework.exceptions import PermissionDenied
+        if serializer.instance.store_id is None and not is_global_admin(self.request.user):
+            raise PermissionDenied('Only Admin/CEO can modify global coupons.')
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        from rest_framework.exceptions import PermissionDenied
+        if instance.store_id is None and not is_global_admin(self.request.user):
+            raise PermissionDenied('Only Admin/CEO can delete global coupons.')
+        instance.delete()
 
     def perform_update(self, serializer):
         from rest_framework.exceptions import PermissionDenied
@@ -1086,10 +1510,12 @@ class AdminPosLoyaltyRedemptionViewSet(viewsets.ReadOnlyModelViewSet):
 
     def get_queryset(self):
         from rest_framework.exceptions import PermissionDenied
+        from core.utils.tenant_scope import filter_queryset_by_tenant
         sid, err = resolve_authorized_store_id(self.request, allow_global_for_admin=True)
         if err:
             raise PermissionDenied(detail=err.data.get('error', 'Unauthorized store access.'))
         qs = PosLoyaltyRedemption.objects.select_related('customer', 'order', 'milestone').order_by('-created_at')
+        qs = filter_queryset_by_tenant(qs, self.request, field='order__store__tenant_id')
         if sid:
             qs = qs.filter(order__store_id=sid)
             from warehouse.models import Store as WhStore
@@ -1148,16 +1574,25 @@ class AdminPromotionalGiftCampaignViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         from rest_framework.exceptions import PermissionDenied
+        from core.utils.tenant_scope import filter_queryset_by_tenant
         sid, err = resolve_authorized_store_id(self.request, allow_global_for_admin=True)
         if err:
             raise PermissionDenied(detail=err.data.get('error', 'Unauthorized store access.'))
-        qs = PromotionalGiftCampaign.objects.select_related('gift_product', 'store').order_by('-priority', '-id')
+        qs = PromotionalGiftCampaign.objects.select_related('gift_product', 'store').annotate(
+            _total_gift_cost=Coalesce(
+                Sum('orders__gift_cost_total', filter=~Q(orders__status='CANCELLED')),
+                Value(Decimal('0.00')),
+                output_field=DecimalField(max_digits=14, decimal_places=2),
+            )
+        ).order_by('-priority', '-id')
+        qs = filter_queryset_by_tenant(qs, self.request)
         if sid:
             qs = qs.filter(Q(store_id=sid) | Q(store__isnull=True))
         return qs
 
     def perform_create(self, serializer):
         from rest_framework.exceptions import PermissionDenied
+        from core.utils.tenant_scope import resolve_create_tenant
         sid, err = resolve_authorized_store_id(self.request, allow_global_for_admin=True)
         if err:
             raise PermissionDenied(detail=err.data.get('error', 'Unauthorized store access.'))
@@ -1174,7 +1609,10 @@ class AdminPromotionalGiftCampaignViewSet(viewsets.ModelViewSet):
             store = Store.objects.filter(id=target_sid).first() if target_sid else None
             if store and not is_global_admin(self.request.user) and target_sid != sid:
                 raise PermissionDenied('Managers can only create gift campaigns for their assigned store.')
-        serializer.save(store=store)
+        save_kwargs = {'store': store}
+        if hasattr(PromotionalGiftCampaign, 'tenant'):
+            save_kwargs['tenant'] = store.tenant if store else resolve_create_tenant(self.request)
+        serializer.save(**save_kwargs)
 
     def perform_update(self, serializer):
         from rest_framework.exceptions import PermissionDenied

@@ -183,6 +183,9 @@ class CouponViewSet(viewsets.ReadOnlyModelViewSet):
             django_models.Q(valid_from__isnull=True) | django_models.Q(valid_from__lte=now)
         ).filter(
             django_models.Q(valid_to__isnull=True) | django_models.Q(valid_to__gte=now)
-        ).filter(django_models.Q(store_id=store_obj.id) | django_models.Q(store__isnull=True))
+        ).filter(
+            django_models.Q(store_id=store_obj.id)
+            | django_models.Q(store__isnull=True, tenant_id=store_obj.tenant_id)
+        )
             
         return qs.order_by('-id')

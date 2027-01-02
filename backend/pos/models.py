@@ -85,15 +85,16 @@ class PosItem(models.Model):
         ]
 
     @classmethod
-    def generate_pos_barcode(cls, store_id=None, _retry=0):
-        """Generate a unique 13-digit in-store EAN-13 barcode with prefix '21' for POS items."""
+    def generate_pos_barcode(cls, store_id=None, is_loose=False, _retry=0):
+        """Generate a unique 13-digit in-store EAN-13 barcode (prefix '23' for loose items, '22' for packaged POS items; avoids GS1 scale prefix '20'/'21')."""
         if _retry >= 10:
             raise RuntimeError('Could not generate a unique POS barcode after 10 attempts')
         import random
         import time
+        prefix = '23' if is_loose else '22'
         t_part = int(time.time()) % 10000000
         r_part = random.randint(100, 999)
-        base = f"21{t_part:07d}{r_part:03d}"
+        base = f"{prefix}{t_part:07d}{r_part:03d}"
         checksum = 0
         for i, digit in enumerate(base):
             n = int(digit)
@@ -104,20 +105,24 @@ class PosItem(models.Model):
         if store_id:
             qs = qs.filter(store_id=store_id)
         if qs.exists():
-            return cls.generate_pos_barcode(store_id=store_id, _retry=_retry + 1)
+            return cls.generate_pos_barcode(store_id=store_id, is_loose=is_loose, _retry=_retry + 1)
         return candidate
 
     def save(self, *args, **kwargs):
         if self.barcode:
             self.barcode = str(self.barcode).strip()
         if not self.barcode:
-            self.barcode = self.generate_pos_barcode(store_id=self.store_id)
+            self.barcode = self.generate_pos_barcode(store_id=self.store_id, is_loose=bool(self.is_loose_item))
         if not (self.sku or '').strip():
             self.sku = self.barcode
         else:
             self.sku = str(self.sku).strip()
-        if not self.mrp or self.mrp < self.selling_price:
+        if not self.mrp or self.mrp <= Decimal('0.00'):
             self.mrp = self.selling_price
+        elif self.selling_price and self.selling_price > self.mrp:
+            raise ValueError(
+                f"Selling price (₹{self.selling_price}) cannot exceed printed MRP (₹{self.mrp}) — Legal Metrology compliance."
+            )
         super().save(*args, **kwargs)
 
     def __str__(self):

@@ -129,7 +129,8 @@ def _confirm_order_payment(order_id, razorpay_payment_id=None):
 
 def _resolve_coupon_discount(coupon_code, store, subtotal):
     """
-    Validate and compute coupon discount for `store` and `subtotal`.
+    Validate and compute tenant-isolated coupon discount for `store` and `subtotal`.
+    Clamps calculated discount to `subtotal`.
     Returns `(discount_amount: Decimal, coupon_obj_or_None, error_message_or_None)`.
     """
     from ..models import Coupon
@@ -137,17 +138,24 @@ def _resolve_coupon_discount(coupon_code, store, subtotal):
     clean_code = str(coupon_code or '').strip()
     if not clean_code:
         return Decimal('0.00'), None, None
-    qs = Coupon.objects.filter(Q(store=store) | Q(store__isnull=True), code__iexact=clean_code).order_by('-store_id')
-    coupon = qs.first()
+    qs = Coupon.objects.filter(code__iexact=clean_code)
+    if store is not None:
+        qs = qs.filter(Q(store=store) | Q(store__isnull=True, tenant_id=store.tenant_id))
+    else:
+        qs = qs.filter(store__isnull=True)
+    coupon = qs.order_by('-store_id').first()
     if not coupon:
         return Decimal('0.00'), None, f"Coupon '{clean_code}' is invalid or not applicable for this store."
     if not coupon.is_valid():
-        return Decimal('0.00'), None, f"Coupon '{clean_code}' has expired or is inactive."
-    if Decimal(str(subtotal)) < Decimal(str(coupon.min_order_amount or 0)):
+        return Decimal('0.00'), None, f"Coupon '{coupon.code}' has expired or is inactive."
+    sub_dec = Decimal(str(subtotal or '0.00'))
+    if sub_dec < Decimal(str(coupon.min_order_amount or 0)):
         return Decimal('0.00'), None, f"Minimum order of ₹{coupon.min_order_amount} is required for coupon '{coupon.code}'."
     if coupon.discount_type == 'PERCENTAGE':
-        calc = (Decimal(str(subtotal)) * Decimal(str(coupon.discount_value))) / Decimal('100')
+        calc = (sub_dec * Decimal(str(coupon.discount_value))) / Decimal('100')
         if coupon.max_discount_amount:
             calc = min(calc, Decimal(str(coupon.max_discount_amount)))
-        return calc.quantize(Decimal('0.01')), coupon, None
-    return Decimal(str(coupon.discount_value)).quantize(Decimal('0.01')), coupon, None
+    else:
+        calc = Decimal(str(coupon.discount_value))
+    calc = max(Decimal('0.00'), min(sub_dec, calc)).quantize(Decimal('0.01'))
+    return calc, coupon, None

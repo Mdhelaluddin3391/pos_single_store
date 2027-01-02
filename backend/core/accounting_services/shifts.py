@@ -56,7 +56,7 @@ def sync_store_expense_to_shift(expense, user=None):
     tag = f"[EXP#{expense.id}]"
     existing_tx = ShiftTransaction.objects.filter(shift__store=expense.store, reason__contains=tag).first()
 
-    if expense.payment_status != 'PAID' or expense.payment_mode != 'CASH_DRAWER':
+    if expense.payment_status not in ('PAID', 'PARTIAL') or expense.payment_mode != 'CASH_DRAWER':
         if existing_tx and existing_tx.shift.status == 'OPEN':
             existing_tx.delete()
         return None
@@ -182,3 +182,66 @@ def remove_transfer_shift_tx(transfer):
         shift__status='OPEN',
         reason__contains=tag,
     ).delete()
+
+
+def sync_transport_expense_to_shift(transport_exp, user=None):
+    """Sync today's CASH/PETTY_CASH inbound freight expense to the active open POS shift."""
+    from orders.models import ShiftTransaction
+
+    if not transport_exp or not transport_exp.store_id:
+        return None
+    tag = f"[FRT#{transport_exp.id}]"
+    existing_tx = ShiftTransaction.objects.filter(shift__store=transport_exp.store, reason__contains=tag).first()
+    pmode = str(getattr(transport_exp, 'payment_mode', '') or '').upper()
+    amt = Decimal(str(transport_exp.amount or 0)).quantize(Decimal('0.01'))
+    if pmode not in ('CASH', 'CASH_DRAWER') or amt <= Decimal('0.00'):
+        if existing_tx and existing_tx.shift.status == 'OPEN':
+            existing_tx.delete()
+        return None
+    reason = f"{tag} Inbound Freight ({transport_exp.vehicle_type or 'Transport'})"[:254]
+    if existing_tx:
+        if existing_tx.shift.status == 'OPEN':
+            existing_tx.amount = amt
+            existing_tx.reason = reason
+            existing_tx.save(update_fields=['amount', 'reason'])
+        return existing_tx
+    if transport_exp.trip_date != timezone.localtime(timezone.now()).date():
+        return None
+    return record_shift_cash_movement(
+        store=transport_exp.store,
+        amount=amt,
+        tx_type='CASH_OUT',
+        reason=reason,
+        user=user,
+    )
+
+
+def remove_transport_shift_tx(transport_exp):
+    if not transport_exp or not transport_exp.store_id:
+        return
+    from orders.models import ShiftTransaction
+    ShiftTransaction.objects.filter(
+        shift__store=transport_exp.store,
+        shift__status='OPEN',
+        reason__contains=f"[FRT#{transport_exp.id}]",
+    ).delete()
+
+
+def sync_distributor_payment_to_shift(invoice, paid_delta, payment_method, user=None):
+    """Record a today's cash supplier payment onto the active open POS shift drawer."""
+    if not invoice or not invoice.store_id:
+        return None
+    if str(payment_method or '').upper() not in ('CASH', 'CASH_DRAWER'):
+        return None
+    amt = Decimal(str(paid_delta or 0)).quantize(Decimal('0.01'))
+    if amt <= Decimal('0.00'):
+        return None
+    v_name = invoice.vendor.name if getattr(invoice, 'vendor_id', None) else 'Supplier'
+    reason = f"[DINV#{invoice.id}] Supplier Payment {invoice.invoice_number} ({v_name})"[:254]
+    return record_shift_cash_movement(
+        store=invoice.store,
+        amount=amt,
+        tx_type='CASH_OUT',
+        reason=reason,
+        user=user,
+    )

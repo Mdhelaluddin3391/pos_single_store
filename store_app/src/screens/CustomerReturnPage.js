@@ -17,9 +17,12 @@ export default function CustomerReturnPage({ navigation }) {
   const [barcodeInput, setBarcodeInput] = useState('');
   const [isBarcodeVerified, setIsBarcodeVerified] = useState(false);
   const [itemCondition, setItemCondition] = useState(null); // 'GOOD' or 'DAMAGED'
+  const [returnQty, setReturnQty] = useState(1);
+  const [processing, setProcessing] = useState(false);
   
   const searchRef = useRef(null);
   const barcodeRef = useRef(null);
+  const processingRef = useRef(false);
   const showToast = useToastStore(state => state.showToast);
 
   const handleSearch = async (scannedBarcode) => {
@@ -85,36 +88,30 @@ export default function CustomerReturnPage({ navigation }) {
     showToast('Item barcode/SKU verified', 'success');
   };
 
-  const processAction = async (action) => {
-    if (!selectedItem) return;
-    if (!isBarcodeVerified) {
-      showToast('Please scan and verify item barcode first', 'error');
-      return;
-    }
-    if (!itemCondition) {
-      showToast('Please select item condition first', 'error');
-      return;
-    }
-    
+  const executeReturnAction = async (action) => {
+    if (!selectedItem || processingRef.current) return;
+    processingRef.current = true;
+    setProcessing(true);
+    const qtyToProcess = Math.max(1, parseInt(returnQty, 10) || 1);
     try {
       const res = await api.post('/orders/customer_returns/process/', {
         order_id: orderData.order_id,
         item_id: selectedItem.id,
         action: action,
-        condition: itemCondition
+        condition: itemCondition,
+        quantity: qtyToProcess,
       });
       
       playScanBeep();
-      showToast(res.data.message, 'success');  // FIX: args were swapped
+      showToast(res.data.message, 'success');
       
-      // Update local state to show it's processed
       setOrderData(prev => {
         if (!prev || !Array.isArray(prev.items)) return prev;
         return {
           ...prev,
           items: prev.items.map(i => {
             if (i.id === selectedItem.id) {
-              const nextProcessed = (parseInt(i.quantity_already_processed, 10) || 0) + 1;
+              const nextProcessed = (parseInt(i.quantity_already_processed, 10) || 0) + qtyToProcess;
               const totalPurchased = parseInt(i.quantity_purchased, 10) || 0;
               return {
                 ...i,
@@ -129,11 +126,38 @@ export default function CustomerReturnPage({ navigation }) {
       setSelectedItem(null);
       setIsBarcodeVerified(false);
       setItemCondition(null);
+      setReturnQty(1);
       
     } catch (e) {
       playScanError();
-      showToast(e.response?.data?.error || `Failed to process ${action}`, 'error');  // FIX: args were swapped
+      showToast(e.response?.data?.error || `Failed to process ${action}`, 'error');
+    } finally {
+      processingRef.current = false;
+      setProcessing(false);
     }
+  };
+
+  const processAction = (action) => {
+    if (!selectedItem || processingRef.current) return;
+    if (!isBarcodeVerified) {
+      showToast('Please scan and verify item barcode first', 'error');
+      return;
+    }
+    if (!itemCondition) {
+      showToast('Please select item condition first', 'error');
+      return;
+    }
+    const qtyToProcess = Math.max(1, parseInt(returnQty, 10) || 1);
+    const totalRefund = (Number(selectedItem.price_paid_per_unit || 0) * qtyToProcess).toFixed(2);
+    const actionLabel = action === 'RETURN' ? `Refund ₹${totalRefund}` : 'Exchange Item';
+    Alert.alert(
+      `Confirm ${action === 'RETURN' ? 'Customer Refund' : 'Item Exchange'}`,
+      `${selectedItem.product_name}\nQuantity: ${qtyToProcess}\nCondition: ${itemCondition}\nAction: ${actionLabel}`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Confirm', style: action === 'RETURN' ? 'destructive' : 'default', onPress: () => executeReturnAction(action) },
+      ]
+    );
   };
 
   return (
@@ -203,6 +227,7 @@ export default function CustomerReturnPage({ navigation }) {
                 setSelectedItem(item);
                 setIsBarcodeVerified(false);
                 setItemCondition(null);
+                setReturnQty(1);
               }}
             >
               <View style={styles.itemHeader}>
@@ -242,7 +267,31 @@ export default function CustomerReturnPage({ navigation }) {
         <ScrollView contentContainerStyle={styles.processContainer}>
           <View style={styles.selectedItemBox}>
             <Text style={styles.selectedItemName}>{selectedItem.product_name}</Text>
-            <Text style={styles.refundValText}>Refund Value: ₹{selectedItem.price_paid_per_unit}</Text>
+            <Text style={styles.refundValText}>
+              Unit Value: ₹{selectedItem.price_paid_per_unit} · Total: ₹{(Number(selectedItem.price_paid_per_unit || 0) * returnQty).toFixed(2)}
+            </Text>
+            {(() => {
+              const maxQty = Math.max(1, (parseInt(selectedItem.quantity_purchased, 10) || 1) - (parseInt(selectedItem.quantity_already_processed, 10) || 0));
+              if (maxQty <= 1) return null;
+              return (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 10 }}>
+                  <Text style={{ color: '#CBD5E1', fontSize: 13, fontWeight: '700' }}>Return Qty (max {maxQty}):</Text>
+                  <TouchableOpacity
+                    onPress={() => setReturnQty((q) => Math.max(1, q - 1))}
+                    style={{ width: 34, height: 34, borderRadius: 8, backgroundColor: '#1E293B', borderWidth: 1, borderColor: '#334155', alignItems: 'center', justifyContent: 'center' }}
+                  >
+                    <Text style={{ color: '#FFF', fontSize: 18, fontWeight: '800' }}>−</Text>
+                  </TouchableOpacity>
+                  <Text style={{ color: '#4ADE80', fontSize: 16, fontWeight: '800', minWidth: 24, textAlign: 'center' }}>{returnQty}</Text>
+                  <TouchableOpacity
+                    onPress={() => setReturnQty((q) => Math.min(maxQty, q + 1))}
+                    style={{ width: 34, height: 34, borderRadius: 8, backgroundColor: '#1E293B', borderWidth: 1, borderColor: '#334155', alignItems: 'center', justifyContent: 'center' }}
+                  >
+                    <Text style={{ color: '#FFF', fontSize: 18, fontWeight: '800' }}>+</Text>
+                  </TouchableOpacity>
+                </View>
+              );
+            })()}
           </View>
           
           <View style={[styles.stepBox, isBarcodeVerified && {borderColor: '#10B981', borderWidth: 2}]}>
@@ -286,12 +335,12 @@ export default function CustomerReturnPage({ navigation }) {
           <View style={styles.actionBox}>
             <Text style={styles.stepTitle}>3. Process Action</Text>
             <TouchableOpacity 
-              style={[styles.actionBtn, styles.exchangeBtn, (!itemCondition || !isBarcodeVerified || !selectedItem.is_eligible) && {opacity: 0.5}]}
+              style={[styles.actionBtn, styles.exchangeBtn, (!itemCondition || !isBarcodeVerified || !selectedItem.is_eligible || processing) && {opacity: 0.5}]}
               onPress={() => processAction('EXCHANGE')}
-              disabled={!itemCondition || !isBarcodeVerified || !selectedItem.is_eligible}
+              disabled={!itemCondition || !isBarcodeVerified || !selectedItem.is_eligible || processing}
             >
               <RefreshCcw size={20} color="#FFF" />
-              <Text style={styles.actionBtnText}>EXCHANGE ITEM</Text>
+              <Text style={styles.actionBtnText}>{processing ? 'PROCESSING...' : `EXCHANGE ${returnQty > 1 ? `(${returnQty})` : 'ITEM'}`}</Text>
             </TouchableOpacity>
             
             {selectedItem.policy_type === 'REPLACEMENT_ONLY' ? (
@@ -300,11 +349,13 @@ export default function CustomerReturnPage({ navigation }) {
               </View>
             ) : (
               <TouchableOpacity 
-                style={[styles.actionBtn, styles.returnBtn, (!itemCondition || !isBarcodeVerified || !selectedItem.is_eligible) && {opacity: 0.5}]}
+                style={[styles.actionBtn, styles.returnBtn, (!itemCondition || !isBarcodeVerified || !selectedItem.is_eligible || processing) && {opacity: 0.5}]}
                 onPress={() => processAction('RETURN')}
-                disabled={!itemCondition || !isBarcodeVerified || !selectedItem.is_eligible}
+                disabled={!itemCondition || !isBarcodeVerified || !selectedItem.is_eligible || processing}
               >
-                <Text style={styles.actionBtnText}>REFUND ₹{selectedItem.price_paid_per_unit}</Text>
+                <Text style={styles.actionBtnText}>
+                  {processing ? 'PROCESSING...' : `REFUND ₹${(Number(selectedItem.price_paid_per_unit || 0) * returnQty).toFixed(2)}`}
+                </Text>
               </TouchableOpacity>
             )}
           </View>

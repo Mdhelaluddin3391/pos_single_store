@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Modal,
   View,
@@ -37,6 +37,15 @@ export default function SearchableTaxonomyPickerModal({
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState('');
   const [expandedParentId, setExpandedParentId] = useState('');
+
+  useEffect(() => {
+    setQuery('');
+    setShowCreateBox(false);
+    setNewName('');
+    setNewParentId('');
+    setCreateError('');
+    setExpandedParentId('');
+  }, [visible, mode]);
 
   const isBrand = mode === 'brand';
   const isVendor = mode === 'vendor';

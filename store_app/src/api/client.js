@@ -138,8 +138,8 @@ export const testApiConnection = async (testUrl) => {
   if (!cleanUrl.endsWith('/api')) {
     cleanUrl = cleanUrl.replace(/\/+$/, '') + '/api';
   }
-  const testClient = axios.create({ baseURL: cleanUrl, timeout: 5000 });
-  const res = await testClient.get('/catalog/categories/');
+  const testClient = axios.create({ baseURL: cleanUrl, timeout: 6000 });
+  const res = await testClient.get('/core/health/');
   return res.status >= 200 && res.status < 300;
 };
 
@@ -229,7 +229,7 @@ const refreshStoreToken = async () => {
     if (!refreshToken) return null;
     try {
       const apiUrl = await getNormalizedApiUrl();
-      const res = await axios.post(`${apiUrl}/auth/token/refresh/`, { refresh: refreshToken });
+      const res = await axios.post(`${apiUrl}/auth/token/refresh/`, { refresh: refreshToken }, { timeout: 10000 });
       const newAccess = res.data?.access;
       if (!newAccess) return null;
       setCachedToken(newAccess);
@@ -237,8 +237,17 @@ const refreshStoreToken = async () => {
       if (res.data?.refresh) {
         await AsyncStorage.setItem('store_refresh_token', res.data.refresh);
       }
+      // Keep Zustand auth store in sync with rotated access token
+      try {
+        useAuthStore.setState({ token: newAccess });
+      } catch {}
       return newAccess;
-    } catch {
+    } catch (err) {
+      // Distinguish transient Wi-Fi/network failure from real 401 refresh rejection
+      if (!err?.response) {
+        err._networkFailure = true;
+        throw err;
+      }
       return null;
     }
   })().finally(() => {
@@ -250,6 +259,7 @@ const refreshStoreToken = async () => {
 const handleStoreSessionExpired = async () => {
   const hadToken = Boolean(useAuthStore.getState().token || getCachedToken());
   clearCachedToken();
+  invalidateCache();
   await useAuthStore.getState().logout();
   if (hadToken) {
     const useToastStore = require('../store/useToastStore').useToastStore;
@@ -288,9 +298,16 @@ const authorizedFetchWithTimeout = async (path, { method = 'GET', headers = {}, 
 
     if (response.status === 401) {
       if (!_retry) {
-        const newAccess = await refreshStoreToken();
-        if (newAccess) {
-          return authorizedFetchWithTimeout(path, { method, headers, body, timeoutMs, timeoutMessage }, true);
+        try {
+          const newAccess = await refreshStoreToken();
+          if (newAccess) {
+            return authorizedFetchWithTimeout(path, { method, headers, body, timeoutMs, timeoutMessage }, true);
+          }
+        } catch (refreshErr) {
+          if (refreshErr?._networkFailure) {
+            useServerStatusStore.getState().setServerOffline('network_error', path, false);
+            throw new Error('Network unreachable while refreshing session. Please retry.');
+          }
         }
       }
       await handleStoreSessionExpired();
@@ -332,10 +349,10 @@ storeApi.interceptors.response.use(
       return Promise.reject(error);
     }
 
-    // Only mark offline if server explicitly returns 503 Service Unavailable (maintenance)
-    // or consecutive gateway failures (502 / 504)
+    // Mark offline on 503 maintenance, 502/504 gateway errors, or total network timeout/drop
     const isMaintenance503 = error.response && error.response.status === 503;
     const isGatewayError = error.response && (error.response.status === 502 || error.response.status === 504);
+    const isNetworkDrop = !error.response && (error.code === 'ECONNABORTED' || error.code === 'ERR_NETWORK' || /network|timeout/i.test(error.message || ''));
 
     if (isMaintenance503) {
       const targetUrl = error.config?.url || storeApi.defaults.baseURL;
@@ -343,6 +360,9 @@ storeApi.interceptors.response.use(
     } else if (isGatewayError) {
       const targetUrl = error.config?.url || storeApi.defaults.baseURL;
       useServerStatusStore.getState().setServerOffline('gateway_error', targetUrl, false);
+    } else if (isNetworkDrop) {
+      const targetUrl = error.config?.url || storeApi.defaults.baseURL;
+      useServerStatusStore.getState().setServerOffline('network_error', targetUrl, false);
     } else if (error.response && error.response.status < 500) {
       // Server responded with HTTP status (e.g., 200, 400, 401, 403, 404), which confirms the server is alive
       useServerStatusStore.getState().setServerOnline();
@@ -364,10 +384,17 @@ storeApi.interceptors.response.use(
     } else if (error.response && error.response.status === 401 && !isAuthEndpoint) {
       if (!originalRequest._retry) {
         originalRequest._retry = true;
-        const newAccess = await refreshStoreToken();
-        if (newAccess) {
-          originalRequest.headers = { ...(originalRequest.headers || {}), Authorization: `Bearer ${newAccess}` };
-          return storeApi(originalRequest);
+        try {
+          const newAccess = await refreshStoreToken();
+          if (newAccess) {
+            originalRequest.headers = { ...(originalRequest.headers || {}), Authorization: `Bearer ${newAccess}` };
+            return storeApi(originalRequest);
+          }
+        } catch (refreshErr) {
+          if (refreshErr?._networkFailure) {
+            useServerStatusStore.getState().setServerOffline('network_error', url, false);
+            return Promise.reject(error);
+          }
         }
       }
       await handleStoreSessionExpired();

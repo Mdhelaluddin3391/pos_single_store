@@ -1,5 +1,6 @@
 from decimal import Decimal
 import logging
+from zoneinfo import ZoneInfo
 
 from django.db.models import Sum, F, Q, Count, DecimalField, Case, When, Value
 from django.db.models.functions import TruncDate, Coalesce
@@ -8,7 +9,7 @@ from rest_framework.response import Response
 
 from core.models import StoreExpense, InboundTransportExpense
 from inventory.models import Inventory
-from orders.models import OrderPayment, PosCustomer, PosLoyaltyRedemption
+from orders.models import OrderPayment, PosCustomer, PosLoyaltyRedemption, CustomerReturnExchange
 
 logger = logging.getLogger(__name__)
 
@@ -36,8 +37,23 @@ class AnalyticsOverviewView(AnalyticsBaseAPIView):
         delivered_items = self.get_delivered_items(delivered_orders)
 
         total_orders = delivered_orders.count()
-        total_revenue = float(delivered_orders.aggregate(t=Sum('total_amount'))['t'] or Decimal('0.00'))
-        total_units_sold = int(delivered_items.aggregate(t=Sum('quantity'))['t'] or 0)
+        gross_delivered_revenue = float(delivered_orders.aggregate(t=Sum('total_amount'))['t'] or Decimal('0.00'))
+        ret_q = CustomerReturnExchange.objects.filter(action='RETURN')
+        if store_id:
+            ret_q = ret_q.filter(order__store_id=store_id)
+        if channel == 'ONLINE':
+            ret_q = ret_q.filter(order__order_type='ONLINE')
+        elif channel in ('POS', 'OFFLINE'):
+            ret_q = ret_q.filter(order__order_type='OFFLINE')
+        if start_date:
+            ret_q = ret_q.filter(created_at__gte=start_date)
+        if end_date:
+            ret_q = ret_q.filter(created_at__lte=end_date)
+        ret_agg = ret_q.aggregate(refund_sum=Sum('refund_amount'), cnt=Count('id'))
+        returns_refund_total = float(ret_agg['refund_sum'] or Decimal('0.00'))
+        returns_count = int(ret_agg['cnt'] or 0)
+        total_revenue = round(max(0.0, gross_delivered_revenue - returns_refund_total), 2)
+        total_units_sold = round(float(delivered_items.aggregate(t=Sum('quantity'))['t'] or Decimal('0')), 3)
         aov = round((total_revenue / total_orders), 2) if total_orders > 0 else 0.0
 
         # Carry Bag & Discount Breakdown (Loyalty Milestones + POS Custom F2 + Online Coupons)
@@ -106,9 +122,9 @@ class AnalyticsOverviewView(AnalyticsBaseAPIView):
             t=Sum('vendor_payout')
         )['t'] or Decimal('0.00'))
 
-        # Total Gross Profit = Store Own Margin (net of discounts) + Vendor Platform Commission + Carry Bag Fee
+        # Total Gross Profit = Store Own Margin (net of discounts & returns) + Vendor Platform Commission + Carry Bag Fee
         gross_profit_before_discounts = store_own_profit_before_discounts + vendor_commission_earned + carry_bag_revenue
-        gross_profit = store_own_profit + vendor_commission_earned + carry_bag_revenue
+        gross_profit = round(store_own_profit + vendor_commission_earned + carry_bag_revenue - returns_refund_total, 2)
         gross_margin_pct = round((gross_profit / total_revenue * 100), 2) if total_revenue > 0 else 0.0
 
         # Operating Expenses (Store OpEx + Inbound Freight) matching accounting expense_date / trip_date
@@ -159,9 +175,9 @@ class AnalyticsOverviewView(AnalyticsBaseAPIView):
                 'count': pm['count']
             }
 
-        # Daily Trendline Data for interactive charts
+        # Daily Trendline Data for interactive charts (IST timezone boundaries)
         daily_trends = (
-            delivered_orders.annotate(day=TruncDate('created_at'))
+            delivered_orders.annotate(day=TruncDate('created_at', tzinfo=ZoneInfo('Asia/Kolkata')))
             .values('day')
             .annotate(
                 revenue=Sum('total_amount'),
@@ -207,6 +223,9 @@ class AnalyticsOverviewView(AnalyticsBaseAPIView):
             'overview': {
                 'total_orders': total_orders,
                 'total_revenue': total_revenue,
+                'gross_delivered_revenue': gross_delivered_revenue,
+                'returns_refund_total': returns_refund_total,
+                'returns_count': returns_count,
                 'gross_sales_before_discounts': gross_sales_before_discounts,
                 'aov': aov,
                 'total_units_sold': total_units_sold,
@@ -270,6 +289,8 @@ class AnalyticsBrandsView(AnalyticsBaseAPIView):
             'pos_item_id',
             'pos_item__brand__id',
             'pos_item__brand__name',
+            'vendor__vendor_type',
+            'commission_amount',
             'quantity',
             'price',
             'cost_price',
@@ -286,12 +307,22 @@ class AnalyticsBrandsView(AnalyticsBaseAPIView):
                 'brand_name': b_name,
                 'revenue': 0.0,
                 'cogs': 0.0,
-                'units': 0,
+                'profit': 0.0,
+                'units': 0.0,
                 'skus': set(),
             })
-            qty = int(row['quantity'] or 0)
-            entry['revenue'] += qty * float(row['price'] or 0.0)
-            entry['cogs'] += qty * float(row['cost_price'] or 0.0)
+            qty = float(row['quantity'] or 0.0)
+            line_rev = qty * float(row['price'] or 0.0)
+            if row.get('vendor__vendor_type') == 'CONSIGNMENT_PARTNER':
+                comm = float(row.get('commission_amount') or 0.0)
+                line_cogs = max(0.0, line_rev - comm)
+                line_prof = comm
+            else:
+                line_cogs = qty * float(row['cost_price'] or 0.0)
+                line_prof = line_rev - line_cogs
+            entry['revenue'] += line_rev
+            entry['cogs'] += line_cogs
+            entry['profit'] += line_prof
             entry['units'] += qty
             if pid is not None:
                 entry['skus'].add(('p', pid))
@@ -302,8 +333,8 @@ class AnalyticsBrandsView(AnalyticsBaseAPIView):
         for entry in sorted(brand_acc.values(), key=lambda x: x['revenue'], reverse=True):
             rev = round(entry['revenue'], 2)
             cogs = round(entry['cogs'], 2)
-            units = entry['units']
-            profit = round(rev - cogs, 2)
+            units = round(entry['units'], 3)
+            profit = round(entry['profit'], 2)
             margin_pct = round((profit / rev * 100), 2) if rev > 0 else 0.0
             market_share_pct = round((rev / total_sales_sum * 100), 2) if total_sales_sum > 0 else 0.0
 
@@ -353,6 +384,8 @@ class AnalyticsCategoriesView(AnalyticsBaseAPIView):
             'pos_item_id',
             'pos_item__category__id',
             'pos_item__category__name',
+            'vendor__vendor_type',
+            'commission_amount',
             'quantity',
             'price',
             'cost_price',
@@ -369,12 +402,22 @@ class AnalyticsCategoriesView(AnalyticsBaseAPIView):
                 'category_name': c_name,
                 'revenue': 0.0,
                 'cogs': 0.0,
-                'units': 0,
+                'profit': 0.0,
+                'units': 0.0,
                 'skus': set(),
             })
-            qty = int(row['quantity'] or 0)
-            entry['revenue'] += qty * float(row['price'] or 0.0)
-            entry['cogs'] += qty * float(row['cost_price'] or 0.0)
+            qty = float(row['quantity'] or 0.0)
+            line_rev = qty * float(row['price'] or 0.0)
+            if row.get('vendor__vendor_type') == 'CONSIGNMENT_PARTNER':
+                comm = float(row.get('commission_amount') or 0.0)
+                line_cogs = max(0.0, line_rev - comm)
+                line_prof = comm
+            else:
+                line_cogs = qty * float(row['cost_price'] or 0.0)
+                line_prof = line_rev - line_cogs
+            entry['revenue'] += line_rev
+            entry['cogs'] += line_cogs
+            entry['profit'] += line_prof
             entry['units'] += qty
             if pid is not None:
                 entry['skus'].add(('p', pid))
@@ -385,8 +428,8 @@ class AnalyticsCategoriesView(AnalyticsBaseAPIView):
         for entry in sorted(cat_acc.values(), key=lambda x: x['revenue'], reverse=True):
             rev = round(entry['revenue'], 2)
             cogs = round(entry['cogs'], 2)
-            units = entry['units']
-            profit = round(rev - cogs, 2)
+            units = round(entry['units'], 3)
+            profit = round(entry['profit'], 2)
             margin_pct = round((profit / rev * 100), 2) if rev > 0 else 0.0
             share_pct = round((rev / total_sales_sum * 100), 2) if total_sales_sum > 0 else 0.0
 
@@ -784,6 +827,9 @@ class AnalyticsDiscountsView(AnalyticsBaseAPIView):
                 'coupon_orders_count': int(disc_agg['coupon_cnt'] or 0),
                 'total_orders': total_orders,
                 'total_revenue': total_revenue,
+                'gross_delivered_revenue': gross_delivered_revenue,
+                'returns_refund_total': returns_refund_total,
+                'returns_count': returns_count,
                 'gross_sales_before_discounts': gross_sales_before_discounts,
                 'discount_rate_pct': discount_rate_pct,
                 'avg_discount_per_order': avg_discount,

@@ -1,5 +1,6 @@
 """Industry-standard Suppliers, Purchase Orders (with QR Code + Scan-to-Verify GRN) & Vendor Payables."""
 import io
+import re
 import qrcode
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QPixmap
@@ -53,16 +54,15 @@ class VendorDialog(FreeDialog):
         feats = resolve_features()
         vtypes = [
             ("WHOLESALER_STOCKIST", "Wholesaler / Stockist"),
-            ("DISTRIBUTOR", "Distributor"),
-            ("MANUFACTURER", "Manufacturer"),
+            ("COMPANY_DISTRIBUTOR", "Company Distributor"),
             ("LOCAL_PRODUCE", "Local Produce / Direct"),
-            ("BRAND_PARTNER", "Brand Partner"),
         ]
         if feats.get("consignment_partners", False) or default_consignment or d.get("vendor_type") == "CONSIGNMENT_PARTNER":
             vtypes.insert(0, ("CONSIGNMENT_PARTNER", "Consignment Partner (Commission Sales)"))
         for code, lbl in vtypes:
             self.type_cb.addItem(lbl, code)
-        target_type = str(d.get("vendor_type") or ("CONSIGNMENT_PARTNER" if default_consignment else "WHOLESALER_STOCKIST"))
+        raw_t = str(d.get("vendor_type") or ("CONSIGNMENT_PARTNER" if default_consignment else "WHOLESALER_STOCKIST"))
+        target_type = "COMPANY_DISTRIBUTOR" if raw_t == "DISTRIBUTOR" else raw_t
         idx_t = self.type_cb.findData(target_type)
         if idx_t >= 0:
             self.type_cb.setCurrentIndex(idx_t)
@@ -77,14 +77,18 @@ class VendorDialog(FreeDialog):
         self.phone_in = QLineEdit(str(d.get("phone") or ""))
         self.email_in = QLineEdit(str(d.get("email") or ""))
         self.gst_in = QLineEdit(str(d.get("gstin") or ""))
+        self.gst_in.setPlaceholderText("15-char GSTIN (optional)")
+        self.addr_in = QLineEdit(str(d.get("address") or ""))
         self.city_in = QLineEdit(str(d.get("city") or ""))
         self.credit_days = QSpinBox()
         self.credit_days.setRange(0, 365)
         self.credit_days.setSuffix(" days")
         self.credit_days.setValue(int(d.get("credit_period_days") or 0))
         self.upi_in = QLineEdit(str(d.get("upi_id") or ""))
-        self.upi_in.setPlaceholderText("partner@upi (for fast commission payouts)")
+        self.upi_in.setPlaceholderText("partner@upi (for fast payouts)")
+        self.bank_name_in = QLineEdit(str(d.get("bank_name") or ""))
         self.bank_in = QLineEdit(str(d.get("bank_account_number") or ""))
+        self.ifsc_in = QLineEdit(str(d.get("bank_ifsc") or ""))
 
         form.addRow("Name *:", self.name_in)
         form.addRow("Vendor Type:", self.type_cb)
@@ -95,10 +99,13 @@ class VendorDialog(FreeDialog):
         self._credit_lbl = QLabel("Credit Period:")
         form.addRow(self._credit_lbl, self.credit_days)
         form.addRow("GSTIN:", self.gst_in)
+        form.addRow("Address:", self.addr_in)
         form.addRow("City:", self.city_in)
         form.addRow("Email:", self.email_in)
         form.addRow("UPI ID:", self.upi_in)
+        form.addRow("Bank Name:", self.bank_name_in)
         form.addRow("Bank Account No.:", self.bank_in)
+        form.addRow("Bank IFSC:", self.ifsc_in)
         lay.addLayout(form)
 
         def _sync_type_fields():
@@ -114,13 +121,22 @@ class VendorDialog(FreeDialog):
         row = QHBoxLayout()
         row.addStretch()
         row.addWidget(make_btn("Cancel", "", self.reject))
-        row.addWidget(make_btn("Save", "PrimaryBtn", self._save))
+        self.save_btn = make_btn("Save", "PrimaryBtn", self._save)
+        row.addWidget(self.save_btn)
         lay.addLayout(row)
 
     def _save(self):
         name = self.name_in.text().strip()
+        phone = self.phone_in.text().strip()
+        gstin = self.gst_in.text().strip().upper()
         if not name:
             show_error(self, "Validation", "Name is required.")
+            return
+        if len(re.sub(r"\D+", "", phone)) < 7:
+            show_error(self, "Validation", "Enter a valid supplier phone number (at least 7 digits).")
+            return
+        if gstin and not re.match(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$", gstin):
+            show_error(self, "Invalid GSTIN", "Enter a valid 15-character Indian GSTIN (or leave blank).")
             return
         vtype = str(self.type_cb.currentData() or "WHOLESALER_STOCKIST")
         payload = {
@@ -128,21 +144,25 @@ class VendorDialog(FreeDialog):
             "vendor_type": vtype,
             "default_commission_percentage": round(float(self.comm_spin.value()), 2),
             "contact_person": self.contact_in.text().strip(),
-            "phone": self.phone_in.text().strip(),
+            "phone": phone,
             "credit_period_days": 0 if vtype == "CONSIGNMENT_PARTNER" else int(self.credit_days.value()),
-            "gstin": self.gst_in.text().strip(),
+            "gstin": gstin,
+            "address": self.addr_in.text().strip(),
             "city": self.city_in.text().strip(),
             "email": self.email_in.text().strip(),
             "upi_id": self.upi_in.text().strip(),
+            "bank_name": self.bank_name_in.text().strip(),
             "bank_account_number": self.bank_in.text().strip(),
+            "bank_ifsc": self.ifsc_in.text().strip().upper(),
         }
+        self.save_btn.setEnabled(False)
 
         def run():
             if self.vendor and self.vendor.get("id"):
                 return api.patch(f"/admin/vendors/{self.vendor['id']}/", json_body=payload)
             return api.post("/admin/vendors/", json_body=payload)
 
-        run_async(run, on_success=lambda _: (show_info(self, "Saved", f"'{name}' saved successfully."), self.accept()), on_error=lambda m: show_error(self, "Save Failed", m))
+        run_async(run, on_success=lambda _: (show_info(self, "Saved", f"'{name}' saved successfully."), self.accept()), on_error=lambda m: (self.save_btn.setEnabled(True), show_error(self, "Save Failed", m)))
 
 
 class PartnerLedgerDialog(FreeDialog):
@@ -528,7 +548,7 @@ class PoQrDialog(FreeDialog):
         sub.setObjectName("MutedLabel")
         lay.addWidget(sub)
 
-        qr = qrcode.make(f"PO:{po_num}|{vendor}")
+        qr = qrcode.make(str(po_num).strip())
         buf = io.BytesIO()
         qr.save(buf, format="PNG")
         px = QPixmap()
@@ -566,7 +586,7 @@ class VendorPaymentDialog(FreeDialog):
         lay.addWidget(due_lbl)
 
         form = QFormLayout()
-        self.amt_in = QDoubleSpinBox(); self.amt_in.setRange(0.01, max(rem, 9999999)); self.amt_in.setDecimals(2); self.amt_in.setValue(max(0.01, rem))
+        self.amt_in = QDoubleSpinBox(); self.amt_in.setRange(0.01, max(0.01, rem)); self.amt_in.setDecimals(2); self.amt_in.setValue(max(0.01, rem))
         self.mode_cb = QComboBox(); self.mode_cb.addItems(["BANK_TRANSFER", "UPI", "CASH", "CHEQUE"])
         self.ref_in = QLineEdit(); self.ref_in.setPlaceholderText("UTR / cheque / ref no.")
         self.note_in = QLineEdit()
@@ -579,20 +599,24 @@ class VendorPaymentDialog(FreeDialog):
         row = QHBoxLayout()
         row.addStretch()
         row.addWidget(make_btn("Cancel", "", self.reject))
-        row.addWidget(make_btn("Record Payment", "SuccessBtn", self._submit))
+        self.pay_btn = make_btn("Record Payment", "SuccessBtn", self._submit)
+        row.addWidget(self.pay_btn)
         lay.addLayout(row)
 
     def _submit(self):
+        cfg = load_config()
         payload = {
-            "amount": float(self.amt_in.value()),
+            "amount": round(float(self.amt_in.value()), 2),
             "payment_method": self.mode_cb.currentText(),
             "transaction_reference": self.ref_in.text().strip(),
             "notes": self.note_in.text().strip(),
+            "counter_name": str(cfg.get("terminal_name") or "Counter 1").strip(),
         }
+        self.pay_btn.setEnabled(False)
         run_async(
             api.post,
             on_success=lambda _: (show_info(self, "Payment Recorded", f"Paid {fmt_inr(payload['amount'])} against invoice."), self.accept()),
-            on_error=lambda m: show_error(self, "Payment Failed", m),
+            on_error=lambda m: (self.pay_btn.setEnabled(True), show_error(self, "Payment Failed", m)),
             path=f"/admin/distributor-invoices/{self.inv['id']}/record_payment/",
             json_body=payload,
         )
@@ -638,7 +662,10 @@ class SuppliersModule(QWidget):
         self._v_search_timer.timeout.connect(self._render_vendors)
         self.v_search = QLineEdit(); self.v_search.setPlaceholderText("Search suppliers by name, phone, city, or GSTIN…")
         self.v_search.textChanged.connect(lambda _: self._v_search_timer.start())
-        l1.addWidget(self.v_search)
+        v_bar = QHBoxLayout()
+        v_bar.addWidget(self.v_search, 1)
+        v_bar.addWidget(make_btn("Print Vendor Statement", "", self._print_vendor_statement, icon_name="receipt"))
+        l1.addLayout(v_bar)
         self.v_tbl = make_table(["Name", "Type", "Contact", "Phone", "Credit Days", "City", "GSTIN", "Status"], stretch_cols=[0])
         self.v_tbl.doubleClicked.connect(lambda _: self._edit_vendor())
         l1.addWidget(self.v_tbl, 1)
@@ -652,6 +679,8 @@ class SuppliersModule(QWidget):
         self.po_scan_in.returnPressed.connect(self._scan_verify_po)
         scan_row.addWidget(self.po_scan_in, 1)
         scan_row.addWidget(make_btn("Verify PO", "PrimaryBtn", self._scan_verify_po))
+        scan_row.addWidget(make_btn("Send WhatsApp", "SuccessBtn", self._send_po_whatsapp))
+        scan_row.addWidget(make_btn("Cancel PO", "DangerBtn", self._cancel_selected_po))
         scan_row.addWidget(make_btn("Show PO QR Code", "", self._show_po_qr, icon_name="barcode"))
         scan_row.addWidget(make_btn("Open PO PDF", "", self._open_po_pdf))
         l2.addLayout(scan_row)
@@ -674,6 +703,12 @@ class SuppliersModule(QWidget):
 
         # Tab 4: Distributor Invoices & Payables
         t3 = QWidget(); l3 = QVBoxLayout(t3); l3.setContentsMargins(14, 14, 14, 14); l3.setSpacing(10)
+        self.ap_aging_lbl = QLabel("AP Aging:  Overdue: ₹0.00 (0)  ·  Due ≤ 7d: ₹0.00 (0)  ·  Total Payable: ₹0.00")
+        self.ap_aging_lbl.setStyleSheet(
+            "background: #131E31; border: 1px solid #24344F; border-radius: 8px; "
+            "padding: 6px 12px; font-size: 11.5px; font-weight: 600; color: #CBD5E1;"
+        )
+        l3.addWidget(self.ap_aging_lbl)
         self.inv_tbl = make_table(["Bill / Invoice", "Vendor", "Due Date", "Total", "Remaining Due", "Status"], stretch_cols=[1])
         self.inv_tbl.doubleClicked.connect(lambda _: self._pay_vendor_inv())
         pr = QHBoxLayout()
@@ -690,6 +725,7 @@ class SuppliersModule(QWidget):
         rb = QHBoxLayout()
         rb.addWidget(make_table_search(self.sret_tbl, "Search debit note, supplier, or item…"), 1)
         rb.addStretch()
+        rb.addWidget(make_btn("Print Debit Note", "", self._print_selected_debit_note, icon_name="receipt"))
         rb.addWidget(make_btn("+ New Debit Note", "DangerBtn", self._create_supplier_return))
         lr.addLayout(rb)
         lr.addWidget(self.sret_tbl, 1)
@@ -704,6 +740,7 @@ class SuppliersModule(QWidget):
         cp_bar.addWidget(make_btn("+ Add Partner", "PrimaryBtn", self._add_consignment_partner, icon_name="plus"))
         cp_bar.addWidget(make_btn("Category Slabs", "", lambda: CommissionSlabsDialog(self).exec()))
         cp_bar.addWidget(make_btn("Sold Ledger", "", self._open_partner_ledger))
+        cp_bar.addWidget(make_btn("Print Payout Advice", "", self._print_partner_settlement, icon_name="receipt"))
         cp_bar.addWidget(make_btn("Settle & Pay", "SuccessBtn", self._settle_partner, icon_name="cash"))
         lcp.addLayout(cp_bar)
         self.cp_tbl = make_table(
@@ -879,32 +916,76 @@ class SuppliersModule(QWidget):
         run_async(generate, on_success=on_ok, on_error=lambda m: show_error(self, "Auto PO Error", m))
 
     def _open_po_pdf(self):
+        from ..document_printer import open_purchase_order_dialog
         row = self.po_tbl.currentRow()
         if row < 0:
             show_info(self, "Select PO", "Select a Purchase Order row first.")
             return
         po = self.po_tbl.item(row, 0).data(Qt.ItemDataRole.UserRole) or {}
-        pid = po.get("id") or po.get("po_number")
+        pid = po.get("po_number") or po.get("id")
         if not pid:
             return
+        store = load_config().get("active_store")
+        if not po.get("items"):
+            run_async(
+                api.get,
+                on_success=lambda d: open_purchase_order_dialog((d.get("po") if isinstance(d, dict) and d.get("po") else d) or po, store=store, parent=self),
+                on_error=lambda _: open_purchase_order_dialog(po, store=store, parent=self),
+                path=f"/inventory/procurement/po/{pid}/",
+            )
+        else:
+            open_purchase_order_dialog(po, store=store, parent=self)
 
-        def dl():
-            from ..config import get_app_data_dir
-            data = api.download_bytes(f"/inventory/procurement/po/{pid}/pdf/")
-            out_dir = get_app_data_dir() / "exports"
-            out_dir.mkdir(parents=True, exist_ok=True)
-            head = data[:64].lstrip().lower()
-            ext = "pdf" if head.startswith(b"%pdf") else "html"
-            out_path = out_dir / f"PO_{pid}.{ext}"
-            out_path.write_bytes(data)
-            return str(out_path)
+    def _print_vendor_statement(self):
+        from ..document_printer import open_vendor_statement_dialog
+        row = self.v_tbl.currentRow()
+        if row < 0:
+            show_info(self, "Select Supplier", "Select a supplier row first.")
+            return
+        v = self.v_tbl.item(row, 0).data(Qt.ItemDataRole.UserRole) or {}
+        vid = v.get("id")
+        v_invs = [inv for inv in getattr(self, "invoices", []) if str(inv.get("vendor") or inv.get("vendor_id") or "") == str(vid) or str(inv.get("vendor_name") or "").lower() == str(v.get("name") or "").lower()]
+        open_vendor_statement_dialog(v, v_invs, store=load_config().get("active_store"), parent=self)
 
-        from PySide6.QtCore import QUrl
-        from PySide6.QtGui import QDesktopServices
-        run_async(
-            dl,
-            on_success=lambda p: QDesktopServices.openUrl(QUrl.fromLocalFile(p)),
-            on_error=lambda m: show_error(self, "PO Document Failed", m),
+    def _print_selected_debit_note(self):
+        from ..document_printer import open_debit_note_dialog
+        row = self.sret_tbl.currentRow()
+        if row < 0:
+            show_info(self, "Select Debit Note", "Select a supplier return / debit note row first.")
+            return
+        dn = self.sret_tbl.item(row, 0).data(Qt.ItemDataRole.UserRole)
+        if not isinstance(dn, dict):
+            dn = {
+                "debit_note_number": self.sret_tbl.item(row, 0).text() if self.sret_tbl.item(row, 0) else "DN",
+                "return_date": self.sret_tbl.item(row, 1).text() if self.sret_tbl.item(row, 1) else "",
+                "vendor_name": self.sret_tbl.item(row, 2).text() if self.sret_tbl.item(row, 2) else "",
+                "item_summary": self.sret_tbl.item(row, 3).text() if self.sret_tbl.item(row, 3) else "",
+                "quantity": self.sret_tbl.item(row, 4).text() if self.sret_tbl.item(row, 4) else "1",
+                "total_amount": (self.sret_tbl.item(row, 6).text() if self.sret_tbl.item(row, 6) else "0").replace("₹", "").replace(",", ""),
+                "reason": self.sret_tbl.item(row, 7).text() if self.sret_tbl.item(row, 7) else "",
+            }
+        open_debit_note_dialog(dn, store=load_config().get("active_store"), parent=self)
+
+    def _print_partner_settlement(self):
+        from ..document_printer import open_partner_settlement_dialog
+        row = self.cp_tbl.currentRow()
+        if row < 0:
+            show_info(self, "Select Partner", "Select a consignment partner row first.")
+            return
+        p = self.cp_tbl.item(row, 0).data(Qt.ItemDataRole.UserRole) or {}
+        open_partner_settlement_dialog(
+            {
+                "id": p.get("id") or "SET",
+                "vendor_name": p.get("name") or "Consignment Partner",
+                "payment_mode": "UPI" if p.get("upi_id") else "BANK",
+                "transaction_reference": p.get("upi_id") or "—",
+                "gross_sales": float(p.get("pending_payout") or 0) + float(p.get("total_paid") or 0),
+                "commission_deducted": 0.0,
+                "net_payout": float(p.get("pending_payout") or 0),
+                "notes": f"Pending payout: {fmt_inr(p.get('pending_payout') or 0)} · Settled to date: {fmt_inr(p.get('total_paid') or 0)}",
+            },
+            store=load_config().get("active_store"),
+            parent=self,
         )
 
     def _on_vendors(self, data):
@@ -964,7 +1045,15 @@ class SuppliersModule(QWidget):
 
     def _render_vendors(self):
         q = self.v_search.text().strip().lower()
-        rows = [v for v in self.vendors if not q or q in str(v.get("name") or "").lower() or q in str(v.get("phone") or "").lower() or q in str(v.get("city") or "").lower()]
+        rows = [
+            v for v in self.vendors
+            if not q
+            or q in str(v.get("name") or "").lower()
+            or q in str(v.get("phone") or "").lower()
+            or q in str(v.get("city") or "").lower()
+            or q in str(v.get("gstin") or "").lower()
+            or q in str(v.get("contact_person") or "").lower()
+        ]
         self.v_tbl.setUpdatesEnabled(False)
         try:
             self.v_tbl.setRowCount(len(rows))
@@ -999,9 +1088,33 @@ class SuppliersModule(QWidget):
             self.po_tbl.setUpdatesEnabled(True)
 
     def _on_invoices(self, data):
+        from datetime import date, timedelta
         self.invoices = unwrap_list(data)
-        total_due = sum(float(inv.get("remaining_amount") or inv.get("balance_due") or 0) for inv in self.invoices)
+        today = date.today()
+        soon_cut = today + timedelta(days=7)
+        total_due = overdue_amt = soon_amt = 0.0
+        overdue_cnt = soon_cnt = 0
+        for inv in self.invoices:
+            rem = float(inv.get("remaining_amount") or inv.get("balance_due") or 0)
+            total_due += rem
+            if rem > 0.005:
+                due_s = str(inv.get("due_date") or "")[:10]
+                try:
+                    dd = date.fromisoformat(due_s) if due_s else None
+                except Exception:
+                    dd = None
+                if dd and dd < today:
+                    overdue_amt += rem
+                    overdue_cnt += 1
+                elif dd and dd <= soon_cut:
+                    soon_amt += rem
+                    soon_cnt += 1
         self.k_pay.setText(fmt_inr(total_due, 0))
+        if hasattr(self, "ap_aging_lbl"):
+            self.ap_aging_lbl.setText(
+                f"AP Aging:   Overdue: {fmt_inr(overdue_amt)} ({overdue_cnt})   ·   "
+                f"Due ≤ 7d: {fmt_inr(soon_amt)} ({soon_cnt})   ·   Total Payable: {fmt_inr(total_due)}"
+            )
         self.inv_tbl.setUpdatesEnabled(False)
         try:
             self.inv_tbl.setRowCount(len(self.invoices))
@@ -1055,17 +1168,54 @@ class SuppliersModule(QWidget):
             path=f"/inventory/procurement/po/{po_num}/",
         )
 
+    def _send_po_whatsapp(self):
+        row = self.po_tbl.currentRow()
+        if row < 0:
+            show_info(self, "Select PO", "Select a Purchase Order row first.")
+            return
+        po = self.po_tbl.item(row, 0).data(Qt.ItemDataRole.UserRole) or {}
+        pid = po.get("id") or po.get("po_number")
+        if not pid:
+            return
+        run_async(
+            api.post,
+            on_success=lambda r: (show_info(self, "PO Dispatched", str((r or {}).get("message") or "PO sent via WhatsApp API.")), self.on_show()),
+            on_error=lambda m: show_error(self, "WhatsApp Dispatch Failed", m),
+            path=f"/inventory/procurement/po/{pid}/send-whatsapp/",
+            json_body={},
+        )
+
+    def _cancel_selected_po(self):
+        from ..widgets.common import confirm
+        row = self.po_tbl.currentRow()
+        if row < 0:
+            show_info(self, "Select PO", "Select a Purchase Order row first.")
+            return
+        po = self.po_tbl.item(row, 0).data(Qt.ItemDataRole.UserRole) or {}
+        pid = po.get("id") or po.get("po_number")
+        if not pid or not confirm(self, "Cancel PO", f"Cancel Purchase Order {po.get('po_number')}?"):
+            return
+        run_async(
+            api.patch,
+            on_success=lambda _: (show_info(self, "PO Cancelled", f"Purchase Order {po.get('po_number')} cancelled."), self.on_show()),
+            on_error=lambda m: show_error(self, "Cancel Failed", m),
+            path=f"/inventory/procurement/po/{pid}/",
+            json_body={"status": "CANCELLED"},
+        )
+
     def _show_po_verify_result(self, data):
         po = data.get("po") if isinstance(data, dict) and data.get("po") else data
         if not isinstance(po, dict):
             show_error(self, "Not Found", "Could not read PO details.")
             return
+        v_obj = po.get("vendor")
+        v_name = v_obj.get("name") if isinstance(v_obj, dict) else (po.get("vendor_name") or "—")
         items = po.get("items") or []
-        summary = "\n".join(f"• {it.get('product_name') or 'Item'} — Ordered: {it.get('quantity_ordered', 0)}" for it in items[:15])
+        summary = "\n".join(f"• {it.get('product_name') or 'Item'} — Ordered: {it.get('quantity_ordered', 0)} (Rec: {it.get('quantity_received', 0)})" for it in items[:15])
         show_info(
             self,
             f"PO Verified — {po.get('po_number')}",
-            f"Vendor: {po.get('vendor_name') or '—'}\nStatus: {po.get('status')}\n"
+            f"Vendor: {v_name}\nStatus: {po.get('status')}\n"
             f"Total: {fmt_inr(po.get('total_estimated_amount') if po.get('total_estimated_amount') is not None else (po.get('total_amount') or 0))}\n\nLine Items:\n{summary or '(no line items)'}\n\n"
             "Open 'Inventory & GRN → Inbound / GRN Receive' to commit delivered stock.",
         )

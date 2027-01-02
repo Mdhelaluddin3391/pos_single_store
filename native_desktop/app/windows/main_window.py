@@ -14,11 +14,14 @@ from PySide6.QtCore import QEvent, QPoint, QPointF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QCursor, QKeySequence, QLinearGradient, QPainter, QPen, QPixmap, QRadialGradient
 from PySide6.QtWidgets import (
     QApplication,
+    QComboBox,
+    QFormLayout,
     QFrame,
     QGraphicsDropShadowEffect,
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QMdiArea,
     QMdiSubWindow,
@@ -81,21 +84,25 @@ APP_MAP = {a[0]: a for a in DESKTOP_APPS}
 ROLE_ALLOWED_APPS = {
     "CASHIER": {"pos", "sales", "customers", "finance"},
     "EMPLOYEE": {"pos", "sales", "customers", "inventory", "products"},
-    "INVENTORY_MANAGER": {"inventory", "products", "barcodes", "suppliers", "reports"},
+    "INVENTORY_MANAGER": {"inventory", "products", "barcodes", "suppliers"},
     "ACCOUNTANT": {"finance", "reports", "sales", "customers", "suppliers"},
-    "STORE_SUPERVISOR": {"pos", "sales", "customers", "offers", "inventory", "products", "barcodes", "finance", "reports"},
+    "STORE_SUPERVISOR": {"pos", "sales", "customers", "offers", "inventory", "products", "barcodes", "finance"},
+    "CATALOG_MANAGER": {"products", "barcodes", "offers"},
 }
 
 
 def get_allowed_apps_for_user(user: dict | None) -> list:
-    if not user or user.get("is_superuser"):
+    if not user:
+        return []
+    if user.get("is_superuser"):
         return DESKTOP_APPS
-    role = str(user.get("role") or "ADMIN").upper()
+    role = str(user.get("role") or "").upper().strip()
     if role in ("ADMIN", "CEO", "MANAGER"):
         return DESKTOP_APPS
     allowed = ROLE_ALLOWED_APPS.get(role)
     if not allowed:
-        return DESKTOP_APPS
+        # Fail-closed: unknown/unmapped roles never inherit ADMIN access
+        return []
     return [a for a in DESKTOP_APPS if a[0] in allowed]
 
 
@@ -203,15 +210,11 @@ class _DesktopCanvas(QWidget):
         self.panel_title.setContentsMargins(10, 0, 0, 4)
         gp_lay.addWidget(self.panel_title)
 
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(14)
-        grid.setVerticalSpacing(12)
-        for idx, (aid, label, icon_name, c1, c2, sc, _cls, _max) in enumerate(visible_apps):
-            icon_w = _DesktopIcon(aid, label, icon_name, c1, c2, sc)
-            icon_w.launched.connect(self.app_clicked.emit)
-            self.icons.append(icon_w)
-            grid.addWidget(icon_w, idx // 4, idx % 4)
-        gp_lay.addLayout(grid)
+        self._icon_grid = QGridLayout()
+        self._icon_grid.setHorizontalSpacing(14)
+        self._icon_grid.setVerticalSpacing(12)
+        gp_lay.addLayout(self._icon_grid)
+        self.refresh_apps()
         grid_wrap.addWidget(self.glass_panel)
         grid_wrap.addStretch(1)
         outer.addLayout(grid_wrap)
@@ -226,6 +229,23 @@ class _DesktopCanvas(QWidget):
         hint_row.addWidget(self.hint_lbl)
         hint_row.addStretch()
         outer.addLayout(hint_row)
+
+    def refresh_apps(self):
+        """Rebuild desktop app tiles cleanly for the currently signed-in staff role (used on startup & Ctrl+L switch)."""
+        while self._icon_grid.count():
+            item = self._icon_grid.takeAt(0)
+            w = item.widget() if item else None
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
+        self.icons.clear()
+        visible_apps = get_allowed_apps_for_user(load_config().get("user"))
+        for idx, (aid, label, icon_name, c1, c2, sc, _cls, _max) in enumerate(visible_apps):
+            icon_w = _DesktopIcon(aid, label, icon_name, c1, c2, sc)
+            icon_w.launched.connect(self.app_clicked.emit)
+            icon_w.set_text_color("#E2E8F0")
+            self.icons.append(icon_w)
+            self._icon_grid.addWidget(icon_w, idx // 4, idx % 4)
 
     def set_theme(self, theme_name: str):
         self._theme = "dark"
@@ -1005,6 +1025,16 @@ class MainWindow(QMainWindow):
         def on_ok(res):
             if not isinstance(res, dict):
                 return
+            if res.get("locked_out") or res.get("force_logout"):
+                msg = res.get("detail") or res.get("message") or "This terminal session was locked or logged out by an administrator."
+                show_error(self, "Terminal Session Locked", str(msg))
+                self._sign_out()
+                return
+            if res.get("session_conflict"):
+                msg = res.get("detail") or "Another device took over this billing counter. Please select or re-bind your counter."
+                show_error(self, "Counter Session Conflict", str(msg))
+                self._open_terminal_manager()
+                return
             term = res.get("terminal") or {}
             if term.get("name"):
                 self.counter_btn.setText(f" {term['name']}")
@@ -1100,6 +1130,11 @@ class MainWindow(QMainWindow):
         a_desk.triggered.connect(self._show_desktop)
         self.addAction(a_desk)
         fm.addAction(a_desk)
+        a_lock = QAction("Quick Switch Cashier / Lock", self)
+        a_lock.setShortcut(QKeySequence("Ctrl+L"))
+        a_lock.triggered.connect(self._open_quick_switch_lock)
+        self.addAction(a_lock)
+        fm.addAction(a_lock)
         fm.addSeparator()
         a_out = QAction("Sign Out", self)
         a_out.triggered.connect(self._sign_out)
@@ -1668,6 +1703,8 @@ class MainWindow(QMainWindow):
         menu.addAction("Show Desktop", self._show_desktop)
         menu.addAction("Close All Open Tabs", self._close_all_windows)
         menu.addSeparator()
+        menu.addAction("Quick Switch Cashier (Ctrl+L)", self._open_quick_switch_lock)
+        menu.addAction("My Account && Local Printer", self._open_my_account)
         menu.addAction("Sign Out", self._sign_out)
         menu.addAction("Quit ExiDash", self.close)
         pos = self.start_btn.mapToGlobal(self.start_btn.rect().topLeft())
@@ -1675,16 +1712,202 @@ class MainWindow(QMainWindow):
         menu.exec(pos)
 
     def _show_user_menu(self):
+        allowed_ids = {a[0] for a in get_allowed_apps_for_user(load_config().get("user"))}
         menu = QMenu(self)
+        menu.addAction("My Account && Local Printer", self._open_my_account)
+        menu.addAction("Quick Switch Cashier (Ctrl+L)", self._open_quick_switch_lock)
+        menu.addSeparator()
         menu.addAction("Quick Setup Guide && Video Support", self._open_quick_setup_guide)
-        menu.addAction("Account && Security", lambda: self.open_app("settings", settings_tab="account"))
-        menu.addAction("Plan && Billing", lambda: self.open_app("settings", settings_tab="billing"))
+        if "settings" in allowed_ids:
+            menu.addAction("Account && Security", lambda: self.open_app("settings", settings_tab="account"))
+            menu.addAction("Plan && Billing", lambda: self.open_app("settings", settings_tab="billing"))
         menu.addSeparator()
         menu.addAction("Sign Out", self._sign_out)
         pos = self.user_btn.mapToGlobal(self.user_btn.rect().topRight())
         pos.setX(pos.x() - menu.sizeHint().width())
         pos.setY(pos.y() - menu.sizeHint().height() - 6)
         menu.exec(pos)
+
+    def _open_quick_switch_lock(self):
+        """Fast Ctrl+L cashier switch / screen lock without closing ExiDash."""
+        self._auto_hold_pos_bill("Auto-saved before cashier switch")
+        cfg = load_config()
+        cur_user = cfg.get("user") or {}
+        dlg = FreeDialog(self)
+        dlg.setWindowTitle("Quick Switch Cashier / Lock Counter")
+        dlg.setFixedWidth(420)
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(10)
+        cur_lbl = QLabel(
+            f"Counter: {cfg.get('terminal_name') or 'Counter 1'}\n"
+            f"Current Operator: {cur_user.get('name') or cur_user.get('email') or 'Staff'} ({cur_user.get('role') or 'STAFF'})"
+        )
+        cur_lbl.setStyleSheet("font-size: 12px; color: #94A3B8; background: #131E31; border: 1px solid #24344F; border-radius: 8px; padding: 10px;")
+        lay.addWidget(cur_lbl)
+
+        form = QFormLayout()
+        form.setSpacing(8)
+        id_in = QLineEdit()
+        id_in.setPlaceholderText("Next cashier email or mobile")
+        pw_in = QLineEdit()
+        pw_in.setEchoMode(QLineEdit.EchoMode.Password)
+        pw_in.setPlaceholderText("Password")
+        form.addRow("Email / Mobile:", id_in)
+        form.addRow("Password:", pw_in)
+        lay.addLayout(form)
+
+        err_lbl = QLabel("")
+        err_lbl.setStyleSheet("font-size: 11.5px; color: #F87171;")
+        err_lbl.setVisible(False)
+        lay.addWidget(err_lbl)
+
+        def _do_switch():
+            ident = id_in.text().strip()
+            pwd = pw_in.text()
+            if not (ident and pwd):
+                err_lbl.setText("Enter email/mobile and password to switch operator.")
+                err_lbl.setVisible(True)
+                return
+            sw_btn.setEnabled(False)
+            err_lbl.setVisible(False)
+
+            def _ok(res):
+                new_u = (res or {}).get("user") or load_config().get("user") or {}
+                self.mdi_area.closeAllSubWindows()
+                if hasattr(self, "desktop_canvas") and hasattr(self.desktop_canvas, "refresh_apps"):
+                    self.desktop_canvas.refresh_apps()
+                uname = (new_u.get("name") or new_u.get("email") or "Staff").split()[0]
+                if hasattr(self, "user_btn"):
+                    self.user_btn.setText(f" {uname}")
+                self._send_terminal_heartbeat()
+                dlg.accept()
+                show_info(self, "Operator Switched", f"Signed in as {new_u.get('name') or ident} ({new_u.get('role') or 'STAFF'}).")
+
+            def _err(m):
+                sw_btn.setEnabled(True)
+                err_lbl.setText(str(m))
+                err_lbl.setVisible(True)
+
+            run_async(api.login, on_success=_ok, on_error=_err, email=ident, password=pwd)
+
+        pw_in.returnPressed.connect(_do_switch)
+        br = QHBoxLayout()
+        br.addWidget(make_btn("Resume Current", "", dlg.reject))
+        br.addStretch()
+        sw_btn = make_btn("Switch Cashier", "PrimaryBtn", _do_switch)
+        br.addWidget(sw_btn)
+        lay.addLayout(br)
+        dlg.exec()
+
+    def _open_my_account(self):
+        """Self-service Account, Password, Override PIN & Local Counter Printer dialog for ALL roles."""
+        cfg = load_config()
+        u = cfg.get("user") or {}
+        dlg = FreeDialog(self)
+        dlg.setWindowTitle("My Account & Local Counter Printer")
+        dlg.setFixedWidth(480)
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(12)
+
+        info = QLabel(
+            f"<b>{u.get('name') or 'Staff User'}</b>  ·  {u.get('role') or 'STAFF'}<br>"
+            f"<span style='color:#94A3B8;'>{u.get('email') or '—'}  ·  {u.get('phone') or '—'}</span>"
+        )
+        info.setStyleSheet("font-size: 12.5px; background: #131E31; border: 1px solid #24344F; border-radius: 8px; padding: 10px;")
+        lay.addWidget(info)
+
+        # Local bill printer selector
+        p_form = QFormLayout()
+        p_form.setSpacing(8)
+        pr_cb = QComboBox()
+        pr_cb.addItem("(System Default Printer)", "")
+        for pname in (list_printers() or []):
+            pr_cb.addItem(str(pname), str(pname))
+        cur_p = str(cfg.get("receipt_printer") or "")
+        pi = pr_cb.findData(cur_p)
+        if pi >= 0:
+            pr_cb.setCurrentIndex(pi)
+        p_form.addRow("My Counter Bill Printer:", pr_cb)
+        lay.addLayout(p_form)
+
+        def _save_printer():
+            save_config({"receipt_printer": str(pr_cb.currentData() or "")})
+            self._update_printer_tray()
+            show_info(dlg, "Printer Saved", "Local counter bill printer updated.")
+
+        pr_row = QHBoxLayout()
+        pr_row.addStretch()
+        pr_row.addWidget(make_btn("Save Local Printer", "", _save_printer))
+        lay.addLayout(pr_row)
+
+        # Change own password
+        pw_form = QFormLayout()
+        pw_form.setSpacing(8)
+        pw_old = QLineEdit(); pw_old.setEchoMode(QLineEdit.EchoMode.Password)
+        pw_new = QLineEdit(); pw_new.setEchoMode(QLineEdit.EchoMode.Password); pw_new.setPlaceholderText("Min 8 characters")
+        pw_new2 = QLineEdit(); pw_new2.setEchoMode(QLineEdit.EchoMode.Password)
+        pw_form.addRow("Current Password:", pw_old)
+        pw_form.addRow("New Password:", pw_new)
+        pw_form.addRow("Confirm Password:", pw_new2)
+        lay.addLayout(pw_form)
+
+        def _chg_pw():
+            o, n1, n2 = pw_old.text(), pw_new.text(), pw_new2.text()
+            if not o or len(n1) < 8 or n1 != n2:
+                show_error(dlg, "Validation", "Enter current password and matching new passwords (min 8 chars).")
+                return
+
+            def _pw_ok(res):
+                if isinstance(res, dict):
+                    upd = {}
+                    if res.get("access") or res.get("token"):
+                        upd["access_token"] = res.get("access") or res.get("token")
+                    if res.get("refresh"):
+                        upd["refresh_token"] = res.get("refresh")
+                    if upd:
+                        save_config(upd)
+                pw_old.clear(); pw_new.clear(); pw_new2.clear()
+                show_info(dlg, "Password Updated", "Password changed cleanly without signing you out.")
+
+            run_async(
+                api.post,
+                on_success=_pw_ok,
+                on_error=lambda m: show_error(dlg, "Password Error", m),
+                path="/auth/change-password/",
+                json_body={"old_password": o, "current_password": o, "new_password": n1, "confirm_password": n2},
+            )
+
+        # Own Manager PIN
+        pin_row = QHBoxLayout()
+        pin_in = QLineEdit()
+        pin_in.setEchoMode(QLineEdit.EchoMode.Password)
+        pin_in.setPlaceholderText("4–6 digit Override PIN (Managers/Supervisors)")
+        pin_row.addWidget(pin_in, 1)
+
+        def _set_own_pin():
+            p = pin_in.text().strip()
+            if not p.isdigit() or not (4 <= len(p) <= 6):
+                show_error(dlg, "Validation", "PIN must be 4–6 numeric digits.")
+                return
+            run_async(
+                api.post,
+                on_success=lambda _: (pin_in.clear(), show_info(dlg, "PIN Saved", "Your Override PIN has been updated.")),
+                on_error=lambda m: show_error(dlg, "PIN Error", m),
+                path="/accounting/security/set-pin/",
+                json_body={"pin": p},
+            )
+
+        pin_row.addWidget(make_btn("Update PIN", "", _set_own_pin))
+        lay.addLayout(pin_row)
+
+        foot = QHBoxLayout()
+        foot.addWidget(make_btn("Change Password", "PrimaryBtn", _chg_pw))
+        foot.addStretch()
+        foot.addWidget(make_btn("Close", "", dlg.accept))
+        lay.addLayout(foot)
+        dlg.exec()
 
     def closeEvent(self, event):
         self._auto_hold_pos_bill("Auto-saved when app closed")

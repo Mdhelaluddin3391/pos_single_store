@@ -66,15 +66,20 @@ class DockInwardReceivingView(APIView):
             credit_days = 15
         items_data = data.get('items', [])
 
-        # Resolve Vendor (Graceful fallback to default "Self" vendor if not supplied)
+        store = get_object_or_404(Store, id=store_id)
+        tenant_id = getattr(store, 'tenant_id', None)
+
+        # Resolve Vendor (tenant-scoped; graceful fallback to default "Self" vendor if not supplied)
         is_self_purchase = False
+        vendor_base = Vendor.objects.filter(tenant_id=tenant_id) if tenant_id else Vendor.objects.all()
         if not vendor_id or str(vendor_id).strip().lower() in ['null', 'none', '', '0', 'self']:
             is_self_purchase = True
-            vendor = Vendor.objects.filter(
+            vendor = vendor_base.filter(
                 Q(name__iexact='Self') | Q(vendor_type='WHOLESALER_STOCKIST') | Q(name__icontains='Direct Wholesale') | Q(name__icontains='Self')
             ).first()
             if not vendor:
                 vendor = Vendor.objects.create(
+                    tenant=store.tenant,
                     name="Self",
                     phone="9999900000",
                     vendor_type="WHOLESALER_STOCKIST",
@@ -84,9 +89,9 @@ class DockInwardReceivingView(APIView):
                 )
         else:
             try:
-                vendor = Vendor.objects.get(id=int(vendor_id))
+                vendor = vendor_base.get(id=int(vendor_id))
             except (Vendor.DoesNotExist, ValueError):
-                vendor = Vendor.objects.filter(name__icontains=str(vendor_id).strip()).first()
+                vendor = vendor_base.filter(name__icontains=str(vendor_id).strip()).first()
                 if not vendor:
                     return Response({'error': f'Vendor with ID/Name "{vendor_id}" not found'}, status=status.HTTP_404_NOT_FOUND)
 
@@ -97,6 +102,7 @@ class DockInwardReceivingView(APIView):
             credit_days = 0
 
         # Auto-generate distributor invoice number if not provided (e.g. cash memo from mandi)
+        explicit_invoice_num = bool(distributor_invoice_num)
         if not distributor_invoice_num:
             prefix = "CASH-MEMO" if is_self_purchase else "DOCK"
             distributor_invoice_num = f"{prefix}-{timezone.now().strftime('%y%m%d%H%M%S')}-{uuid.uuid4().hex[:4].upper()}"
@@ -104,7 +110,15 @@ class DockInwardReceivingView(APIView):
         if not items_data:
             return Response({'error': 'At least one item must be received'}, status=status.HTTP_400_BAD_REQUEST)
 
-        store = get_object_or_404(Store, id=store_id)
+        # Duplicate supplier invoice guard (prevents accidental double-inwarding the same bill!)
+        allow_dup_inv = str(data.get('allow_duplicate_invoice', '')).lower() in ('true', '1', 'yes')
+        if explicit_invoice_num and not allow_dup_inv:
+            if DistributorInvoice.objects.filter(vendor=vendor, store=store, invoice_number__iexact=distributor_invoice_num).exists():
+                return Response(
+                    {'error': f'Duplicate supplier invoice "{distributor_invoice_num}" already exists for {vendor.name} in this store.'},
+                    status=status.HTTP_409_CONFLICT,
+                )
+
         from core.utils.stores import tenant_has_mega_store
         if (
             store.store_type != 'MEGA_STORE'
@@ -211,6 +225,14 @@ class DockInwardReceivingView(APIView):
                 if calc:
                     exp_date = calc
 
+            allow_expired = str(data.get('allow_expired', '')).lower() in ('true', '1', 'yes')
+            if exp_date and exp_date < timezone.localdate() and not allow_expired:
+                transaction.set_rollback(True)
+                return Response(
+                    {'error': f'Cannot receive already-expired stock for "{product.name}" (Expiry {exp_date}).'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
             is_consignment = bool(getattr(vendor, 'vendor_type', '') == 'CONSIGNMENT_PARTNER')
             if is_consignment:
                 cost_price = Decimal('0.00')
@@ -263,7 +285,14 @@ class DockInwardReceivingView(APIView):
                     batch.selling_price = batch_sp
                     update_b_fields.append('selling_price')
                 if cost_price > 0 and batch.purchase_price != cost_price:
-                    batch.purchase_price = cost_price
+                    # Weighted-average batch cost across existing on-hand units + newly arrived units
+                    from django.db.models import Sum as _Sum
+                    existing_qty = Inventory.objects.filter(batch=batch, on_hand__gt=0).aggregate(s=_Sum('on_hand'))['s'] or Decimal('0.000')
+                    if existing_qty > Decimal('0.000') and (batch.purchase_price or Decimal('0.00')) > Decimal('0.00') and good_qty > Decimal('0.000'):
+                        w_cost = ((existing_qty * batch.purchase_price) + (good_qty * cost_price)) / (existing_qty + good_qty)
+                        batch.purchase_price = w_cost.quantize(Decimal('0.01'))
+                    else:
+                        batch.purchase_price = cost_price
                     batch.cost_pending = False
                     update_b_fields.extend(['purchase_price', 'cost_pending'])
                 if exp_date and batch.expiry_date != exp_date:
@@ -317,6 +346,44 @@ class DockInwardReceivingView(APIView):
                         )
                     floor_inv.on_hand = (floor_inv.on_hand or Decimal('0.000')) + good_qty
                     floor_inv.save(update_fields=['on_hand'])
+                    # Ensure StoreProduct exists & is active for immediate POS billing + log InboundLog for valuation parity
+                    from catalog.models import StoreProduct
+                    sp_obj, sp_created = StoreProduct.objects.get_or_create(
+                        store=store,
+                        product=product,
+                        defaults={
+                            'price': batch_sp or batch_mrp or product.mrp or Decimal('0.00'),
+                            'purchase_price': cost_price,
+                            'is_active': bool(product.sku_status in ('LIVE', 'POS_ONLY') and product.is_active),
+                            'expiry_date': exp_date,
+                        },
+                    )
+                    if not sp_created:
+                        sp_upd = []
+                        if cost_price > Decimal('0.00') and sp_obj.purchase_price != cost_price:
+                            sp_obj.purchase_price = cost_price
+                            sp_upd.append('purchase_price')
+                        if batch_sp is not None and sp_obj.price != batch_sp:
+                            sp_obj.price = batch_sp
+                            sp_upd.append('price')
+                        if exp_date and (not sp_obj.expiry_date or exp_date < sp_obj.expiry_date):
+                            sp_obj.expiry_date = exp_date
+                            sp_upd.append('expiry_date')
+                        if sp_upd:
+                            sp_obj.save(update_fields=sp_upd)
+                    InboundLog.objects.create(
+                        store=store,
+                        product=product,
+                        vendor=vendor,
+                        batch=batch,
+                        bin_location=floor_bin,
+                        quantity=good_qty,
+                        per_piece_price=cost_price,
+                        total_price=(good_qty * cost_price).quantize(Decimal('0.01')),
+                        mrp=batch_mrp or product.mrp or Decimal('0.00'),
+                        distributor_invoice_number=distributor_invoice_num,
+                        received_by=request.user,
+                    )
                     StockMovement.objects.create(
                         inventory=floor_inv,
                         movement_type='INBOUND',
@@ -359,12 +426,20 @@ class DockInwardReceivingView(APIView):
 
             total_line_cost += (total_arrived * cost_price)
 
-            # Update PO item received quantity if linked
+            # Update PO item received quantity if linked (with over-receipt guard)
             if po:
                 po_item = po.items.filter(product__in=[orig_product, product]).first()
                 if po_item:
                     po_credit_qty = good_qty if po_item.product_id == product.id else orig_good_qty
-                    po_item.quantity_received = (po_item.quantity_received or Decimal('0.000')) + po_credit_qty
+                    new_rec = (po_item.quantity_received or Decimal('0.000')) + po_credit_qty
+                    allow_over = str(data.get('allow_over_receipt', '')).lower() in ('true', '1', 'yes')
+                    if not allow_over and po_item.quantity_ordered > 0 and new_rec > (po_item.quantity_ordered * Decimal('1.25')):
+                        transaction.set_rollback(True)
+                        return Response(
+                            {'error': f'Over-receipt blocked for "{product.name}": receiving {new_rec:g} exceeds 125% of PO qty ({po_item.quantity_ordered:g}).'},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+                    po_item.quantity_received = new_rec
                     po_item.save(update_fields=['quantity_received'])
 
         if processed_count == 0:

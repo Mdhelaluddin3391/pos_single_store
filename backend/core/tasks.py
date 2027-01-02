@@ -294,15 +294,25 @@ def send_paylater_monthly_due_reminders_task(dry_run=True, store_id=None, respec
             store_phone = store_obj.support_phone or ''
             end_day_label = getattr(store_obj, 'paylater_alert_end_day', 30) or 30
 
-            customers = PosCustomer.objects.filter(total_due__gt=Decimal('0.00'))
-            if store_id or Store.objects.filter(is_active=True, store_type__in=['SUPER_STORE', 'RETAIL_STORE']).count() > 1:
+            customers = PosCustomer.objects.filter(
+                tenant_id=store_obj.tenant_id,
+                total_due__gt=Decimal('0.00'),
+            )
+            if store_id or Store.objects.filter(tenant_id=store_obj.tenant_id, is_active=True, store_type__in=['SUPER_STORE', 'RETAIL_STORE']).count() > 1:
                 customers = customers.filter(ledger__order__store_id=store_obj.id).distinct()
 
+            ist_start = timezone.make_aware(
+                datetime.datetime.combine(local_today, datetime.time.min),
+                timezone.get_current_timezone(),
+            )
+            ist_end = ist_start + datetime.timedelta(days=1)
             already_sent_today_ids = set(
                 PayLaterReminderLog.objects.filter(
+                    customer__tenant_id=store_obj.tenant_id,
                     channel='WHATSAPP',
                     status='SENT',
-                    created_at__date=local_today,
+                    created_at__gte=ist_start,
+                    created_at__lt=ist_end,
                 ).values_list('customer_id', flat=True)
             )
 

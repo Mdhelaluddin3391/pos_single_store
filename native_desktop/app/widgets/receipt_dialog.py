@@ -354,6 +354,9 @@ class ThermalReceiptPreview(QFrame):
                 pic.setPixmap(pm_logo)
                 self._lay.addWidget(pic)
 
+        if order.get("is_reprint"):
+            _lbl("*** DUPLICATE / REPRINT ***", "font-size: 9.5px; font-weight: 900; color: #B91C1C; letter-spacing: 0.8px;", center=True)
+
         _lbl("RETAIL TAX INVOICE" if gstin else "RETAIL BILL / RECEIPT", "font-size: 9px; font-weight: 800; color: #475569; letter-spacing: 1px;", center=True)
         _lbl(store_name.upper(), f"font-size: {14 if is_compact else 16}px; font-weight: 900; color: #0F172A;", center=True, wrap=True)
         if addr:
@@ -598,13 +601,24 @@ def format_receipt_text(order: dict, store: dict | None = None) -> str:
 
 
 class ReceiptDialog(FreeDialog):
-    def __init__(self, parent, order: dict, store: dict | None = None, auto_printed: bool = False, print_msg: str = ""):
+    def __init__(
+        self,
+        parent,
+        order: dict,
+        store: dict | None = None,
+        auto_printed: bool = False,
+        print_msg: str = "",
+        printing_in_bg: bool = False,
+        is_reprint: bool = False,
+    ):
         super().__init__(parent)
-        self.order = order
-        self.store = store or {}
-        self._plain_text = format_receipt_text(order, store)
-        inv = order.get("invoice_number") or order.get("order_number") or "Receipt"
-        self.setWindowTitle(f"Bill Preview — {inv}")
+        self.order = dict(order or {})
+        if is_reprint:
+            self.order["is_reprint"] = True
+        self.store = dict(store or {})
+        self._plain_text = format_receipt_text(self.order, self.store)
+        inv = self.order.get("invoice_number") or self.order.get("order_number") or "Receipt"
+        self.setWindowTitle(f"Bill Preview — {inv}" + (" (Reprint)" if self.order.get("is_reprint") else ""))
         screen = QApplication.primaryScreen()
         max_h = int(screen.availableGeometry().height() * 0.90) if screen else 780
         self.resize(520, min(800, max(600, max_h)))
@@ -623,22 +637,33 @@ class ReceiptDialog(FreeDialog):
         copy_id_btn.setFixedHeight(28)
         copy_id_btn.setToolTip(f"Copy {inv} to clipboard")
         top_row.addWidget(copy_id_btn)
-        status_pill = QLabel("✓ Auto-Printed" if auto_printed else "Ready to Print")
-        status_pill.setStyleSheet(
-            "background: #0D2E20; color: #4ADE80; border: 1px solid #166534; "
-            "border-radius: 6px; padding: 4px 10px; font-size: 11px; font-weight: 700;"
-            if auto_printed else
-            "background: #17253D; color: #93C5FD; border: 1px solid #2A3F63; "
-            "border-radius: 6px; padding: 4px 10px; font-size: 11px; font-weight: 700;"
-        )
-        top_row.addWidget(status_pill)
+        self.status_pill = QLabel()
+        top_row.addWidget(self.status_pill)
         root.addLayout(top_row)
 
-        if print_msg and not auto_printed:
-            note = QLabel(print_msg)
-            note.setWordWrap(True)
-            note.setStyleSheet("color: #FBBF24; font-size: 11px;")
-            root.addWidget(note)
+        self.print_note_lbl = QLabel("")
+        self.print_note_lbl.setWordWrap(True)
+        self.print_note_lbl.setStyleSheet("color: #FBBF24; font-size: 11px;")
+        self.print_note_lbl.hide()
+        root.addWidget(self.print_note_lbl)
+
+        if printing_in_bg:
+            self.status_pill.setText("Printing…")
+            self.status_pill.setStyleSheet(
+                "background: #3B2606; color: #FDE68A; border: 1px solid #92400E; "
+                "border-radius: 6px; padding: 4px 10px; font-size: 11px; font-weight: 700;"
+            )
+        elif auto_printed:
+            self.set_print_status(True, print_msg)
+        else:
+            self.status_pill.setText("Duplicate Reprint" if self.order.get("is_reprint") else "Ready to Print")
+            self.status_pill.setStyleSheet(
+                "background: #17253D; color: #93C5FD; border: 1px solid #2A3F63; "
+                "border-radius: 6px; padding: 4px 10px; font-size: 11px; font-weight: 700;"
+            )
+            if print_msg:
+                self.print_note_lbl.setText(print_msg)
+                self.print_note_lbl.show()
 
         # Clean scrollable stage displaying crisp white Thermal Paper Receipt centered
         self.scroll = QScrollArea()
@@ -656,7 +681,7 @@ class ReceiptDialog(FreeDialog):
         sl.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
 
         self.paper = ThermalReceiptPreview()
-        self.paper.render_order(order, store=self.store)
+        self.paper.render_order(self.order, store=self.store)
         sl.addWidget(self.paper, 0, Qt.AlignmentFlag.AlignHCenter)
         sl.addStretch(1)
         self.scroll.setWidget(stage)
@@ -675,8 +700,17 @@ class ReceiptDialog(FreeDialog):
         row.addWidget(make_btn("Print Invoice", "", self._on_document_print, icon_name="receipt"))
         row.addWidget(make_btn("Drawer", "", self._on_drawer))
         row.addWidget(make_btn("Copy", "", self._on_copy))
+        pm_up = str(self.order.get("payment_method") or "").upper()
+        has_pl_pay = pm_up == "PAY_LATER" or any(
+            str(p.get("payment_method") or "").upper() == "PAY_LATER"
+            for p in (self.order.get("payments") or [])
+            if isinstance(p, dict)
+        )
+        if has_pl_pay and self.order.get("id"):
+            row.addWidget(make_btn("Wrong Customer? Reassign / Undo", "", self._on_reassign_pay_later))
         row.addStretch()
-        self.new_sale_btn = make_btn("New Sale (Space)", "PrimaryBtn", self.accept)
+        close_lbl = "Close (Space)" if getattr(self, "is_reprint", False) else "New Sale (Space)"
+        self.new_sale_btn = make_btn(close_lbl, "PrimaryBtn", self.accept)
         self.new_sale_btn.setDefault(True)
         row.addWidget(self.new_sale_btn)
         root.addLayout(row)
@@ -687,6 +721,112 @@ class ReceiptDialog(FreeDialog):
         QShortcut(QKeySequence(Qt.Key.Key_Return), self, activated=self.accept)
         self.new_sale_btn.setFocus()
 
+    def set_print_status(self, ok: bool, msg: str = ""):
+        """Update the header pill once background printing finishes."""
+        try:
+            import shiboken6
+            if not shiboken6.isValid(self) or not shiboken6.isValid(self.status_pill):
+                return
+        except Exception:
+            pass
+        if ok:
+            self.status_pill.setText("✓ Auto-Printed")
+            self.status_pill.setStyleSheet(
+                "background: #0D2E20; color: #4ADE80; border: 1px solid #166534; "
+                "border-radius: 6px; padding: 4px 10px; font-size: 11px; font-weight: 700;"
+            )
+            self.print_note_lbl.hide()
+        else:
+            self.status_pill.setText("⚠ Print Failed")
+            self.status_pill.setStyleSheet(
+                "background: #3B161B; color: #FCA5A5; border: 1px solid #DC2626; "
+                "border-radius: 6px; padding: 4px 10px; font-size: 11px; font-weight: 700;"
+            )
+            if msg:
+                self.print_note_lbl.setText(msg)
+                self.print_note_lbl.show()
+
+    def _on_reassign_pay_later(self):
+        from .common import prompt_text, unwrap_list
+        from ..api_client import api
+        from ..workers import run_async
+
+        oid = self.order.get("id")
+        if not oid:
+            return
+        new_phone, ok = prompt_text(
+            self,
+            "Reassign or Undo Pay Later Bill",
+            "Enter the CORRECT customer's mobile number to reassign this Pay Later debit,\n"
+            "OR type  CASH  /  UPI  /  CARD  to convert this bill out of Pay Later:",
+        )
+        if not ok or not new_phone.strip():
+            return
+        raw_val = new_phone.strip()
+        val_up = raw_val.upper()
+        pld = self.order.get("pay_later_details") or {}
+        wrong_cid = self.order.get("pos_customer_id") or pld.get("customer_id")
+        wrong_phone = str(self.order.get("customer_phone") or pld.get("phone") or "").strip()
+
+        def _exec():
+            cid = wrong_cid
+            if not cid and wrong_phone:
+                res = api.get("/orders/pos_customers/", params={"search": wrong_phone})
+                rows = unwrap_list(res)
+                if rows:
+                    cid = rows[0].get("id")
+            if not cid:
+                raise RuntimeError("Could not locate the Pay Later customer for this bill. Use Customers & Pay Later app to adjust.")
+
+            # Find exact DEBIT ledger entry linked to this order
+            led_res = api.get(f"/orders/pos_customers/{cid}/ledger/")
+            entries = led_res.get("ledger") if isinstance(led_res, dict) else unwrap_list(led_res)
+            ledger_id = None
+            for e in (entries or []):
+                if str(e.get("type") or "").upper() == "DEBIT" and (
+                    str(e.get("order_id") or e.get("order") or "") == str(oid)
+                    or str(e.get("invoice_number") or "") == str(self.order.get("invoice_number") or "")
+                ):
+                    ledger_id = e.get("id")
+                    break
+            if not ledger_id:
+                raise RuntimeError("Could not locate the Pay Later debit ledger entry for this bill.")
+
+            if val_up in ("CASH", "UPI", "CARD", "CHEQUE"):
+                return api.post(
+                    f"/orders/pos_customers/{cid}/undo_debit/",
+                    json_body={
+                        "ledger_id": ledger_id,
+                        "settled_via": val_up,
+                        "reason": f"Converted from Receipt Dialog to {val_up}",
+                    },
+                )
+
+            # Lookup target customer by mobile number
+            t_res = api.get("/orders/pos_customers/", params={"search": raw_val})
+            t_rows = unwrap_list(t_res)
+            target = next((c for c in t_rows if raw_val[-10:] in str(c.get("phone") or "")), t_rows[0] if t_rows else None)
+            if not target or not target.get("id"):
+                raise RuntimeError(f"No Pay Later customer found matching '{raw_val}'. Create their account first in Customers & Pay Later.")
+            return api.post(
+                f"/orders/pos_customers/{cid}/reassign_debit/",
+                json_body={
+                    "ledger_id": ledger_id,
+                    "target_customer_id": target["id"],
+                    "reason": "Reassigned from Receipt Dialog",
+                },
+            )
+
+        run_async(
+            _exec,
+            on_success=lambda r: show_info(
+                self,
+                "Pay Later Updated",
+                (r or {}).get("message") or (f"Converted Pay Later bill to {val_up}." if val_up in ("CASH", "UPI", "CARD", "CHEQUE") else f"Pay Later debit reassigned to {raw_val}."),
+            ),
+            on_error=lambda m: show_error(self, "Pay Later Update Failed", m),
+        )
+
     def _on_print(self):
         from ..workers import run_async
         self.print_btn.setEnabled(False)
@@ -696,6 +836,7 @@ class ReceiptDialog(FreeDialog):
             self.print_btn.setEnabled(True)
             self.print_btn.setText("Print (P)")
             ok, msg = res
+            self.set_print_status(ok, msg)
             if ok:
                 show_info(self, "Receipt Printed", msg)
             else:

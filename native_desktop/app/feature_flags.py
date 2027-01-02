@@ -13,6 +13,9 @@ BUSINESS_PROFILES: tuple[tuple[str, str], ...] = (
     ("CLOTHING_APPAREL", "Clothing & Apparel"),
     ("PHARMACY", "Pharmacy / Medical Store"),
     ("ELECTRONICS", "Electronics & Appliances"),
+    ("JEWELLERY_OPTICAL", "Jewellery & Optical Boutique"),
+    ("FOOTWEAR", "Footwear & Accessories"),
+    ("BAKERY_CAFE", "Bakery, Sweets & Dairy"),
 )
 
 # (key, label, short description)
@@ -20,6 +23,7 @@ FEATURE_DEFS: tuple[tuple[str, str, str], ...] = (
     ("loose_items", "Loose & Weight-Based Items", "Loose & Bulk tab, weight popup at POS, and scale stickers"),
     ("weighing_scale_prefix", "Weighing Scale Barcodes (Prefix 20)", "Decode pre-packed EAN-13 weight stickers directly at POS"),
     ("apparel_hang_tags", "Apparel Hang-Tags Studio", "Size-grid garment hang-tags and wash-care ribbon labels"),
+    ("jewellery_dumbbell_tags", "Jewellery & Optical Dumbbell Tags", "Rat-tail 72×10 / 80×12 mm purity, weight & micro-barcode tags"),
     ("size_color_variants", "Size, Color & Style Notes", "Garment size/color/style helper fields in Product Master"),
     ("batch_expiry", "Batch & Expiry Tracking", "Expiry & Batches alerts tab in Inventory & GRN"),
     ("bin_tracking", "Rack / Bin Location Tracking", "Put-Away Queue tab and Bin & Rack label printing"),
@@ -119,6 +123,7 @@ PROFILE_PRESETS: dict[str, dict[str, bool]] = {
         "loose_items": False,
         "weighing_scale_prefix": False,
         "apparel_hang_tags": False,
+        "jewellery_dumbbell_tags": False,
         "size_color_variants": False,
         "batch_expiry": False,
         "bin_tracking": True,
@@ -133,6 +138,66 @@ PROFILE_PRESETS: dict[str, dict[str, bool]] = {
         "consignment_partners": False,
         "use_categories": True,
         "use_brands": True,
+    },
+    "JEWELLERY_OPTICAL": {
+        "loose_items": False,
+        "weighing_scale_prefix": False,
+        "apparel_hang_tags": False,
+        "jewellery_dumbbell_tags": True,
+        "size_color_variants": True,
+        "batch_expiry": False,
+        "bin_tracking": False,
+        "serial_warranty": True,
+        "pharmacy_rx": False,
+        "pay_later_credit": True,
+        "pos_cheque": True,
+        "require_customer_phone": True,
+        "require_customer_name": True,
+        "loyalty_offers": True,
+        "auto_reorder": False,
+        "consignment_partners": False,
+        "use_categories": True,
+        "use_brands": True,
+    },
+    "FOOTWEAR": {
+        "loose_items": False,
+        "weighing_scale_prefix": False,
+        "apparel_hang_tags": True,
+        "jewellery_dumbbell_tags": False,
+        "size_color_variants": True,
+        "batch_expiry": False,
+        "bin_tracking": True,
+        "serial_warranty": False,
+        "pharmacy_rx": False,
+        "pay_later_credit": True,
+        "pos_cheque": True,
+        "require_customer_phone": False,
+        "require_customer_name": False,
+        "loyalty_offers": True,
+        "auto_reorder": True,
+        "consignment_partners": False,
+        "use_categories": True,
+        "use_brands": True,
+    },
+    "BAKERY_CAFE": {
+        "loose_items": True,
+        "weighing_scale_prefix": True,
+        "apparel_hang_tags": False,
+        "jewellery_dumbbell_tags": False,
+        "size_color_variants": False,
+        "batch_expiry": True,
+        "bin_tracking": False,
+        "serial_warranty": False,
+        "pharmacy_rx": False,
+        "pay_later_credit": True,
+        "pos_cheque": False,
+        "require_customer_phone": False,
+        "require_customer_name": False,
+        "loyalty_offers": True,
+        "auto_reorder": True,
+        "consignment_partners": False,
+        "use_categories": True,
+        "use_brands": False,
     },
 }
 
@@ -222,11 +287,16 @@ def persist_store_features_locally(store_data: dict) -> dict[str, bool]:
     feats = resolve_features(store_data, cfg={})
     qr_cfg = get_qr_display_config(store_data, cfg={})
     loose_on = bool(feats.get("loose_items"))
+    raw_loose_mode = str(tcfg.get("loose_billing_mode") or "").upper()
+    if loose_on:
+        eff_loose_mode = raw_loose_mode if raw_loose_mode in ("COUNTER_WEIGHT", "PREPACK_BARCODE") else "PREPACK_BARCODE"
+    else:
+        eff_loose_mode = "OFF"
     save_config({
         "business_profile": profile,
         "store_features": feats,
         "loose_items_enabled": loose_on,
-        "loose_billing_mode": "PREPACK_BARCODE" if loose_on else "OFF",
+        "loose_billing_mode": eff_loose_mode,
         "weight_barcode_prefix": str(tcfg.get("weight_barcode_prefix") or "20"),
         **qr_cfg,
     })

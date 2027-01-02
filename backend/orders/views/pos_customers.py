@@ -22,6 +22,8 @@ from ..serializers import PayLaterLedgerSerializer, PayLaterReminderLogSerialize
 
 logger = logging.getLogger(__name__)
 
+from exidash_backend.pagination import AdminPagination
+from core.utils.security import sanitize_csv_row
 from .helpers import _parse_pos_int, _to_finite_decimal
 
 
@@ -30,6 +32,7 @@ class PosCustomerViewSet(viewsets.ModelViewSet):
     filter_backends = [filters.SearchFilter]
     search_fields = ['name', 'phone', 'address', 'notes']
     serializer_class = PosCustomerSerializer
+    pagination_class = AdminPagination
 
     def get_permissions(self):
         if self.action in (
@@ -58,7 +61,8 @@ class PosCustomerViewSet(viewsets.ModelViewSet):
         )
         last_customer_order_sq = Subquery(
             Order.objects.filter(
-                Q(paylaterledger__customer=OuterRef('pk')) | Q(customer_phone=OuterRef('phone'))
+                Q(paylaterledger__customer=OuterRef('pk'))
+                | Q(customer_phone=OuterRef('phone'), tenant_id=OuterRef('tenant_id'))
             )
             .exclude(status='CANCELLED')
             .order_by('-created_at', '-id')
@@ -69,6 +73,16 @@ class PosCustomerViewSet(viewsets.ModelViewSet):
             .order_by('-created_at', '-id')
             .values('created_at')[:1]
         )
+        last_reminder_at_sq = Subquery(
+            PayLaterReminderLog.objects.filter(customer=OuterRef('pk'))
+            .order_by('-created_at', '-id')
+            .values('created_at')[:1]
+        )
+        last_reminder_ch_sq = Subquery(
+            PayLaterReminderLog.objects.filter(customer=OuterRef('pk'))
+            .order_by('-created_at', '-id')
+            .values('channel')[:1]
+        )
         orders_count_sq = Subquery(
             PayLaterLedger.objects.filter(customer=OuterRef('pk'), type='DEBIT')
             .values('customer')
@@ -77,7 +91,7 @@ class PosCustomerViewSet(viewsets.ModelViewSet):
             output_field=django_models.IntegerField(),
         )
         pos_bills_count_sq = Subquery(
-            Order.objects.filter(customer_phone=OuterRef('phone'), order_type='OFFLINE')
+            Order.objects.filter(customer_phone=OuterRef('phone'), tenant_id=OuterRef('tenant_id'), order_type='OFFLINE')
             .exclude(status='CANCELLED')
             .order_by().annotate(_g=Value(1)).values('_g')
             .annotate(c=Count('id'))
@@ -85,7 +99,7 @@ class PosCustomerViewSet(viewsets.ModelViewSet):
             output_field=django_models.IntegerField(),
         )
         pos_total_spent_sq = Subquery(
-            Order.objects.filter(customer_phone=OuterRef('phone'), order_type='OFFLINE')
+            Order.objects.filter(customer_phone=OuterRef('phone'), tenant_id=OuterRef('tenant_id'), order_type='OFFLINE')
             .exclude(status='CANCELLED')
             .order_by().annotate(_g=Value(1)).values('_g')
             .annotate(s=Sum('total_amount'))
@@ -97,6 +111,8 @@ class PosCustomerViewSet(viewsets.ModelViewSet):
             _last_manual_debit_at=last_manual_debit_sq,
             _last_customer_order_at=last_customer_order_sq,
             _last_credit_at=last_credit_sq,
+            _last_reminder_at=last_reminder_at_sq,
+            _last_reminder_channel=last_reminder_ch_sq,
             _orders_count=Coalesce(orders_count_sq, Value(0)),
             _pos_bills_count=Coalesce(pos_bills_count_sq, Value(0)),
             _pos_total_spent=Coalesce(pos_total_spent_sq, Value(Decimal('0.00'))),
@@ -188,10 +204,10 @@ class PosCustomerViewSet(viewsets.ModelViewSet):
         new_phone = instance.phone
         new_name = instance.name
         if (old_phone and old_phone != new_phone) or (old_name and old_name != new_name):
-            Order.objects.filter(customer_phone=old_phone).update(
-                customer_phone=new_phone,
-                customer_name=new_name
-            )
+            ord_qs = Order.objects.filter(customer_phone=old_phone)
+            if instance.tenant_id:
+                ord_qs = ord_qs.filter(tenant_id=instance.tenant_id)
+            ord_qs.update(customer_phone=new_phone, customer_name=new_name)
 
     def destroy(self, request, *args, **kwargs):
         user_role = getattr(request.user, 'role', '')
@@ -202,9 +218,13 @@ class PosCustomerViewSet(viewsets.ModelViewSet):
             )
         customer = self.get_object()
         due = customer.total_due if customer.total_due is not None else Decimal('0.00')
-        if due > 0:
+        if due != Decimal('0.00'):
             return Response({
-                'error': f'Cannot delete customer with pending dues of ₹{due:.2f}. Please clear their outstanding balance first.'
+                'error': f'Cannot delete customer with non-zero balance (₹{due:.2f}). Please settle their balance to ₹0.00 first.'
+            }, status=status.HTTP_400_BAD_REQUEST)
+        if customer.ledger.exists():
+            return Response({
+                'error': 'Cannot permanently delete a customer with existing Pay Later ledger history (audit trail protection).'
             }, status=status.HTTP_400_BAD_REQUEST)
         return super().destroy(request, *args, **kwargs)
 
@@ -225,6 +245,7 @@ class PosCustomerViewSet(viewsets.ModelViewSet):
         clean_name = "".join([c if c.isalnum() else "_" for c in (customer.name or "Customer")])
         response = HttpResponse(pdf_bytes, content_type='application/pdf')
         response['Content-Disposition'] = f'inline; filename="{clean_name}_Passbook_A4.pdf"'
+        response['Cache-Control'] = 'no-store, private'
         return response
 
     @action(detail=True, methods=['post', 'patch'], url_path='set_credit_limit', permission_classes=[IsManagerOrAdmin])
@@ -299,13 +320,23 @@ class PosCustomerViewSet(viewsets.ModelViewSet):
             desc_parts.append(notes)
         description = ' · '.join(desc_parts)
 
+        from core.utils.stores import resolve_authorized_store_id
+        from core.admin_views.accounting import _ensure_month_unlocked
+        from warehouse.models import Store as WhStore
+        sid, err = resolve_authorized_store_id(request, allow_global_for_admin=True)
+        if err:
+            return err
+        store = WhStore.objects.filter(id=sid).first() if sid else getattr(request.user, 'store', None)
+        _ensure_month_unlocked(store, timezone.localtime(timezone.now()).strftime('%Y-%m'), "record Pay Later payments", channel='POS')
+        counter_name = str(request.data.get('counter_name') or '').strip() or None
+
         with transaction.atomic():
             customer = PosCustomer.objects.select_for_update().get(pk=customer_obj.pk)
             curr_due = customer.total_due if customer.total_due is not None else Decimal('0.00')
             customer.total_due = curr_due - amount_dec
             customer.save(update_fields=['total_due', 'updated_at'])
-            
-            PayLaterLedger.objects.create(
+
+            entry = PayLaterLedger.objects.create(
                 customer=customer,
                 amount=amount_dec,
                 type='CREDIT',
@@ -315,20 +346,22 @@ class PosCustomerViewSet(viewsets.ModelViewSet):
 
             if payment_method in ('CASH', 'COD'):
                 from core.accounting_services import record_shift_cash_movement
-                store = getattr(request.user, 'store', None)
-                if not store:
+                eff_store = store
+                if not eff_store:
                     last_debit = PayLaterLedger.objects.filter(customer=customer, order__store__isnull=False).select_related('order__store').order_by('-created_at').first()
-                    store = last_debit.order.store if last_debit and last_debit.order else None
+                    eff_store = last_debit.order.store if last_debit and last_debit.order else None
                 record_shift_cash_movement(
-                    store=store,
+                    store=eff_store,
                     amount=amount_dec,
                     tx_type='CASH_IN',
-                    reason=f"Udari Recovery (CASH): {customer.name or customer.phone}",
+                    reason=f"Pay Later Recovery (CASH): {customer.name or customer.phone}",
                     user=request.user,
+                    counter_name=counter_name,
                 )
-            
+
         return Response({
-            'message': 'Payment received successfully', 
+            'message': 'Payment received successfully',
+            'ledger_id': entry.id,
             'total_due': float(customer.total_due),
             'available_credit': float(customer.available_credit) if customer.available_credit is not None else None,
             'is_credit_exceeded': customer.is_credit_exceeded
@@ -355,6 +388,21 @@ class PosCustomerViewSet(viewsets.ModelViewSet):
             if not ledger_entry:
                 return Response({'error': 'Credit payment transaction not found for this customer.'}, status=status.HTTP_404_NOT_FOUND)
 
+            orig_desc = str(ledger_entry.description or '')
+            if ledger_entry.order_id is not None or orig_desc.lower().startswith('return/refund'):
+                return Response(
+                    {'error': 'Order return/refund credits cannot be reverted here. Manage them through Bills & Returns.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            from core.admin_views.accounting import _ensure_month_unlocked
+            store = getattr(request.user, 'store', None)
+            if not store:
+                last_debit = PayLaterLedger.objects.filter(customer=customer, order__store__isnull=False).select_related('order__store').order_by('-created_at').first()
+                store = last_debit.order.store if last_debit and last_debit.order else None
+            entry_period = timezone.localtime(ledger_entry.created_at).strftime('%Y-%m')
+            _ensure_month_unlocked(store, entry_period, "revert Pay Later payment", channel='POS')
+
             elapsed_seconds = max(0, int((timezone.now() - ledger_entry.created_at).total_seconds()))
             if not is_manager and elapsed_seconds > 300:
                 mins = max(5, elapsed_seconds // 60)
@@ -369,17 +417,43 @@ class PosCustomerViewSet(viewsets.ModelViewSet):
                 )
 
             amount = Decimal(str(ledger_entry.amount))
-            orig_desc = str(ledger_entry.description or '')
             desc_upper = orig_desc.upper()
             customer.total_due = (customer.total_due or Decimal('0.00')) + amount
             customer.save(update_fields=['total_due', 'updated_at'])
+
+            # Reverse posted Double-Entry GL journal if this recovery was already synced
+            try:
+                from accounting.models import JournalEntry
+                from accounting.services import post_journal
+                orig_je = (
+                    JournalEntry.objects.select_for_update()
+                    .filter(reference_type='PAY_LATER_RECOVERY', reference_id=str(ledger_id), is_reversed=False)
+                    .prefetch_related('lines__account')
+                    .first()
+                )
+                if orig_je:
+                    rev_lines = [
+                        {'account': ln.account, 'debit': ln.credit, 'credit': ln.debit, 'narration': f'Reverted: {ln.narration}'[:200]}
+                        for ln in orig_je.lines.all()
+                    ]
+                    if rev_lines:
+                        post_journal(
+                            tenant=orig_je.tenant,
+                            store=orig_je.store,
+                            entry_date=timezone.localdate(),
+                            reference_type='REVERSAL',
+                            reference_id=str(orig_je.id),
+                            description=f'Reversal of Pay Later Recovery #{ledger_id}',
+                            lines=rev_lines,
+                            created_by=request.user,
+                        )
+                        orig_je.is_reversed = True
+                        orig_je.save(update_fields=['is_reversed'])
+            except Exception:
+                pass
+
             ledger_entry.delete()
             sync_customer_loyalty_cache(customer)
-
-            store = getattr(request.user, 'store', None)
-            if not store:
-                last_debit = PayLaterLedger.objects.filter(customer=customer, order__store__isnull=False).select_related('order__store').order_by('-created_at').first()
-                store = last_debit.order.store if last_debit and last_debit.order else None
 
             if 'VIA CASH' in desc_upper or 'VIA COD' in desc_upper:
                 from core.accounting_services import record_shift_cash_movement
@@ -387,7 +461,7 @@ class PosCustomerViewSet(viewsets.ModelViewSet):
                     store=store,
                     amount=amount,
                     tx_type='CASH_OUT',
-                    reason=f"Reverted Udari Cash Receipt: {customer.name or customer.phone}" + (f" ({reason})" if reason else ""),
+                    reason=f"Reverted Pay Later Cash Receipt: {customer.name or customer.phone}" + (f" ({reason})" if reason else ""),
                     user=request.user,
                 )
 
@@ -428,7 +502,7 @@ class PosCustomerViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'], url_path='add_opening_balance', permission_classes=[IsManagerOrAdmin])
     def add_opening_balance(self, request, pk=None):
-        """Record a manual Udari / opening paper-register balance debit (Manager/Admin only)."""
+        """Record a manual customer credit / opening balance debit (Manager/Admin only)."""
         customer_obj = self.get_object()
         amount_dec = _to_finite_decimal(request.data.get('amount'))
         notes = str(request.data.get('notes') or request.data.get('description') or '').strip()
@@ -604,7 +678,13 @@ class PosCustomerViewSet(viewsets.ModelViewSet):
                 order.payment_method = distinct_methods[0] if len(distinct_methods) == 1 else 'MIXED'
                 order.save(update_fields=['payment_method'])
 
-                if settled_via == 'CASH':
+                # Only add ShiftTransaction CASH_IN if this order belongs to a CLOSED/older shift;
+                # if it belongs to a currently OPEN shift, updating OrderPayment -> CASH already adds it to cash_sales (prevents 2x double-count!)
+                order_on_open_shift = bool(
+                    getattr(order, 'pos_shift_id', None)
+                    and getattr(order.pos_shift, 'status', '') == 'OPEN'
+                )
+                if settled_via == 'CASH' and not order_on_open_shift:
                     from core.accounting_services import record_shift_cash_movement
                     record_shift_cash_movement(
                         store=order.store or getattr(request.user, 'store', None),
@@ -677,7 +757,7 @@ class PosCustomerViewSet(viewsets.ModelViewSet):
             avail = max(0.0, lim - due) if lim is not None else ''
             last_dt = getattr(c, '_last_order_at', None)
             days_idle = (now - last_dt).days if last_dt else ''
-            writer.writerow([
+            writer.writerow(sanitize_csv_row([
                 c.id, c.name or '', c.phone or '', (c.address or '').replace('\n', ' '),
                 f'{due:.2f}', f'{lim:.2f}' if lim is not None else 'Unlimited',
                 f'{avail:.2f}' if avail != '' else 'Unlimited',
@@ -687,14 +767,17 @@ class PosCustomerViewSet(viewsets.ModelViewSet):
                 getattr(c, '_pos_bills_count', 0) or 0,
                 f'{float(getattr(c, "_pos_total_spent", 0) or 0):.2f}',
                 f'{float(c.lifetime_eligible_spend or 0):.2f}',
-            ])
+            ]))
         return response
 
     @staticmethod
-    def _collect_unregistered_order_phones(store_id=None):
+    def _collect_unregistered_order_phones(store_id=None, tenant_id=None):
         import re
+        cust_qs = PosCustomer.objects.all()
+        if tenant_id:
+            cust_qs = cust_qs.filter(tenant_id=tenant_id)
         registered_digits = set()
-        for p in PosCustomer.objects.values_list('phone', flat=True):
+        for p in cust_qs.values_list('phone', flat=True):
             digits = re.sub(r'\D', '', str(p or ''))
             if digits:
                 registered_digits.add(digits[-10:] if len(digits) > 10 else digits)
@@ -702,6 +785,8 @@ class PosCustomerViewSet(viewsets.ModelViewSet):
         orders_qs = Order.objects.filter(order_type='OFFLINE').exclude(status='CANCELLED').exclude(
             customer_phone__isnull=True
         ).exclude(customer_phone='')
+        if tenant_id:
+            orders_qs = orders_qs.filter(Q(tenant_id=tenant_id) | Q(store__tenant_id=tenant_id))
         if store_id:
             orders_qs = orders_qs.filter(store_id=store_id)
 
@@ -760,7 +845,9 @@ class PosCustomerViewSet(viewsets.ModelViewSet):
         orders_with_phone = orders_with_phone_qs.count()
         unique_phones_in_orders = orders_with_phone_qs.values('customer_phone').distinct().count()
 
-        unregistered_items = self._collect_unregistered_order_phones(store_id=store_id)
+        from core.utils.tenant_scope import get_request_tenant_id
+        req_tid = get_request_tenant_id(request)
+        unregistered_items = self._collect_unregistered_order_phones(store_id=store_id, tenant_id=req_tid)
         syncable_count = sum(1 for item in unregistered_items if not item['is_dummy'])
 
         agg = customers_qs.aggregate(
@@ -789,16 +876,23 @@ class PosCustomerViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['get'], url_path='unregistered_phones')
     def unregistered_phones(self, request):
-        from core.utils.stores import parse_store_id
-        store_id = parse_store_id(request.query_params.get('store_id') or request.query_params.get('store'))
-        items = self._collect_unregistered_order_phones(store_id=store_id)
+        from core.utils.stores import resolve_authorized_store_id
+        from core.utils.tenant_scope import get_request_tenant_id
+        store_id, err = resolve_authorized_store_id(request, allow_global_for_admin=True)
+        if err:
+            return err
+        items = self._collect_unregistered_order_phones(store_id=store_id, tenant_id=get_request_tenant_id(request))
         return Response({'count': len(items), 'results': items})
 
     @action(detail=False, methods=['post'], url_path='sync_from_orders', permission_classes=[IsManagerOrAdmin])
     def sync_from_orders(self, request):
-        from core.utils.stores import parse_store_id
-        store_id = parse_store_id(request.data.get('store_id') or request.query_params.get('store_id'))
-        items = self._collect_unregistered_order_phones(store_id=store_id)
+        from core.utils.stores import resolve_authorized_store_id
+        from core.utils.tenant_scope import resolve_create_tenant
+        store_id, err = resolve_authorized_store_id(request, allow_global_for_admin=True)
+        if err:
+            return err
+        tenant = resolve_create_tenant(request)
+        items = self._collect_unregistered_order_phones(store_id=store_id, tenant_id=tenant.id if tenant else None)
         created = 0
         skipped_dummy = 0
         with transaction.atomic():
@@ -809,6 +903,7 @@ class PosCustomerViewSet(viewsets.ModelViewSet):
                 phone = item['phone']
                 name = item['name'] or f"Customer {phone[-4:]}"
                 _, was_created = PosCustomer.objects.get_or_create(
+                    tenant=tenant,
                     phone=phone,
                     defaults={'name': name, 'total_due': Decimal('0.00')},
                 )
@@ -823,14 +918,19 @@ class PosCustomerViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['get'], url_path='orders')
     def orders(self, request, pk=None):
         from django.db.models import Count
-        from core.utils.stores import parse_store_id
+        from core.utils.stores import resolve_authorized_store_id
         customer = self.get_object()
-        store_id = parse_store_id(request.query_params.get('store_id') or request.query_params.get('store'))
+        store_id, err = resolve_authorized_store_id(request, allow_global_for_admin=True)
+        if err:
+            return err
 
         qs = Order.objects.filter(
             Q(customer_phone=customer.phone) | Q(paylaterledger__customer=customer),
             order_type='OFFLINE',
-        ).select_related('store').prefetch_related('payments', 'paylaterledger_set').annotate(
+        )
+        if customer.tenant_id:
+            qs = qs.filter(Q(tenant_id=customer.tenant_id) | Q(store__tenant_id=customer.tenant_id))
+        qs = qs.select_related('store').prefetch_related('payments', 'paylaterledger_set').annotate(
             _items_count=Count('items', distinct=True)
         ).distinct().order_by('-created_at', '-id')
         if store_id:
@@ -930,27 +1030,43 @@ class PosCustomerViewSet(viewsets.ModelViewSet):
             created_at__lte=today_end
         ).aggregate(total=Sum('amount'))['total'] or 0
 
-        # AR Aging Buckets across pending-due customers (based on last order / debit activity)
+        # True FIFO Unpaid-Debit AR Aging Buckets (oldest unpaid debt stays in its true aging bucket!)
         aging = {
             'd0_7': {'count': 0, 'amount': 0.0},
             'd8_30': {'count': 0, 'amount': 0.0},
             'd31_60': {'count': 0, 'amount': 0.0},
             'd60_plus': {'count': 0, 'amount': 0.0},
         }
-        for c in annotated_qs.filter(total_due__gt=Decimal('0.00')):
-            due_f = float(c.total_due or 0)
-            last_dt = getattr(c, '_last_order_at', None) or c.updated_at or now
-            days_old = max(0, (now - last_dt).days)
-            if days_old <= 7:
-                key = 'd0_7'
-            elif days_old <= 30:
-                key = 'd8_30'
-            elif days_old <= 60:
-                key = 'd31_60'
-            else:
-                key = 'd60_plus'
-            aging[key]['count'] += 1
-            aging[key]['amount'] = round(aging[key]['amount'] + due_f, 2)
+        due_custs = list(customers_qs.filter(total_due__gt=Decimal('0.00')).values_list('id', 'total_due', 'updated_at'))
+        if due_custs:
+            due_ids = [cid for cid, _, _ in due_custs]
+            debits_by_cust = {}
+            for cid, amt, c_at in (
+                PayLaterLedger.objects.filter(customer_id__in=due_ids, type='DEBIT')
+                .order_by('-created_at', '-id')
+                .values_list('customer_id', 'amount', 'created_at')
+            ):
+                debits_by_cust.setdefault(cid, []).append((Decimal(str(amt or 0)), c_at))
+            for cid, tot_due_val, upd_at in due_custs:
+                rem = Decimal(str(tot_due_val or 0))
+                cust_buckets_hit = set()
+                # Walk debits newest-first: the unpaid balance corresponds to the most recent debits remaining after FIFO credits
+                for d_amt, d_at in debits_by_cust.get(cid, []):
+                    if rem <= Decimal('0.00'):
+                        break
+                    chunk = min(rem, d_amt)
+                    days_old = max(0, (now - d_at).days) if d_at else 0
+                    key = 'd0_7' if days_old <= 7 else ('d8_30' if days_old <= 30 else ('d31_60' if days_old <= 60 else 'd60_plus'))
+                    aging[key]['amount'] = round(aging[key]['amount'] + float(chunk), 2)
+                    cust_buckets_hit.add(key)
+                    rem -= chunk
+                if rem > Decimal('0.00'):
+                    days_old = max(0, (now - (upd_at or now)).days)
+                    key = 'd0_7' if days_old <= 7 else ('d8_30' if days_old <= 30 else ('d31_60' if days_old <= 60 else 'd60_plus'))
+                    aging[key]['amount'] = round(aging[key]['amount'] + float(rem), 2)
+                    cust_buckets_hit.add(key)
+                for bk in cust_buckets_hit:
+                    aging[bk]['count'] += 1
 
         return Response({
             'total_outstanding_due': float(total_due),
@@ -998,10 +1114,24 @@ class PosCustomerViewSet(viewsets.ModelViewSet):
         if channel not in ['WHATSAPP', 'SMS']:
             channel = 'WHATSAPP'
 
-        sid, _ = resolve_authorized_store_id(request, allow_global_for_admin=True)
+        # 24-hour anti-spam cooldown unless explicitly forced
+        force_send = str(request.data.get('force', '')).lower() in ('true', '1', 'yes')
+        if not force_send:
+            recent_sent = customer.reminder_logs.filter(
+                channel=channel, status='SENT', created_at__gte=timezone.now() - timedelta(hours=24)
+            ).first()
+            if recent_sent:
+                return Response(
+                    {'error': f'A {channel} reminder was already sent to {customer.name} within the last 24 hours. Pass force=true to resend.'},
+                    status=status.HTTP_429_TOO_MANY_REQUESTS,
+                )
+
+        sid, err = resolve_authorized_store_id(request, allow_global_for_admin=True)
+        if err:
+            return err
         store_obj = (
             Store.objects.filter(id=sid).first() if sid else None
-        ) or Store.objects.filter(is_active=True, store_type__in=['SUPER_STORE', 'RETAIL_STORE']).first() or Store.objects.filter(is_active=True).first()
+        ) or Store.objects.filter(tenant_id=customer.tenant_id, is_active=True, store_type__in=['SUPER_STORE', 'RETAIL_STORE']).first() or Store.objects.filter(tenant_id=customer.tenant_id, is_active=True).first()
 
         store_name = (store_obj.pos_display_name or store_obj.name) if store_obj else "Store"
         store_phone = (store_obj.support_phone or '') if store_obj else ''
@@ -1110,16 +1240,17 @@ class PosCustomerViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['get'], url_path='due_reminder_summary')
     def due_reminder_summary(self, request):
         from core.utils.notifications import clean_indian_phone
-        from core.utils.stores import parse_store_id
+        from core.utils.stores import resolve_authorized_store_id
+        from core.utils.tenant_scope import filter_queryset_by_tenant
         from decimal import Decimal
         from warehouse.models import Store
 
-        store_id = parse_store_id(request.query_params.get('store_id') or request.query_params.get('store'))
-        if not store_id and getattr(request.user, 'store_id', None):
-            store_id = request.user.store_id
+        store_id, err = resolve_authorized_store_id(request, allow_global_for_admin=True)
+        if err:
+            return err
         active_store = (
             Store.objects.filter(id=store_id).first() if store_id else None
-        ) or getattr(request.user, 'store', None) or Store.objects.filter(is_active=True, store_type__in=['SUPER_STORE', 'RETAIL_STORE']).first() or Store.objects.filter(is_active=True).first()
+        ) or getattr(request.user, 'store', None)
         store_name = (
             (getattr(active_store, 'pos_display_name', '') or getattr(active_store, 'name', ''))
             if active_store else 'ExiDash'
@@ -1128,7 +1259,9 @@ class PosCustomerViewSet(viewsets.ModelViewSet):
         end_day_label = getattr(active_store, 'paylater_alert_end_day', 30) if active_store else 30
         contact_line = f"\nContact: {store_phone}" if store_phone else ""
 
-        customers = PosCustomer.objects.filter(total_due__gt=Decimal('0.00')).order_by('-total_due')
+        customers = filter_queryset_by_tenant(
+            PosCustomer.objects.filter(total_due__gt=Decimal('0.00')), request
+        ).prefetch_related('reminder_logs').order_by('-total_due')
         if store_id:
             customers = customers.filter(Q(ledger__order__store_id=store_id) | Q(ledger__isnull=True)).distinct()
         results = []
@@ -1178,7 +1311,9 @@ class PosCustomerViewSet(viewsets.ModelViewSet):
         dry_run = request.data.get('dry_run', True)
         from core.utils.stores import resolve_authorized_store_id
         from core.tasks import send_paylater_monthly_due_reminders_task
-        sid, _ = resolve_authorized_store_id(request, allow_global_for_admin=True)
+        sid, err = resolve_authorized_store_id(request, allow_global_for_admin=True)
+        if err:
+            return err
         task = send_paylater_monthly_due_reminders_task.delay(dry_run=dry_run, store_id=sid, respect_window=False)
         return Response({
             'message': 'Bulk WhatsApp API reminder task dispatched asynchronously.',

@@ -23,15 +23,13 @@ def parse_store_id(raw_store):
 
 
 def is_global_admin(user):
-    """True only for platform-wide administrators."""
-    return bool(
-        user
-        and getattr(user, 'is_authenticated', False)
-        and (
-            getattr(user, 'is_superuser', False)
-            or getattr(user, 'role', '') == 'CEO'
-        )
-    )
+    """True only for platform-wide administrators (never tenant-scoped CEOs)."""
+    if not (user and getattr(user, 'is_authenticated', False)):
+        return False
+    if getattr(user, 'is_superuser', False):
+        return True
+    role = (getattr(user, 'role', '') or '').upper()
+    return bool(role == 'CEO' and getattr(user, 'tenant_id', None) is None)
 
 
 def resolve_user_tenant_id(user):
