@@ -1,11 +1,133 @@
 @import "tailwindcss";
 
+:root {
+  --bg: #F7F4EE;
+  --surface: #FDFBF7;
+  --raised: #EFE9DF;
+  --ink: #1F1B16;
+  --ink-secondary: #5E554A;
+  --ink-muted: #7B7266;
+  --hairline: rgba(31, 27, 22, 0.09);
+  --hairline-strong: rgba(31, 27, 22, 0.16);
+  --accent: #15803D;
+  --accent-hover: #166534;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 @layer base {
   html {
     scroll-behavior: smooth;
-    font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-family: "Instrument Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background-color: var(--bg);
+    color: var(--ink);
   }
+
+  .font-display {
+    font-family: "Newsreader", Georgia, serif;
+  }
+
+  .font-mono-num {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
+}
+
+/* Deliberate, single-curve entrance & scroll-reveal choreography */
+@keyframes finovaEnter {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.enter-rise {
+  opacity: 0;
+  animation: finovaEnter 460ms var(--ease-out) forwards;
+}
+
+.enter-d1 { animation-delay: 50ms; }
+.enter-d2 { animation-delay: 110ms; }
+.enter-d3 { animation-delay: 170ms; }
+.enter-d4 { animation-delay: 230ms; }
+.enter-d5 { animation-delay: 290ms; }
+
+/* Scroll-triggered reveal */
+.reveal-hidden {
+  opacity: 0;
+  transform: translateY(12px);
+}
+
+.reveal-visible {
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 480ms var(--ease-out), transform 480ms var(--ease-out);
+}
+
+/* Tactile retail keycap signature detail */
+.keycap {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 11px;
+  line-height: 1;
+  padding: 4px 6px;
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--ink-secondary);
+  border: 1px solid var(--hairline-strong);
+  box-shadow: 0 1px 0 rgba(31, 27, 22, 0.12);
+}
+
+/* Receipt paper zigzag serrated edge (signature retail detail) */
+.receipt-edge-bottom {
+  background-image: linear-gradient(135deg, #FDFBF7 50%, transparent 50%),
+    linear-gradient(225deg, #FDFBF7 50%, transparent 50%);
+  background-position: 0 0;
+  background-size: 12px 12px;
+  background-repeat: repeat-x;
+  height: 6px;
+}
+
+/* Tactile button press */
+.btn-tactile {
+  transition: background-color 150ms var(--ease-out), border-color 150ms var(--ease-out), color 150ms var(--ease-out), transform 120ms var(--ease-out);
+}
+.btn-tactile:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+/* Smooth accordion body */
+.accordion-grid {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 280ms var(--ease-out), opacity 240ms var(--ease-out);
+  opacity: 0;
+}
+.accordion-grid[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.accordion-grid > div {
+  overflow: hidden;
+}
+
+/* Receipt line pop-in inside live POS demo */
+@keyframes receiptSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.receipt-line-enter {
+  animation: receiptSlideIn 240ms var(--ease-out) forwards;
 }

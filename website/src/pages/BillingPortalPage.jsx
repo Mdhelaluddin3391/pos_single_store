@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
 import {
-  CheckCircle2,
   CreditCard,
   FileText,
   Globe,
@@ -31,14 +30,13 @@ export default function BillingPortalPage() {
   const [subData, setSubData] = useState(null);
   const [currency, setCurrency] = useState('INR');
   const [cycle, setCycle] = useState('MONTHLY');
-  const [tab, setTab] = useState('billing'); // billing | invoices | support
+  const [tab, setTab] = useState('billing');
 
   const [utrRef, setUtrRef] = useState('');
   const [utrMethod, setUtrMethod] = useState('MANUAL_UPI');
   const [utrNotes, setUtrNotes] = useState('');
   const [notice, setNotice] = useState({ type: '', text: '' });
 
-  // Support tickets
   const [tickets, setTickets] = useState([]);
   const [tSubj, setTSubj] = useState('');
   const [tCat, setTCat] = useState('BILLING');
@@ -83,7 +81,6 @@ export default function BillingPortalPage() {
     fetchTickets(token);
   }, [token]);
 
-  // Auto-verify Stripe checkout return (?stripe_session_id=...)
   useEffect(() => {
     const sid = params.get('stripe_session_id');
     if (sid && token) {
@@ -93,7 +90,7 @@ export default function BillingPortalPage() {
         body: { session_id: sid },
       })
         .then((r) => {
-          setNotice({ type: 'ok', text: r.message || 'Stripe payment verified and plan activated!' });
+          setNotice({ type: 'ok', text: r.message || 'Stripe payment verified and plan activated.' });
           params.delete('stripe_session_id');
           setParams(params, { replace: true });
           fetchSubscription(token);
@@ -139,16 +136,15 @@ export default function BillingPortalPage() {
         token,
         body: { plan_code: planCode, billing_cycle: cycle },
       });
-
       const rzp = new window.Razorpay({
         key: order.key_id,
         amount: order.amount,
         currency: order.currency || 'INR',
         name: 'FinovaPOS',
-        description: `${order.plan_name || 'Retail POS'} (${order.billing_cycle})`,
+        description: `${order.plan_name || 'Single-Store Retail POS'} (${order.billing_cycle})`,
         order_id: order.order_id,
         prefill: order.prefill || {},
-        theme: { color: '#16A34A' },
+        theme: { color: '#15803D' },
         handler: async (resp) => {
           try {
             const ver = await apiRequest('/saas/my-subscription/verify-payment/', {
@@ -160,7 +156,7 @@ export default function BillingPortalPage() {
                 razorpay_signature: resp.razorpay_signature,
               },
             });
-            setNotice({ type: 'ok', text: ver.message || 'Payment verified! Workspace unlocked immediately.' });
+            setNotice({ type: 'ok', text: ver.message || 'Payment verified. Workspace is active.' });
             fetchSubscription(token);
           } catch (ex) {
             setNotice({ type: 'error', text: ex.message });
@@ -214,7 +210,7 @@ export default function BillingPortalPage() {
       });
       setUtrRef('');
       setUtrNotes('');
-      setNotice({ type: 'ok', text: res.message || 'Payment reference submitted for verification!' });
+      setNotice({ type: 'ok', text: res.message || 'Payment reference submitted for verification.' });
       fetchSubscription(token);
     } catch (ex) {
       setNotice({ type: 'error', text: ex.message });
@@ -235,7 +231,7 @@ export default function BillingPortalPage() {
       });
       setTSubj('');
       setTBody('');
-      setNotice({ type: 'ok', text: 'Support ticket submitted! Our team will respond shortly.' });
+      setNotice({ type: 'ok', text: 'Support ticket created.' });
       fetchTickets(token);
     } catch (ex) {
       setNotice({ type: 'error', text: ex.message });
@@ -245,26 +241,28 @@ export default function BillingPortalPage() {
   }
 
   const inputCls =
-    'w-full rounded-lg border border-slate-700 bg-[#0B1120] px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none';
+    'h-10 w-full rounded-lg border border-[#1F1B16]/16 bg-[#FDFBF7] px-3 text-[14px] text-[#1F1B16] placeholder-[#7B7266] transition-colors focus:border-[#15803D] focus:outline-none';
 
   if (!token) {
     return (
-      <div className="min-h-screen bg-[#0B1120] text-slate-100">
+      <div className="min-h-screen bg-[#F7F4EE] text-[#1F1B16]">
         <Navbar />
-        <main className="mx-auto max-w-md px-5 py-16">
-          <div className="rounded-2xl border border-slate-800 bg-[#111827] p-7">
-            <h1 className="text-xl font-bold text-white">Store Billing &amp; Renewal Portal</h1>
-            <p className="mt-1 text-xs text-slate-400">
-              Sign in with your FinovaPOS Store Owner email/mobile and password to pay, renew, or download invoices.
+        <main className="mx-auto max-w-[440px] px-6 py-16">
+          <div className="enter-rise rounded-2xl border border-[#1F1B16]/12 bg-[#FDFBF7] p-8 shadow-[0_8px_24px_rgba(31,27,22,0.05)]">
+            <h1 className="font-display text-[28px] font-normal text-[#1F1B16]">
+              Store billing portal
+            </h1>
+            <p className="mt-1.5 text-[13.5px] text-[#5E554A]">
+              Sign in with your store owner email or mobile to pay, renew, or download invoices.
             </p>
             {loginErr && (
-              <div className="mt-4 rounded-lg border border-red-500/30 bg-red-950/50 px-3 py-2 text-xs text-red-300">
+              <div className="mt-4 rounded-lg border border-[#DC2626]/25 bg-[#FEF2F2] px-3 py-2 text-[13px] text-[#B91C1C]">
                 {loginErr}
               </div>
             )}
-            <form onSubmit={handleLogin} className="mt-5 space-y-4">
+            <form onSubmit={handleLogin} className="mt-6 space-y-4">
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-300">Email or Mobile</label>
+                <label className="mb-1 block text-[12.5px] font-medium text-[#5E554A]">Email or mobile</label>
                 <input
                   required
                   value={loginEmail}
@@ -274,27 +272,26 @@ export default function BillingPortalPage() {
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-300">Password</label>
+                <label className="mb-1 block text-[12.5px] font-medium text-[#5E554A]">Password</label>
                 <input
                   type="password"
                   required
                   value={loginPass}
                   onChange={(e) => setLoginPass(e.target.value)}
-                  placeholder="••••••••"
                   className={inputCls}
                 />
               </div>
               <button
                 type="submit"
                 disabled={busy}
-                className="w-full rounded-lg bg-emerald-600 py-2.5 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-60"
+                className="btn-tactile h-11 w-full rounded-lg bg-[#1F1B16] text-[14px] font-medium text-[#FDFBF7] hover:bg-[#332D25] disabled:opacity-50"
               >
-                {busy ? 'Signing in…' : 'Sign In to Billing'}
+                {busy ? 'Signing in…' : 'Sign in to billing'}
               </button>
             </form>
-            <p className="mt-4 text-center text-xs text-slate-400">
+            <p className="mt-5 text-center text-[13px] text-[#5E554A]">
               New store?{' '}
-              <Link to="/signup" className="font-semibold text-emerald-400 hover:underline">
+              <Link to="/signup" className="font-medium text-[#15803D] hover:underline">
                 Start 30-day free trial
               </Link>
             </p>
@@ -320,43 +317,40 @@ export default function BillingPortalPage() {
         : plan.price_monthly || 499;
 
   return (
-    <div className="min-h-screen bg-[#0B1120] text-slate-100">
+    <div className="min-h-screen bg-[#F7F4EE] text-[#1F1B16]">
       <Navbar />
-      <main className="mx-auto max-w-5xl px-5 py-10">
-        {/* Top bar */}
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-5">
+      <main className="mx-auto max-w-[1040px] px-6 py-10">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#1F1B16]/[0.09] pb-5">
           <div>
-            <div className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
-              Single-Store Billing Portal
-            </div>
-            <h1 className="mt-1 text-2xl font-bold text-white">
-              {subData?.tenant?.name || 'Your Store Workspace'}
+            <div className="text-[12.5px] font-medium text-[#15803D]">Single-store billing</div>
+            <h1 className="font-display mt-1 text-[30px] font-normal text-[#1F1B16]">
+              {subData?.tenant?.name || 'Store workspace'}
             </h1>
           </div>
           <div className="flex items-center gap-2">
             <button
               onClick={() => fetchSubscription(token)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-2 text-xs font-semibold text-slate-200 hover:border-slate-500"
+              className="btn-tactile inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#1F1B16]/14 bg-[#FDFBF7] px-3.5 text-[13px] font-medium text-[#1F1B16]"
             >
-              <RefreshCw className="h-3.5 w-3.5" />
+              <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} strokeWidth={1.5} />
               Refresh
             </button>
             <button
               onClick={handleLogout}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-2 text-xs font-semibold text-slate-300 hover:border-red-500/50 hover:text-red-300"
+              className="btn-tactile inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#1F1B16]/14 bg-[#FDFBF7] px-3.5 text-[13px] font-medium text-[#5E554A] hover:text-[#DC2626]"
             >
-              <LogOut className="h-3.5 w-3.5" />
-              Sign Out
+              <LogOut className="h-3.5 w-3.5" strokeWidth={1.5} />
+              Sign out
             </button>
           </div>
         </div>
 
         {notice.text && (
           <div
-            className={`mt-5 rounded-lg border px-4 py-3 text-xs font-medium ${
+            className={`mt-5 rounded-xl border px-4 py-3 text-[13px] font-medium ${
               notice.type === 'ok'
-                ? 'border-emerald-500/30 bg-emerald-950/40 text-emerald-300'
-                : 'border-red-500/30 bg-red-950/40 text-red-300'
+                ? 'border-[#15803D]/25 bg-[#ECFDF5] text-[#166534]'
+                : 'border-[#DC2626]/25 bg-[#FEF2F2] text-[#B91C1C]'
             }`}
           >
             {notice.text}
@@ -364,58 +358,42 @@ export default function BillingPortalPage() {
         )}
 
         {sub.is_locked && (
-          <div className="mt-5 flex items-start gap-3 rounded-xl border border-red-500/40 bg-red-950/40 p-4 text-sm text-red-200">
-            <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-red-400" />
+          <div className="mt-5 flex items-start gap-3 rounded-xl border border-[#DC2626]/30 bg-[#FEF2F2] p-4 text-[13.5px] text-[#991B1B]">
+            <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-[#DC2626]" strokeWidth={1.5} />
             <div>
-              <strong>Workspace Paused:</strong> Your trial or subscription has expired. All store data is 100% safe — complete payment below to unlock billing immediately.
+              <strong className="font-medium">Workspace paused.</strong> Your trial or subscription has expired. All store data remains safe — renew below to restore access immediately.
             </div>
           </div>
         )}
 
-        {/* KPIs */}
+        {/* Quiet 4-stat bar */}
         <div className="mt-6 grid gap-4 sm:grid-cols-4">
-          <div className="rounded-xl border border-slate-800 bg-[#111827] p-4">
-            <div className="text-[11px] font-medium text-slate-400">Active Plan</div>
-            <div className="mt-1 text-lg font-bold text-white">{plan.name || 'Retail POS'}</div>
-            <div className="text-[11px] text-slate-400">1 Single Store</div>
-          </div>
-          <div className="rounded-xl border border-slate-800 bg-[#111827] p-4">
-            <div className="text-[11px] font-medium text-slate-400">Status</div>
-            <div className={`mt-1 text-lg font-bold ${sub.is_locked ? 'text-red-400' : 'text-emerald-400'}`}>
-              {sub.status || '—'}
+          {[
+            ['Plan', plan.name || 'Retail POS', '1 single store'],
+            ['Status', sub.status || '—', sub.days_left != null ? `${Math.max(0, sub.days_left)} days remaining` : 'Active', sub.is_locked ? 'text-[#DC2626]' : 'text-[#15803D]'],
+            ['Billing PCs', `${usage.active_counters ?? 1} / ${plan.max_counters || 5}`, 'Active counter seats'],
+            ['Team accounts', `${usage.active_staff ?? 1} / ∞`, 'Unlimited staff'],
+          ].map(([lbl, val, meta, col]) => (
+            <div key={lbl} className="rounded-xl border border-[#1F1B16]/10 bg-[#FDFBF7] p-4">
+              <div className="text-[12px] text-[#7B7266]">{lbl}</div>
+              <div className={`font-mono-num mt-1.5 text-[22px] font-medium ${col || 'text-[#1F1B16]'}`}>{val}</div>
+              <div className="mt-0.5 text-[12px] text-[#5E554A]">{meta}</div>
             </div>
-            <div className="text-[11px] text-slate-400">
-              {sub.days_left !== null && sub.days_left !== undefined ? `${Math.max(0, sub.days_left)} days left` : 'Active'}
-            </div>
-          </div>
-          <div className="rounded-xl border border-slate-800 bg-[#111827] p-4">
-            <div className="text-[11px] font-medium text-slate-400">Billing Counters</div>
-            <div className="mt-1 text-lg font-bold tabular-nums text-white">
-              {usage.active_counters ?? 1} / {plan.max_counters || 5}
-            </div>
-            <div className="text-[11px] text-slate-400">PCs bound to store</div>
-          </div>
-          <div className="rounded-xl border border-slate-800 bg-[#111827] p-4">
-            <div className="text-[11px] font-medium text-slate-400">Team Members</div>
-            <div className="mt-1 text-lg font-bold tabular-nums text-white">
-              {usage.active_staff ?? 1} / ∞
-            </div>
-            <div className="text-[11px] text-slate-400">Unlimited staff accounts</div>
-          </div>
+          ))}
         </div>
 
-        {/* Section tabs */}
-        <div className="mt-7 flex gap-6 border-b border-slate-800 text-sm font-semibold">
+        {/* Tabs */}
+        <div className="mt-8 flex gap-7 border-b border-[#1F1B16]/[0.09] text-[14px] font-medium">
           {[
-            ['billing', 'Pay / Renew Plan'],
+            ['billing', 'Pay or renew'],
             ['invoices', `Invoices (${invoices.length})`],
-            ['support', `Support Tickets (${tickets.length})`],
+            ['support', `Support (${tickets.length})`],
           ].map(([k, lbl]) => (
             <button
               key={k}
               onClick={() => setTab(k)}
-              className={`border-b-2 pb-3 ${
-                tab === k ? 'border-emerald-500 text-white' : 'border-transparent text-slate-400 hover:text-slate-200'
+              className={`border-b-2 pb-3 transition-colors ${
+                tab === k ? 'border-[#1F1B16] text-[#1F1B16]' : 'border-transparent text-[#7B7266] hover:text-[#1F1B16]'
               }`}
             >
               {lbl}
@@ -425,149 +403,121 @@ export default function BillingPortalPage() {
 
         {tab === 'billing' && (
           <div className="mt-6 space-y-6">
-            {/* Cycle & Currency selector */}
-            <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-800 bg-[#111827] p-5">
+            <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#1F1B16]/10 bg-[#FDFBF7] p-6">
               <div>
-                <div className="text-xs text-slate-400">Payable Amount ({plan.name || 'Retail POS'})</div>
-                <div className="mt-1 text-3xl font-bold tabular-nums text-white">
+                <div className="text-[12.5px] text-[#5E554A]">Payable total · {plan.name || 'Retail POS'}</div>
+                <div className="font-mono-num mt-1 text-[34px] font-medium leading-none text-[#1F1B16]">
                   {fmtMoney(payable, currency)}{' '}
-                  <span className="text-sm font-normal text-slate-400">
+                  <span className="font-sans text-[14px] font-normal text-[#5E554A]">
                     / {cycle === 'YEARLY' ? 'year' : 'month'}
                   </span>
                 </div>
               </div>
-              <div className="flex flex-wrap gap-2">
-                <div className="inline-flex rounded-lg border border-slate-800 bg-[#0B1120] p-1 text-xs font-semibold">
-                  <button
-                    onClick={() => setCurrency('INR')}
-                    className={`rounded-md px-3 py-1.5 ${currency === 'INR' ? 'bg-slate-800 text-white' : 'text-slate-400'}`}
-                  >
-                    India (₹ INR)
-                  </button>
-                  <button
-                    onClick={() => setCurrency('USD')}
-                    className={`rounded-md px-3 py-1.5 ${currency === 'USD' ? 'bg-slate-800 text-white' : 'text-slate-400'}`}
-                  >
-                    International ($ USD)
-                  </button>
+              <div className="flex flex-wrap gap-2.5">
+                <div className="relative grid grid-cols-2 rounded-lg border border-[#1F1B16]/12 bg-[#F7F4EE] p-1 text-[12.5px] font-medium">
+                  <span
+                    className="pointer-events-none absolute bottom-1 top-1 w-[calc(50%-4px)] rounded-md bg-[#FDFBF7] shadow-[0_1px_2px_rgba(0,0,0,0.08)] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
+                    style={{ transform: currency === 'INR' ? 'translateX(4px)' : 'translateX(calc(100% + 4px))' }}
+                  />
+                  <button type="button" onClick={() => setCurrency('INR')} className="relative z-10 px-3 py-1.5">India (₹)</button>
+                  <button type="button" onClick={() => setCurrency('USD')} className="relative z-10 px-3 py-1.5">Global ($)</button>
                 </div>
-                <div className="inline-flex rounded-lg border border-slate-800 bg-[#0B1120] p-1 text-xs font-semibold">
-                  <button
-                    onClick={() => setCycle('MONTHLY')}
-                    className={`rounded-md px-3 py-1.5 ${cycle === 'MONTHLY' ? 'bg-emerald-600 text-white' : 'text-slate-400'}`}
-                  >
-                    Monthly
-                  </button>
-                  <button
-                    onClick={() => setCycle('YEARLY')}
-                    className={`rounded-md px-3 py-1.5 ${cycle === 'YEARLY' ? 'bg-emerald-600 text-white' : 'text-slate-400'}`}
-                  >
-                    Yearly
-                  </button>
+                <div className="relative grid grid-cols-2 rounded-lg border border-[#1F1B16]/12 bg-[#F7F4EE] p-1 text-[12.5px] font-medium">
+                  <span
+                    className="pointer-events-none absolute bottom-1 top-1 w-[calc(50%-4px)] rounded-md bg-[#1F1B16] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
+                    style={{ transform: cycle === 'MONTHLY' ? 'translateX(4px)' : 'translateX(calc(100% + 4px))' }}
+                  />
+                  <button type="button" onClick={() => setCycle('MONTHLY')} className={`relative z-10 px-3 py-1.5 ${cycle === 'MONTHLY' ? 'text-[#FDFBF7]' : 'text-[#5E554A]'}`}>Monthly</button>
+                  <button type="button" onClick={() => setCycle('YEARLY')} className={`relative z-10 px-3 py-1.5 ${cycle === 'YEARLY' ? 'text-[#FDFBF7]' : 'text-[#5E554A]'}`}>Yearly</button>
                 </div>
               </div>
             </div>
 
-            {/* 3 Payment Gateways */}
             <div className="grid gap-5 md:grid-cols-2">
-              {/* India: Razorpay */}
-              <div className="flex flex-col justify-between rounded-xl border border-slate-800 bg-[#111827] p-6">
+              <div className="flex flex-col justify-between rounded-2xl border border-[#1F1B16]/10 bg-[#FDFBF7] p-6">
                 <div>
                   <div className="flex items-center justify-between">
-                    <span className="inline-flex items-center gap-2 text-sm font-semibold text-white">
-                      <CreditCard className="h-4 w-4 text-emerald-400" />
+                    <span className="inline-flex items-center gap-2 text-[15px] font-medium text-[#1F1B16]">
+                      <CreditCard className="h-4 w-4 text-[#5E554A]" strokeWidth={1.5} />
                       Razorpay (India · ₹ INR)
                     </span>
-                    <span
-                      className={`rounded px-2 py-0.5 text-[10px] font-semibold ${
-                        gw.razorpay?.enabled
-                          ? 'bg-emerald-500/15 text-emerald-400'
-                          : 'bg-slate-800 text-slate-400'
-                      }`}
-                    >
-                      {gw.razorpay?.enabled ? 'Instant Activation' : 'Keys Pending'}
+                    <span className="font-mono-num text-[11.5px] text-[#7B7266]">
+                      {gw.razorpay?.enabled ? 'Instant' : 'Pending keys'}
                     </span>
                   </div>
-                  <p className="mt-2 text-xs leading-relaxed text-slate-400">
-                    Pay instantly using UPI (GPay, PhonePe, Paytm), RuPay, Visa/Mastercard, or Indian Netbanking. Workspace unlocks automatically.
+                  <p className="mt-2 text-[13.5px] leading-relaxed text-[#5E554A]">
+                    UPI (GPay, PhonePe, Paytm), RuPay, Visa/Mastercard, and Indian Netbanking with immediate activation.
                   </p>
                 </div>
                 <button
                   type="button"
                   disabled={busy || !gw.razorpay?.enabled || currency !== 'INR'}
                   onClick={handlePayRazorpay}
-                  className="mt-5 w-full rounded-lg bg-emerald-600 py-2.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-500"
+                  className="btn-tactile mt-6 h-10 w-full rounded-lg bg-[#1F1B16] text-[13.5px] font-medium text-[#FDFBF7] hover:bg-[#332D25] disabled:cursor-not-allowed disabled:bg-[#EFE9DF] disabled:text-[#7B7266]"
                 >
                   {currency !== 'INR'
                     ? 'Switch to ₹ INR for Razorpay'
                     : gw.razorpay?.enabled
-                      ? `Pay ${fmtMoney(payable, 'INR')} with Razorpay`
+                      ? `Pay ${fmtMoney(payable, 'INR')} via Razorpay`
                       : 'Razorpay not configured yet'}
                 </button>
               </div>
 
-              {/* International: Stripe */}
-              <div className="flex flex-col justify-between rounded-xl border border-slate-800 bg-[#111827] p-6">
+              <div className="flex flex-col justify-between rounded-2xl border border-[#1F1B16]/10 bg-[#FDFBF7] p-6">
                 <div>
                   <div className="flex items-center justify-between">
-                    <span className="inline-flex items-center gap-2 text-sm font-semibold text-white">
-                      <Globe className="h-4 w-4 text-sky-400" />
+                    <span className="inline-flex items-center gap-2 text-[15px] font-medium text-[#1F1B16]">
+                      <Globe className="h-4 w-4 text-[#5E554A]" strokeWidth={1.5} />
                       Stripe (International · USD / INR)
                     </span>
-                    <span
-                      className={`rounded px-2 py-0.5 text-[10px] font-semibold ${
-                        gw.stripe?.enabled ? 'bg-sky-500/15 text-sky-400' : 'bg-slate-800 text-slate-400'
-                      }`}
-                    >
-                      {gw.stripe?.enabled ? 'Instant Activation' : 'Keys Pending'}
+                    <span className="font-mono-num text-[11.5px] text-[#7B7266]">
+                      {gw.stripe?.enabled ? 'Instant' : 'Pending keys'}
                     </span>
                   </div>
-                  <p className="mt-2 text-xs leading-relaxed text-slate-400">
-                    For international customers worldwide. Supports Visa, Mastercard, American Express, Apple Pay &amp; Google Pay.
+                  <p className="mt-2 text-[13.5px] leading-relaxed text-[#5E554A]">
+                    International Visa, Mastercard, American Express, Apple Pay, and Google Pay checkout.
                   </p>
                 </div>
                 <button
                   type="button"
                   disabled={busy || !gw.stripe?.enabled}
                   onClick={handlePayStripe}
-                  className="mt-5 w-full rounded-lg bg-sky-600 py-2.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-500"
+                  className="btn-tactile mt-6 h-10 w-full rounded-lg bg-[#15803D] text-[13.5px] font-medium text-[#FDFBF7] hover:bg-[#166534] disabled:cursor-not-allowed disabled:bg-[#EFE9DF] disabled:text-[#7B7266]"
                 >
                   {gw.stripe?.enabled
-                    ? `Pay ${fmtMoney(payable, currency)} with Stripe`
+                    ? `Pay ${fmtMoney(payable, currency)} via Stripe`
                     : 'Stripe not configured yet'}
                 </button>
               </div>
             </div>
 
-            {/* Direct Manual UPI / Bank Transfer */}
-            <div className="rounded-xl border border-slate-800 bg-[#111827] p-6">
-              <div className="flex items-center gap-2 text-sm font-semibold text-white">
-                <Landmark className="h-4 w-4 text-amber-400" />
-                Direct UPI / Bank Transfer (0% Gateway Fee · Manual Approval)
+            <div className="rounded-2xl border border-[#1F1B16]/10 bg-[#FDFBF7] p-6">
+              <div className="flex items-center gap-2 text-[15px] font-medium text-[#1F1B16]">
+                <Landmark className="h-4 w-4 text-[#5E554A]" strokeWidth={1.5} />
+                Direct UPI or bank transfer (0% fee)
               </div>
-              <p className="mt-1.5 text-xs text-slate-400">
-                {manual.instructions ||
-                  'Transfer directly to our UPI ID or Bank Account and enter your 12-digit UTR / Reference number below.'}
+              <p className="mt-1.5 text-[13.5px] text-[#5E554A]">
+                {manual.instructions || 'Transfer directly to our UPI ID or bank account and enter your UTR reference below.'}
               </p>
 
               {(manual.company_upi_id || manual.bank_account_number) && (
-                <div className="mt-4 grid gap-3 rounded-lg border border-slate-800 bg-[#0B1120] p-4 text-xs sm:grid-cols-2">
+                <div className="mt-4 grid gap-4 rounded-xl border border-[#1F1B16]/10 bg-[#F7F4EE] p-4 text-[13px] sm:grid-cols-2">
                   {manual.company_upi_id && (
                     <div>
-                      <span className="text-slate-400">Official UPI ID:</span>
-                      <div className="mt-0.5 font-mono text-sm font-semibold text-emerald-400">
+                      <div className="text-[12px] text-[#7B7266]">Official UPI ID</div>
+                      <div className="font-mono-num mt-0.5 text-[15px] font-medium text-[#15803D]">
                         {manual.company_upi_id}
                       </div>
                     </div>
                   )}
                   {manual.bank_account_number && (
                     <div>
-                      <span className="text-slate-400">Bank Transfer (NEFT / IMPS):</span>
-                      <div className="mt-0.5 text-slate-200">
+                      <div className="text-[12px] text-[#7B7266]">Bank account</div>
+                      <div className="mt-0.5 text-[#1F1B16]">
                         {manual.bank_account_name} · {manual.bank_name}
-                        <br />
-                        A/C: <span className="font-mono font-semibold">{manual.bank_account_number}</span> · IFSC:{' '}
-                        <span className="font-mono font-semibold">{manual.bank_ifsc}</span>
+                        <div className="font-mono-num text-[12.5px] text-[#5E554A]">
+                          A/C {manual.bank_account_number} · IFSC {manual.bank_ifsc}
+                        </div>
                       </div>
                     </div>
                   )}
@@ -575,34 +525,14 @@ export default function BillingPortalPage() {
               )}
 
               <form onSubmit={handleManualUtr} className="mt-4 grid gap-3 sm:grid-cols-4">
-                <select
-                  value={utrMethod}
-                  onChange={(e) => setUtrMethod(e.target.value)}
-                  className={inputCls}
-                >
+                <select value={utrMethod} onChange={(e) => setUtrMethod(e.target.value)} className={inputCls}>
                   <option value="MANUAL_UPI">Direct UPI</option>
-                  <option value="MANUAL_BANK">Bank Transfer (NEFT/IMPS)</option>
+                  <option value="MANUAL_BANK">Bank NEFT / IMPS</option>
                 </select>
-                <input
-                  required
-                  minLength={4}
-                  value={utrRef}
-                  onChange={(e) => setUtrRef(e.target.value)}
-                  placeholder="UTR / Transaction Ref *"
-                  className={inputCls}
-                />
-                <input
-                  value={utrNotes}
-                  onChange={(e) => setUtrNotes(e.target.value)}
-                  placeholder="Optional note (e.g. GPay name)"
-                  className={inputCls}
-                />
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="rounded-lg border border-emerald-500/40 bg-emerald-600/20 px-4 py-2.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-600 hover:text-white"
-                >
-                  Submit UTR Proof
+                <input required minLength={4} value={utrRef} onChange={(e) => setUtrRef(e.target.value)} placeholder="UTR / reference" className={inputCls} />
+                <input value={utrNotes} onChange={(e) => setUtrNotes(e.target.value)} placeholder="Note (optional)" className={inputCls} />
+                <button type="submit" disabled={busy} className="btn-tactile h-10 rounded-lg border border-[#1F1B16]/20 bg-[#F7F4EE] px-4 text-[13px] font-medium text-[#1F1B16] hover:bg-[#EFE9DF]">
+                  Submit UTR proof
                 </button>
               </form>
             </div>
@@ -610,57 +540,39 @@ export default function BillingPortalPage() {
         )}
 
         {tab === 'invoices' && (
-          <div className="mt-6 overflow-x-auto rounded-xl border border-slate-800">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-800 bg-[#111827] text-slate-400">
+          <div className="mt-6 overflow-x-auto rounded-2xl border border-[#1F1B16]/10 bg-[#FDFBF7]">
+            <table className="w-full text-left text-[13px]">
+              <thead className="border-b border-[#1F1B16]/[0.08] bg-[#F7F4EE] text-[#5E554A]">
                 <tr>
-                  <th className="px-4 py-3">Invoice #</th>
-                  <th className="px-4 py-3">Date</th>
-                  <th className="px-4 py-3">Plan &amp; Cycle</th>
-                  <th className="px-4 py-3">Method</th>
-                  <th className="px-4 py-3 text-right">Amount</th>
-                  <th className="px-4 py-3">Status</th>
-                  <th className="px-4 py-3 text-right">Receipt</th>
+                  <th className="px-4 py-3 font-medium">Invoice</th>
+                  <th className="px-4 py-3 font-medium">Date</th>
+                  <th className="px-4 py-3 font-medium">Plan</th>
+                  <th className="px-4 py-3 font-medium">Method</th>
+                  <th className="px-4 py-3 text-right font-medium">Amount</th>
+                  <th className="px-4 py-3 font-medium">Status</th>
+                  <th className="px-4 py-3 text-right font-medium">Receipt</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-800 bg-[#0F172A]">
+              <tbody className="divide-y divide-[#1F1B16]/[0.07]">
                 {invoices.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
-                      No billing invoices yet.
-                    </td>
+                    <td colSpan={7} className="px-4 py-10 text-center text-[#7B7266]">No invoices recorded yet.</td>
                   </tr>
                 ) : (
                   invoices.map((inv) => (
-                    <tr key={inv.id}>
-                      <td className="px-4 py-3 font-mono font-semibold text-white">{inv.invoice_number}</td>
-                      <td className="px-4 py-3 text-slate-400">{String(inv.created_at || '').slice(0, 10)}</td>
-                      <td className="px-4 py-3 text-slate-200">
-                        {inv.plan_name} ({inv.billing_cycle})
-                      </td>
-                      <td className="px-4 py-3 text-slate-400">{inv.gateway_label || inv.gateway}</td>
-                      <td className="px-4 py-3 text-right font-semibold tabular-nums text-white">
-                        {fmtMoney(inv.amount, inv.currency)}
-                      </td>
-                      <td className="px-4 py-3">
-                        <span
-                          className={`rounded px-2 py-0.5 text-[10px] font-semibold ${
-                            inv.status === 'PAID'
-                              ? 'bg-emerald-500/15 text-emerald-400'
-                              : inv.status === 'AWAITING_APPROVAL'
-                                ? 'bg-amber-500/15 text-amber-300'
-                                : 'bg-slate-800 text-slate-400'
-                          }`}
-                        >
-                          {inv.status}
-                        </span>
-                      </td>
+                    <tr key={inv.id} className="hover:bg-[#F7F4EE]/60">
+                      <td className="font-mono-num px-4 py-3 font-medium text-[#1F1B16]">{inv.invoice_number}</td>
+                      <td className="font-mono-num px-4 py-3 text-[#5E554A]">{String(inv.created_at || '').slice(0, 10)}</td>
+                      <td className="px-4 py-3 text-[#1F1B16]">{inv.plan_name} ({inv.billing_cycle})</td>
+                      <td className="px-4 py-3 text-[#5E554A]">{inv.gateway_label || inv.gateway}</td>
+                      <td className="font-mono-num px-4 py-3 text-right font-medium text-[#1F1B16]">{fmtMoney(inv.amount, inv.currency)}</td>
+                      <td className="font-mono-num px-4 py-3 text-[12px] text-[#5E554A]">{inv.status}</td>
                       <td className="px-4 py-3 text-right">
                         <button
                           onClick={() => openReceiptHtml(`/saas/my-subscription/invoices/${inv.id}/receipt/`, token)}
-                          className="inline-flex items-center gap-1 text-emerald-400 hover:underline"
+                          className="inline-flex items-center gap-1 text-[#15803D] hover:underline"
                         >
-                          <FileText className="h-3.5 w-3.5" />
+                          <FileText className="h-3.5 w-3.5" strokeWidth={1.5} />
                           View
                         </button>
                       </td>
@@ -674,57 +586,45 @@ export default function BillingPortalPage() {
 
         {tab === 'support' && (
           <div className="mt-6 grid gap-6 lg:grid-cols-12">
-            <form onSubmit={handleCreateTicket} className="space-y-3 rounded-xl border border-slate-800 bg-[#111827] p-5 lg:col-span-5">
-              <div className="flex items-center gap-2 text-sm font-semibold text-white">
-                <MessageSquare className="h-4 w-4 text-emerald-400" />
-                Open Support Ticket
+            <form onSubmit={handleCreateTicket} className="space-y-3 rounded-2xl border border-[#1F1B16]/10 bg-[#FDFBF7] p-6 lg:col-span-5">
+              <div className="flex items-center gap-2 text-[15px] font-medium text-[#1F1B16]">
+                <MessageSquare className="h-4 w-4 text-[#5E554A]" strokeWidth={1.5} />
+                Open support ticket
               </div>
-              <input
-                required
-                value={tSubj}
-                onChange={(e) => setTSubj(e.target.value)}
-                placeholder="Subject (e.g. Thermal printer setup / Billing)"
-                className={inputCls}
-              />
+              <input required value={tSubj} onChange={(e) => setTSubj(e.target.value)} placeholder="Subject" className={inputCls} />
               <select value={tCat} onChange={(e) => setTCat(e.target.value)} className={inputCls}>
-                <option value="BILLING">Billing &amp; Plan</option>
-                <option value="HARDWARE">Printer / Scanner Hardware</option>
-                <option value="TECHNICAL">Technical Issue</option>
-                <option value="ACCOUNT">Account &amp; Access</option>
+                <option value="BILLING">Billing &amp; plan</option>
+                <option value="HARDWARE">Printer / scanner hardware</option>
+                <option value="TECHNICAL">Technical issue</option>
+                <option value="ACCOUNT">Account &amp; access</option>
               </select>
               <textarea
                 required
                 rows={4}
                 value={tBody}
                 onChange={(e) => setTBody(e.target.value)}
-                placeholder="Describe your question or issue..."
-                className={inputCls}
+                placeholder="Describe the issue"
+                className="w-full rounded-lg border border-[#1F1B16]/16 bg-[#FDFBF7] p-3 text-[14px] text-[#1F1B16] placeholder-[#7B7266] focus:border-[#15803D] focus:outline-none"
               />
-              <button
-                type="submit"
-                disabled={busy}
-                className="w-full rounded-lg bg-emerald-600 py-2.5 text-xs font-semibold text-white hover:bg-emerald-500"
-              >
-                Submit Ticket
+              <button type="submit" disabled={busy} className="btn-tactile h-10 w-full rounded-lg bg-[#1F1B16] text-[13.5px] font-medium text-[#FDFBF7]">
+                Submit ticket
               </button>
             </form>
 
             <div className="space-y-3 lg:col-span-7">
               {tickets.length === 0 ? (
-                <div className="rounded-xl border border-slate-800 bg-[#111827] p-8 text-center text-xs text-slate-500">
+                <div className="rounded-2xl border border-[#1F1B16]/10 bg-[#FDFBF7] p-10 text-center text-[13px] text-[#7B7266]">
                   No support tickets yet.
                 </div>
               ) : (
                 tickets.map((t) => (
-                  <div key={t.id} className="rounded-xl border border-slate-800 bg-[#111827] p-4">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-xs text-emerald-400">{t.ticket_number}</span>
-                      <span className="rounded bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-slate-300">
-                        {t.status}
-                      </span>
+                  <div key={t.id} className="rounded-xl border border-[#1F1B16]/10 bg-[#FDFBF7] p-4">
+                    <div className="flex items-center justify-between text-[12px]">
+                      <span className="font-mono-num text-[#15803D]">{t.ticket_number}</span>
+                      <span className="font-mono-num text-[#7B7266]">{t.status}</span>
                     </div>
-                    <div className="mt-1 text-sm font-semibold text-white">{t.subject}</div>
-                    <div className="mt-1 text-xs text-slate-400">
+                    <div className="mt-1 text-[15px] font-medium text-[#1F1B16]">{t.subject}</div>
+                    <div className="mt-1 text-[12px] text-[#5E554A]">
                       {t.category} · Updated {String(t.last_reply_at || t.created_at || '').slice(0, 16).replace('T', ' ')}
                     </div>
                   </div>

@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { CheckCircle2, PhoneCall, Download, ArrowRight } from 'lucide-react';
+import { ArrowRight, Download, PhoneCall } from 'lucide-react';
 import Navbar from '../components/Navbar';
+import Reveal from '../components/Reveal';
 import { apiRequest } from '../lib/api';
 
 export default function SetupGuidePage() {
@@ -16,86 +17,88 @@ export default function SetupGuidePage() {
   const ob = site?.onboarding_config || {};
   const steps = ob.quick_steps || [
     {
-      title: '1. Install FinovaPOS Desktop (Windows or Linux)',
-      desc: 'Download FinovaPOS-Windows.exe or FinovaPOS-Linux, open the app, and sign in with your store owner email & password.',
+      title: '1. Install FinovaPOS Desktop',
+      desc: 'Download FinovaPOS-Windows.exe or FinovaPOS-Linux, open the app, and sign in with your store owner email and password.',
     },
     {
-      title: '2. Store Profile & Business Type',
-      desc: 'Open Settings → Store Profile to configure Store Name, Business Type (Grocery, Supermarket, Apparel, Pharmacy, Electronics), Currency, GSTIN & UPI ID.',
+      title: '2. Configure store profile and tax',
+      desc: 'Open Settings → Store Profile to set Store Name, Business Type, Currency, GSTIN, invoice prefix, and UPI ID.',
     },
     {
-      title: '3. Connect Thermal Printer, Barcode Scanner & Store App',
-      desc: 'Open Settings → Printers & Hardware to select your 58/80mm thermal printer (or driverless ESC/POS) and scan the QR code from the FinovaPOS Store Companion App (Android).',
+      title: '3. Connect receipt printer and barcode scanner',
+      desc: 'Open Settings → Printers & Hardware to choose your 58/80mm thermal printer (or driverless ESC/POS) and scan the QR code from the Android Store Companion App.',
     },
     {
-      title: '4. Activate Additional Counters (Up to 5 PCs)',
-      desc: 'Go to Team & Roles → Active Counters, click Generate Activation Code, and enter the 6-digit code on Counter 2–5.',
+      title: '4. Activate counters 2 through 5',
+      desc: 'Open Team & Roles → Active Counters, generate a single-use 6-digit PC Activation Code, and enter it on each counter PC.',
     },
   ];
 
   return (
-    <div className="min-h-screen bg-[#0B1120] text-slate-100">
+    <div className="min-h-screen bg-[#F7F4EE] text-[#1F1B16]">
       <Navbar brandName={site?.brand_name || 'FinovaPOS'} />
-      <main className="mx-auto max-w-4xl px-5 py-14">
-        <p className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
-          {ob.welcome_badge || 'SINGLE-STORE RETAIL OS'}
-        </p>
-        <h1 className="mt-2 text-3xl font-bold tracking-tight text-white">
-          FinovaPOS Counter Setup Guide
-        </h1>
-        <p className="mt-3 max-w-2xl text-sm leading-relaxed text-slate-400">
-          {ob.welcome_subtitle ||
-            'Get your single-store billing counter, thermal printer, barcode scanner, and staff logins live in under 10 minutes.'}
-        </p>
+      <main className="mx-auto max-w-[820px] px-6 py-16">
+        <div className="enter-rise">
+          <p className="text-[13px] font-medium text-[#15803D]">Counter onboarding manual</p>
+          <h1 className="font-display mt-3 text-[36px] font-normal leading-[1.1] tracking-[-0.02em] text-[#1F1B16] sm:text-[46px]">
+            Set up your first counter in ten minutes
+          </h1>
+          <p className="mt-4 max-w-2xl text-[15px] leading-[1.6] text-[#5E554A]">
+            {ob.welcome_subtitle ||
+              'Connect your 58/80mm thermal printer, USB or phone barcode scanner, opening stock, and cashier seats cleanly.'}
+          </p>
+        </div>
 
-        <div className="mt-10 divide-y divide-slate-800 border-y border-slate-800">
+        <div className="mt-12 divide-y divide-[#1F1B16]/[0.09] border-y border-[#1F1B16]/[0.09]">
           {steps.map((s, idx) => (
-            <div key={idx} className="flex gap-4 py-6">
-              <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-400" />
-              <div>
-                <h2 className="text-base font-semibold text-white">{s.title}</h2>
-                <p className="mt-1.5 text-sm leading-relaxed text-slate-400">{s.desc}</p>
+            <Reveal key={idx} delay={idx * 50} className="grid gap-3 py-7 sm:grid-cols-12">
+              <div className="font-mono-num text-[12px] text-[#7B7266] sm:col-span-2">
+                Step 0{idx + 1}
               </div>
-            </div>
+              <div className="sm:col-span-10">
+                <h2 className="text-[17px] font-medium text-[#1F1B16]">{s.title.replace(/^\d+\.\s*/, '')}</h2>
+                <p className="mt-2 text-[14.5px] leading-[1.65] text-[#5E554A]">{s.desc}</p>
+              </div>
+            </Reveal>
           ))}
         </div>
 
-        <div className="mt-10 rounded-xl border border-slate-800 bg-[#111827] p-6">
-          <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+        <Reveal delay={120}>
+          <div className="mt-12 flex flex-col justify-between gap-6 rounded-2xl border border-[#1F1B16]/12 bg-[#FDFBF7] p-7 sm:flex-row sm:items-center">
             <div>
-              <h3 className="flex items-center gap-2 text-base font-semibold text-white">
-                <PhoneCall className="h-4 w-4 text-emerald-400" />
-                {ob.video_setup_headline || 'Need Help? Free Live Video-Call Setup'}
-              </h3>
-              <p className="mt-1.5 text-sm text-slate-400">
+              <div className="flex items-center gap-2 text-[15px] font-medium text-[#1F1B16]">
+                <PhoneCall className="h-4 w-4 text-[#15803D]" strokeWidth={1.5} />
+                Free live video-call setup
+              </div>
+              <p className="mt-1.5 max-w-md text-[13.5px] leading-relaxed text-[#5E554A]">
                 {ob.video_setup_message ||
-                  'Our support engineers will configure your 58/80mm printer, barcode scanner, and opening stock over a live video call.'}
+                  'Our onboarding team can configure your thermal printer, barcode scanner, and opening stock over a live call.'}
               </p>
               {(site?.sales_phone || site?.sales_email) && (
-                <p className="mt-2 text-xs font-medium text-slate-300">
-                  {site?.sales_phone && <span className="mr-4">Phone / WhatsApp: {site.sales_phone}</span>}
-                  {site?.sales_email && <span>Email: {site.sales_email}</span>}
+                <p className="mt-2 font-mono-num text-[12px] text-[#5E554A]">
+                  {site?.sales_phone && <span className="mr-4">{site.sales_phone}</span>}
+                  {site?.sales_email && <span>{site.sales_email}</span>}
                 </p>
               )}
             </div>
             <div className="flex shrink-0 gap-2.5">
               <Link
                 to="/#download"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-3.5 py-2 text-xs font-semibold text-slate-200 hover:border-slate-500"
+                className="btn-tactile inline-flex h-10 items-center gap-1.5 rounded-lg border border-[#1F1B16]/14 bg-[#F7F4EE] px-4 text-[13px] font-medium text-[#1F1B16]"
               >
-                <Download className="h-3.5 w-3.5" />
+                <Download className="h-3.5 w-3.5" strokeWidth={1.5} />
                 Downloads
               </Link>
               <Link
                 to="/signup"
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-500"
+                className="btn-tactile inline-flex h-10 items-center gap-1.5 rounded-lg bg-[#1F1B16] px-4 text-[13px] font-medium text-[#FDFBF7]"
               >
-                Start 30-Day Free Trial
-                <ArrowRight className="h-3.5 w-3.5" />
+                Start free trial
+                <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.5} />
               </Link>
             </div>
           </div>
-        </div>
+        </Reveal>
       </main>
     </div>
   );
