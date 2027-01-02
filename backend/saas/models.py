@@ -7,59 +7,45 @@ def default_website_modules():
     return [
         {
             'key': 'pos',
-            'title': 'Point of Sale & Desktop App',
+            'title': 'Offline-First POS Counter Billing',
             'category': 'Retail POS',
-            'included_in': 'Retail POS & Retail Multi-Location',
-            'summary': 'Cross-platform counter billing for barcode and weight-based items (kg, g, L, pcs) with carry bag charges, split Cash + dynamic UPI QR, discount guardrails, 58/80mm thermal receipts, cash drawer trigger, and offline queue.',
+            'included_in': 'Single-Store Retail POS',
+            'summary': 'Fast native desktop billing for Windows & Linux with barcode and loose-weight items (kg, g, L, pcs), split Cash + dynamic UPI QR, Pay Later credit, 58/80mm thermal receipts, cash drawer kick, and local SQLite offline queue.',
         },
         {
             'key': 'store_app',
-            'title': 'Store Operations App (Android)',
-            'category': 'Mobile Apps',
-            'included_in': 'All plans (role-scoped)',
-            'summary': 'Dedicated Android application for floor teams. Adapts automatically to location type and role: goods receipt, barcode scanning, stock checks, and bin put-away; fulfillment workflows for delivery centers.',
-        },
-        {
-            'key': 'customer_app',
-            'title': 'Customer Ordering App (Android)',
-            'category': 'Commerce',
-            'included_in': 'Commerce plans',
-            'summary': 'Branded commerce storefront connected strictly to Fulfillment Centers. Validates polygon or radius service zones, supports UPI and COD checkout, tracks orders live, and routes to the nearest eligible location.',
-        },
-        {
-            'key': 'rider_app',
-            'title': 'Rider Delivery App (Android)',
-            'category': 'Commerce',
-            'included_in': 'Commerce plans',
-            'summary': 'Dedicated fleet application for staging rack pickup verification, route dispatch, delivery confirmation, and daily COD settlement ledgers reconciled inside your fulfillment console.',
-        },
-        {
-            'key': 'loose_barcode',
-            'title': 'Bulk SKUs & barcode label studio',
-            'category': 'Catalog',
-            'included_in': 'All plans',
-            'summary': 'Create parent bulk inventory with child weight barcodes, apparel hang tags, shelf price tags, and pharmacy batch labels with thermal roll and A4 sheet layouts.',
+            'title': 'FinovaPOS Store Companion App (Android)',
+            'category': 'Mobile Companion',
+            'included_in': 'Included in plan',
+            'summary': 'Pair your Android phone with your billing counter over QR to use it as a wireless barcode scanner, live UPI QR customer display, quick stock checker, and GRN receiver.',
         },
         {
             'key': 'inventory',
-            'title': 'Batch inventory & expiry control',
+            'title': 'Inventory, GRN & Expiry Batches',
             'category': 'Inventory',
-            'included_in': 'All plans',
-            'summary': 'Track purchase cost, batch numbers, expiry dates, optional or mandatory rack/bin locations, vendor goods receipt (GRN), stock adjustments, and reorder alerts.',
+            'included_in': 'Included in plan',
+            'summary': 'Track purchase cost, MRP, selling price, FIFO stock batches, expiry alerts, supplier purchase orders with QR verification, cycle count audits, and optional rack/bin locations.',
         },
         {
-            'key': 'mega_hub',
-            'title': 'HQ Console, Central Hub & transfers',
-            'category': 'Multi-Location',
-            'included_in': 'Multi-Location plans',
-            'summary': '3-tier architecture: create unlimited Central Hubs from HQ, link retail or fulfillment branches, govern vendor POs and selling prices, dispatch boxed transfers, and process reverse returns.',
+            'key': 'barcode_studio',
+            'title': 'Barcode & Price Sticker Studio',
+            'category': 'Labels & Hardware',
+            'included_in': 'Included in plan',
+            'summary': 'Design and print product barcodes, apparel hang-tags, loose-weight stickers, and jewelry/pharmacy micro-labels on thermal label rolls or A4 sheets — with driverless ESC/POS, TSPL, and ZPL support.',
         },
         {
             'key': 'accounts',
-            'title': 'Accounting, expenses & credit ledgers',
-            'category': 'Finance',
-            'included_in': 'All plans',
-            'summary': 'Daily cash register reconciliation, store expenses, supplier payables, payroll entries, channel-separated GST/non-GST sales ledgers, and customer credit accounts with scheduled reminders (bring your own WhatsApp key).',
+            'title': '3-Tier Cashbook, Accounting & Pay Later',
+            'category': 'Finance & GST',
+            'included_in': 'Included in plan',
+            'summary': 'Track Cash Drawer, Store Safe, and Bank/UPI balances with POS shift Z-reports, operating expenses, payroll, customer Pay Later passbooks, stock ownership valuation, GSTR-1 exports, and Tally Prime XML.',
+        },
+        {
+            'key': 'team_security',
+            'title': 'Multi-Counter Control & Role Security',
+            'category': 'Team & Control',
+            'included_in': 'Up to 5 Counters',
+            'summary': 'Run up to 5 simultaneous billing PCs in your store with 1-time 6-digit PC activation codes, unlimited cashier/manager/accountant accounts, Manager PIN overrides, and immutable audit logs.',
         },
     ]
 
@@ -67,36 +53,28 @@ def default_website_modules():
 def default_website_faqs():
     return [
         {
-            'q': 'Which applications and consoles are included in each plan?',
-            'a': 'Retail POS includes 1 Store Console, the Desktop App (Windows & Linux), and the Store Operations App (Android). Commerce & Delivery includes 1 Fulfillment Center Console, Store Operations App, Customer Ordering App, and Rider Delivery App. Multi-Location plans unlock all 3 consoles (HQ, Central Hub, and Branches) along with their channel apps.',
+            'q': 'What is included in the FinovaPOS Single-Store plan?',
+            'a': 'Every subscription includes 1 complete Retail Store workspace, up to 5 simultaneous billing counters (Windows & Linux native desktop app), the FinovaPOS Store Companion App (Android), unlimited staff accounts, GST & Tally exports, and continuous updates.',
         },
         {
-            'q': 'Is there a subscription charge during the 30-day trial?',
-            'a': 'No. Start free for 30 days with zero upfront fee, zero card required, and zero automatic deduction. Choose your renewal plan anytime via Google Play (Android) or Razorpay/Stripe (Windows & Linux).',
+            'q': 'Is there any charge during the 30-day free trial?',
+            'a': 'No. Start free for 30 days with zero upfront fee, no credit card required, and zero automatic deduction. Renew anytime via Razorpay (India UPI/Cards/Netbanking), Stripe (International Cards in USD/INR), or Direct UPI/Bank transfer.',
         },
         {
-            'q': 'Do you offer a one-time license purchase?',
-            'a': 'No. ExiDash is a cloud SaaS subscription (Monthly or Yearly), ensuring continuous updates, security maintenance, and cloud access to the exact applications included in your plan.',
+            'q': 'Does FinovaPOS keep billing when the shop internet goes down?',
+            'a': 'Yes. The native Desktop POS app maintains a local SQLite product catalog and offline billing queue so counters keep scanning, printing receipts, and opening the cash drawer with zero interruption, then auto-sync when internet returns.',
         },
         {
-            'q': 'What happens if a subscription is not renewed after expiry?',
-            'a': 'Access is automatically paused on expiry while keeping data intact (Billing and Export remain available). Workspaces resume immediately upon payment via UPI, Card, or Stripe. Unpaid workspaces inactive for 180 days receive a 15-day notice and are archived before cleanup.',
+            'q': 'How do I activate multiple counter PCs for my cashiers?',
+            'a': 'Your plan supports up to 5 counter PCs per store. From Team & Roles → Active Counters, generate a single-use 6-digit PC Activation Code and enter it on Counter 2–5 — cashiers then log in with their own staff credentials without ever needing your owner password.',
         },
         {
-            'q': 'Is rack and bin tracking mandatory for every business?',
-            'a': 'No. For single-location Retail POS stores (grocery, supermarket, apparel, pharmacy), rack and bin tracking is optional and can be toggled on or off anytime. For Fulfillment Centers and Central Hubs, bin tracking is enforced to preserve picking accuracy.',
+            'q': 'What happens if my subscription expires?',
+            'a': 'Billing access pauses automatically while keeping 100% of your store data, bills, and backups intact (Billing Portal and Data Export always remain accessible). Access unlocks instantly the moment payment is verified.',
         },
         {
-            'q': 'How are retail and commerce inventories kept separate?',
-            'a': 'Retail Store and Fulfillment Center locations always maintain independent stock ledgers, invoice series, team roles, and cashbooks. Customer and Rider apps connect exclusively to Fulfillment Centers.',
-        },
-        {
-            'q': 'Are WhatsApp Business API and GS1 lookup fees included?',
-            'a': 'No. ExiDash does not supply or bill for third-party API keys. Connect your own WhatsApp Business or GS1 provider credentials anytime under Settings.',
-        },
-        {
-            'q': 'Which counter hardware is supported?',
-            'a': 'Standard USB/Bluetooth HID barcode scanners, 58mm and 80mm thermal receipt printers, ESC/POS cash drawers, customer-facing QR displays, and barcode label printers.',
+            'q': 'Which store types and hardware are supported?',
+            'a': 'FinovaPOS adapts automatically for Grocery, Supermarket, Apparel, Pharmacy, Electronics, Jewelry, and General Retail. It supports USB/Bluetooth barcode scanners, 58/80mm thermal receipt printers, TSPL/ZPL barcode printers, A4/laser office printers, ESC/POS cash drawers, and 2nd-screen customer displays.',
         },
     ]
 
@@ -357,7 +335,7 @@ class PlatformNotification(models.Model):
 def default_onboarding_config():
     return {
         'welcome_badge': 'SINGLE-STORE RETAIL OS',
-        'welcome_greeting': 'Welcome to ExiDash Store POS',
+        'welcome_greeting': 'Welcome to FinovaPOS',
         'welcome_subtitle': (
             'Fast, offline-ready retail billing, stock control, barcode stickers, '
             'Pay Later credit ledger & daily P&L — built for Windows, Linux & Android.'
@@ -375,7 +353,7 @@ def default_onboarding_config():
             },
             {
                 'title': '2. Thermal Printer & Barcode Scanner',
-                'desc': 'Open Settings → Printers & Counter to pick your 58/80mm USB or LAN printer and pair your Android Store App scanner via QR.',
+                'desc': 'Open Settings → Printers & Hardware to pick your 58/80mm USB or LAN printer and pair your Android FinovaPOS Store App scanner via QR.',
             },
             {
                 'title': '3. Add Products & Opening Stock',

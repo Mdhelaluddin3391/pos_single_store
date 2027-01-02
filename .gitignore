@@ -22,6 +22,8 @@ env/
 # PyInstaller / Desktop builds
 build/
 dist/
+!website/dist/
+!website/dist/**
 *.spec.bak
 
 # Databases & local runtime state
