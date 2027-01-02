@@ -1,6 +1,7 @@
 """Multi-Counter / Multi-Terminal POS Management & Counter-wise Reports."""
 import datetime
 import re
+import secrets
 import time
 from decimal import Decimal
 
@@ -11,14 +12,18 @@ from django.db.models import Count, Q, Sum
 from django.utils import timezone
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
 from core.permissions import IsStaffOrAdmin
+from core.utils.security import get_trusted_client_ip
 from core.utils.stores import resolve_authorized_store_id
 from orders.models import Order, POSShift, PosTerminal
 
 ADMIN_MANAGER_ROLES = {'ADMIN', 'CEO', 'MANAGER', 'STORE_SUPERVISOR'}
+PC_ACT_CODE_PREFIX = 'pc_activation_code:'
+PC_ACT_FAIL_PREFIX = 'pc_activation_fail:'
+PC_ACT_TTL_SECONDS = 600  # 10 minutes single-use code
 
 
 def _is_manager(user) -> bool:
@@ -571,6 +576,165 @@ class PosTerminalViewSet(viewsets.ModelViewSet):
             'status': 'bound',
             'terminal': PosTerminalSerializer(term).data,
             'offline_lease': offline_lease,
+        })
+
+    @action(detail=False, methods=['post'], url_path='generate-activation-code')
+    def generate_activation_code(self, request):
+        """Generate a single-use 6-digit PC Activation Code (10-min TTL) for activating Counter 2..5 PCs without sharing Admin password."""
+        if not _is_manager(request.user):
+            return Response({'error': 'Only Store Admin, Manager, or Supervisor can generate PC activation codes.'}, status=status.HTTP_403_FORBIDDEN)
+        sid, err = resolve_authorized_store_id(request, raw_store_id=request.data.get('store_id'))
+        if err:
+            return err
+        from warehouse.models import Store
+        from saas.entitlements import check_can_create_or_activate_counter
+        from core.audit import record_audit_log
+
+        store = Store.objects.filter(id=sid, is_active=True).first()
+        if not store:
+            return Response({'error': 'Store not found.'}, status=status.HTTP_404_NOT_FOUND)
+        ensure_default_terminal(store)
+
+        req_tid = str(request.data.get('terminal_id') or '').strip().upper()[:24]
+        req_name = str(request.data.get('name') or '').strip()[:50]
+        term = None
+        if req_tid:
+            term = PosTerminal.objects.filter(store=store, terminal_id__iexact=req_tid, is_active=True).first()
+            if not term:
+                return Response({'error': f'Counter "{req_tid}" not found or disabled.'}, status=status.HTTP_404_NOT_FOUND)
+            if term.device_fingerprint and not bool(request.data.get('force_rebind', False)):
+                return Response(
+                    {'error': f'"{term.name}" is already bound to another PC. Unbind it first or pick a free counter slot.'},
+                    status=status.HTTP_409_CONFLICT,
+                )
+        else:
+            # Prefer an existing unbound active counter, else allocate a new counter seat up to plan max_counters
+            term = PosTerminal.objects.filter(store=store, is_active=True, device_fingerprint='').order_by('terminal_id', 'id').first()
+            if term is None:
+                ok_cnt, cnt_err = check_can_create_or_activate_counter(store.tenant_id, store.id)
+                if not ok_cnt:
+                    return Response({'error': cnt_err, 'code': 'COUNTER_LIMIT_REACHED'}, status=status.HTTP_403_FORBIDDEN)
+                auto_tid, auto_code = _next_terminal_codes(store)
+                num = int(re.sub(r'\D+', '', auto_tid) or '1')
+                new_name = req_name or f"Counter {num}"
+                with transaction.atomic():
+                    term = PosTerminal.objects.create(
+                        store=store,
+                        terminal_id=auto_tid,
+                        code=auto_code,
+                        name=new_name,
+                        register_label=f"Register {num:02d}",
+                        is_active=True,
+                    )
+                    sync_store_counters_config(store)
+
+        # Generate collision-free 6-digit single-use activation code
+        code = None
+        for _ in range(10):
+            cand = f"{secrets.randbelow(900000) + 100000:06d}"
+            if not cache.get(f"{PC_ACT_CODE_PREFIX}{cand}"):
+                code = cand
+                break
+        if not code:
+            return Response({'error': 'Could not allocate activation code. Please retry.'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+        payload = {
+            'store_id': store.id,
+            'store_name': store.pos_display_name or store.name,
+            'store_code': store.short_code or '',
+            'tenant_id': store.tenant_id,
+            'terminal_id': term.terminal_id,
+            'terminal_pk': term.id,
+            'terminal_name': term.name,
+            'created_by_id': request.user.id,
+        }
+        cache.set(f"{PC_ACT_CODE_PREFIX}{code}", payload, timeout=PC_ACT_TTL_SECONDS)
+        record_audit_log(
+            action='PC_ACTIVATION_CODE_GENERATED',
+            summary=f'Generated 1-time PC activation code for {term.name} ({term.terminal_id})',
+            request=request,
+            store=store,
+            target_model='PosTerminal',
+            target_id=str(term.id),
+        )
+        return Response({
+            'code': code,
+            'formatted_code': f"{code[:3]}-{code[3:]}",
+            'terminal_id': term.terminal_id,
+            'terminal_name': term.name,
+            'store_name': payload['store_name'],
+            'store_code': payload['store_code'],
+            'expires_in_seconds': PC_ACT_TTL_SECONDS,
+        })
+
+    @action(detail=False, methods=['post'], url_path='activate-pc', permission_classes=[AllowAny])
+    def activate_pc(self, request):
+        """Redeem a single-use 6-digit PC Activation Code on a new workstation PC (no Admin password needed)."""
+        ip = get_trusted_client_ip(request) or 'unknown'
+        fail_key = f"{PC_ACT_FAIL_PREFIX}{ip}"
+        fails = int(cache.get(fail_key) or 0)
+        if fails >= 10:
+            return Response(
+                {'error': 'Too many invalid activation attempts. Please wait 15 minutes and try again.'},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+
+        raw_code = re.sub(r'\D+', '', str(request.data.get('code') or ''))
+        fp = str(request.data.get('device_fingerprint') or request.META.get('HTTP_X_EXIDASH_DEVICE') or '').strip()[:120]
+        if len(raw_code) != 6:
+            cache.set(fail_key, fails + 1, timeout=900)
+            return Response({'error': 'Enter a valid 6-digit PC Activation Code.'}, status=status.HTTP_400_BAD_REQUEST)
+        if not fp:
+            return Response({'error': 'Device fingerprint is required to activate this PC.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        c_key = f"{PC_ACT_CODE_PREFIX}{raw_code}"
+        meta = cache.get(c_key)
+        if not isinstance(meta, dict):
+            cache.set(fail_key, fails + 1, timeout=900)
+            return Response(
+                {'error': 'Activation code is invalid or expired. Ask your Store Admin for a fresh 6-digit code.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Single-use consumption
+        cache.delete(c_key)
+        cache.delete(fail_key)
+
+        from warehouse.models import Store
+        from core.audit import record_audit_log
+
+        store = Store.objects.filter(id=meta.get('store_id'), is_active=True).first()
+        if not store:
+            return Response({'error': 'Store is inactive or not found.'}, status=status.HTTP_404_NOT_FOUND)
+        term = PosTerminal.objects.filter(store=store, terminal_id=meta.get('terminal_id'), is_active=True).first()
+        if not term:
+            return Response({'error': 'Target billing counter is no longer active.'}, status=status.HTTP_404_NOT_FOUND)
+
+        with transaction.atomic():
+            # Release any older terminal previously bound to this same PC fingerprint in this store
+            PosTerminal.objects.filter(store=store, device_fingerprint=fp).exclude(pk=term.pk).update(device_fingerprint='')
+            term.device_fingerprint = fp
+            term.last_seen_at = timezone.now()
+            term.save(update_fields=['device_fingerprint', 'last_seen_at', 'updated_at'])
+
+        pc_name = str(request.data.get('pc_name') or '').strip()[:80]
+        record_audit_log(
+            action='PC_TERMINAL_ACTIVATED',
+            summary=f'Activated workstation PC {pc_name or fp[:12]} as {term.name} ({term.terminal_id})',
+            request=request,
+            store=store,
+            target_model='PosTerminal',
+            target_id=str(term.id),
+            changes={'device_fingerprint': fp[:24], 'pc_name': pc_name},
+        )
+        return Response({
+            'activated': True,
+            'store_id': store.id,
+            'store_name': store.pos_display_name or store.name,
+            'store_code': store.short_code or '',
+            'terminal_id': term.terminal_id,
+            'terminal_name': term.name,
+            'message': f'This PC is now activated as {term.name} ({term.terminal_id}) for {store.pos_display_name or store.name}. Staff can now sign in.',
         })
 
     @action(detail=False, methods=['get'], url_path='report')

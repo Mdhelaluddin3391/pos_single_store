@@ -33,9 +33,9 @@ class TerminalManagerDialog(FreeDialog):
         root.setSpacing(12)
 
         hdr = QFrame()
-        hdr.setObjectName("Card")
+        hdr.setStyleSheet("QFrame { background: transparent; border: none; border-bottom: 1px solid #1E293B; }")
         hl = QHBoxLayout(hdr)
-        hl.setContentsMargins(16, 12, 16, 12)
+        hl.setContentsMargins(0, 0, 0, 12)
         left = QVBoxLayout()
         title = QLabel("Billing Counters (Multi-POS)")
         title.setStyleSheet("font-size: 16px; font-weight: 700; color: #F8FAFC;")
@@ -73,12 +73,14 @@ class TerminalManagerDialog(FreeDialog):
 
         btn_row = QHBoxLayout()
         self.bind_btn = make_btn("Use This PC as Selected Counter", "PrimaryBtn", self._bind_selected)
+        self.act_code_btn = make_btn("Generate PC Activation Code", "SuccessBtn", self._generate_activation_code)
         self.add_btn = make_btn("+ Add Counter", "", self._add_counter)
         self.unbind_btn = make_btn("Unbind PC", "", self._unbind_selected)
         self.refresh_btn = make_btn("Refresh", "", self._load)
         self.close_btn = make_btn("Close", "", self.accept)
 
         btn_row.addWidget(self.bind_btn)
+        btn_row.addWidget(self.act_code_btn)
         btn_row.addWidget(self.add_btn)
         btn_row.addWidget(self.unbind_btn)
         btn_row.addStretch(1)
@@ -234,3 +236,60 @@ class TerminalManagerDialog(FreeDialog):
             show_error(self, "Unbind Failed", msg)
 
         run_async(do_unbind, on_success=on_ok, on_error=on_err)
+
+    def _generate_activation_code(self):
+        from PySide6.QtWidgets import QApplication
+        t = self._selected_terminal()
+        body = {}
+        # If selected counter is unbound, target it explicitly; otherwise let backend pick next free / create new slot up to plan limit
+        if t and not t.get("device_fingerprint"):
+            body["terminal_id"] = t.get("terminal_id")
+        self.act_code_btn.setEnabled(False)
+
+        def _req():
+            return api.post("/orders/terminals/generate-activation-code/", json_body=body)
+
+        def _ok(res):
+            self.act_code_btn.setEnabled(True)
+            self._load()
+            code_fmt = (res or {}).get("formatted_code") or (res or {}).get("code") or ""
+            t_name = (res or {}).get("terminal_name") or "Counter"
+            t_id = (res or {}).get("terminal_id") or ""
+            dlg = FreeDialog(self)
+            dlg.setWindowTitle("1-Time PC Activation Code")
+            dlg.setFixedWidth(440)
+            lay = QVBoxLayout(dlg)
+            lay.setContentsMargins(22, 18, 22, 18)
+            lay.setSpacing(12)
+            lbl = QLabel(f"Assigning New PC to:  <b>{t_name} ({t_id})</b>")
+            lbl.setStyleSheet("font-size: 13px; color: #CBD5E1;")
+            lay.addWidget(lbl)
+            code_box = QLabel(code_fmt)
+            code_box.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            code_box.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            code_box.setStyleSheet(
+                "font-size: 32px; font-weight: 800; letter-spacing: 6px; color: #4ADE80; "
+                "background: #0D2E20; border: 1px solid #166534; border-radius: 10px; padding: 14px;"
+            )
+            lay.addWidget(code_box)
+            note = QLabel(
+                "1. Install ExiDash Store POS on the new counter PC.\n"
+                "2. On the Sign-In screen, click 'Activate Store PC (Code)'.\n"
+                "3. Enter this 6-digit code (valid 10 minutes · single-use).\n\n"
+                "You never need to share your Admin password on staff computers."
+            )
+            note.setWordWrap(True)
+            note.setStyleSheet("font-size: 12px; color: #94A3B8;")
+            lay.addWidget(note)
+            br = QHBoxLayout()
+            br.addWidget(make_btn("Copy Code", "PrimaryBtn", lambda: (QApplication.clipboard().setText(code_fmt.replace("-", "")), show_info(dlg, "Copied", f"Activation code {code_fmt} copied."))))
+            br.addStretch()
+            br.addWidget(make_btn("Done", "", dlg.accept))
+            lay.addLayout(br)
+            dlg.exec()
+
+        def _err(m):
+            self.act_code_btn.setEnabled(True)
+            show_error(self, "Activation Code Failed", m)
+
+        run_async(_req, on_success=_ok, on_error=_err)

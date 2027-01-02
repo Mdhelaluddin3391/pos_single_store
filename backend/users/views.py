@@ -49,55 +49,29 @@ class LoginView(APIView):
                     )
                 cache.set(rate_limit_key, rate_count + 1, timeout=300)
             
-            # Pre-validate user registration & active status before sending OTP
-            store_app_roles = ['EMPLOYEE', 'STORE_SUPERVISOR', 'INVENTORY_MANAGER', 'CASHIER', 'MANAGER', 'ADMIN', 'CEO']
-            if app_type == 'STORE':
-                user = User.objects.filter(phone=phone).first()
-                if not user or (user.role not in store_app_roles and not user.is_superuser):
-                    if user and user.role in ('ACCOUNTANT', 'CATALOG_MANAGER'):
-                        return Response(
-                            {'error': 'Desktop-only role (Accountant / Catalog Manager): please sign in via ExiDash Desktop POS.'},
-                            status=status.HTTP_403_FORBIDDEN
-                        )
-                    return Response(
-                        {'error': 'No staff account registered with this phone number. Please contact Admin.'},
-                        status=status.HTTP_403_FORBIDDEN
-                    )
-                if not user.is_active:
-                    return Response(
-                        {'error': 'This staff account is deactivated. Please contact Admin.'},
-                        status=status.HTTP_403_FORBIDDEN
-                    )
-            elif app_type == 'RIDER':
-                user = User.objects.filter(phone=phone).first()
-                is_rider = user and (
-                    user.role in ['RIDER', 'ADMIN', 'CEO']
-                    or getattr(user, 'is_superuser', False)
-                    or hasattr(user, 'rider_profile')
+            # Single-Store POS: only authorized Store Companion App staff OTP login is permitted
+            if app_type != 'STORE':
+                return Response(
+                    {'error': 'ExiDash Single-Store POS only supports authorized store staff sign-in.'},
+                    status=status.HTTP_403_FORBIDDEN,
                 )
-                if not user or not is_rider:
+            store_app_roles = ['EMPLOYEE', 'STORE_SUPERVISOR', 'INVENTORY_MANAGER', 'CASHIER', 'MANAGER', 'ADMIN', 'CEO']
+            user = User.objects.filter(phone=phone).first()
+            if not user or (user.role not in store_app_roles and not user.is_superuser):
+                if user and user.role in ('ACCOUNTANT', 'CATALOG_MANAGER'):
                     return Response(
-                        {'error': 'No rider account registered with this phone number. Please contact Admin.'},
+                        {'error': 'Desktop-only role (Accountant / Catalog Manager): please sign in via ExiDash Desktop POS.'},
                         status=status.HTTP_403_FORBIDDEN
                     )
-                if not getattr(user, 'is_superuser', False) and user.role != 'CEO':
-                    from core.utils.stores import resolve_user_tenant_id
-                    from saas.entitlements import get_tenant_subscription
-                    tid = resolve_user_tenant_id(user)
-                    sub = get_tenant_subscription(tid, auto_create=False) if tid else None
-                    if sub and not sub.plan.allow_online:
-                        return Response(
-                            {
-                                'error': f'The Rider Delivery App is not included in your organization\'s "{sub.plan.name}" plan.',
-                                'code': 'FEATURE_NOT_IN_PLAN',
-                            },
-                            status=status.HTTP_403_FORBIDDEN,
-                        )
-                if not user.is_active:
-                    return Response(
-                        {'error': 'This rider account is deactivated. Please contact Admin.'},
-                        status=status.HTTP_403_FORBIDDEN
-                    )
+                return Response(
+                    {'error': 'No staff account registered with this phone number. Please contact Admin.'},
+                    status=status.HTTP_403_FORBIDDEN
+                )
+            if not user.is_active:
+                return Response(
+                    {'error': 'This staff account is deactivated. Please contact Admin.'},
+                    status=status.HTTP_403_FORBIDDEN
+                )
             else:
                 existing_user = User.objects.filter(phone=phone).first()
                 if existing_user and not existing_user.is_active:
@@ -137,49 +111,26 @@ class VerifyOTPView(APIView):
 
         otp = str(otp).strip()
 
-        # PRE-CHECK: verify user exists / staff role for STORE
-        store_app_roles = ['EMPLOYEE', 'STORE_SUPERVISOR', 'INVENTORY_MANAGER', 'CASHIER', 'MANAGER', 'ADMIN', 'CEO']
-        if app_type == 'STORE':
-            user = User.objects.filter(phone=phone).first()
-            if not user or (user.role not in store_app_roles and not user.is_superuser):
-                if user and user.role in ('ACCOUNTANT', 'CATALOG_MANAGER'):
-                    return Response(
-                        {'error': 'Desktop-only role (Accountant / Catalog Manager): please sign in via ExiDash Desktop POS.'},
-                        status=status.HTTP_403_FORBIDDEN
-                    )
-                return Response(
-                    {'error': 'No staff account registered with this phone number. Please contact Admin.'},
-                    status=status.HTTP_403_FORBIDDEN
-                )
-            if not user.is_active:
-                return Response({'error': 'Your account has been deactivated. Contact Admin.'}, status=status.HTTP_403_FORBIDDEN)
-        elif app_type == 'RIDER':
-            user = User.objects.filter(phone=phone).first()
-            is_rider = user and (
-                user.role in ['RIDER', 'ADMIN', 'CEO']
-                or getattr(user, 'is_superuser', False)
-                or hasattr(user, 'rider_profile')
+        # Single-Store POS: strictly allow Store Companion App staff OTP verification only
+        if app_type != 'STORE':
+            return Response(
+                {'error': 'ExiDash Single-Store POS only supports authorized store staff sign-in.'},
+                status=status.HTTP_403_FORBIDDEN,
             )
-            if not user or not is_rider:
+        store_app_roles = ['EMPLOYEE', 'STORE_SUPERVISOR', 'INVENTORY_MANAGER', 'CASHIER', 'MANAGER', 'ADMIN', 'CEO']
+        user = User.objects.filter(phone=phone).first()
+        if not user or (user.role not in store_app_roles and not user.is_superuser):
+            if user and user.role in ('ACCOUNTANT', 'CATALOG_MANAGER'):
                 return Response(
-                    {'error': 'No rider account registered with this phone number. Please contact Admin.'},
+                    {'error': 'Desktop-only role (Accountant / Catalog Manager): please sign in via ExiDash Desktop POS.'},
                     status=status.HTTP_403_FORBIDDEN
                 )
-            if not user.is_active:
-                return Response({'error': 'Your rider account has been deactivated. Contact Admin.'}, status=status.HTTP_403_FORBIDDEN)
-            if not getattr(user, 'is_superuser', False) and user.role != 'CEO':
-                from core.utils.stores import resolve_user_tenant_id
-                from saas.entitlements import get_tenant_subscription
-                tid = resolve_user_tenant_id(user)
-                sub = get_tenant_subscription(tid, auto_create=False) if tid else None
-                if sub and not sub.plan.allow_online:
-                    return Response(
-                        {
-                            'error': f'The Rider Delivery App is not included in your organization\'s "{sub.plan.name}" plan.',
-                            'code': 'FEATURE_NOT_IN_PLAN',
-                        },
-                        status=status.HTTP_403_FORBIDDEN,
-                    )
+            return Response(
+                {'error': 'No staff account registered with this phone number. Please contact Admin.'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+        if not user.is_active:
+            return Response({'error': 'Your account has been deactivated. Contact Admin.'}, status=status.HTTP_403_FORBIDDEN)
 
         # Rate limit verify attempts in production only
         if not settings.DEBUG:
@@ -201,29 +152,7 @@ class VerifyOTPView(APIView):
             if not settings.DEBUG:
                 cache.delete(f"otp_verify_attempts_{phone}")
 
-            if app_type == 'STORE':
-                user = User.objects.filter(phone=phone).first()
-            elif app_type == 'RIDER':
-                user = User.objects.filter(phone=phone).first()
-                if user and user.is_active and (
-                    user.role == 'RIDER' or hasattr(user, 'rider_profile')
-                ):
-                    from delivery.models import RiderProfile
-                    RiderProfile.objects.get_or_create(user=user)
-            else:
-                user = User.objects.filter(phone=phone).first()
-                internal_roles = [
-                    'ADMIN', 'CEO', 'MANAGER', 'STORE_SUPERVISOR', 'INVENTORY_MANAGER',
-                    'PICKER_PACKER', 'ACCOUNTANT', 'CATALOG_MANAGER', 'EMPLOYEE', 'CASHIER',
-                ]
-                if user and (user.role in internal_roles or user.is_staff or user.is_superuser):
-                    return Response(
-                        {'error': 'Staff accounts must log in via Store/Admin portal, not Customer OTP login.'},
-                        status=status.HTTP_403_FORBIDDEN
-                    )
-                if not user:
-                    user, _ = User.objects.get_or_create(phone=phone, defaults={'role': 'CUSTOMER'})
-                
+            user = User.objects.filter(phone=phone).first()
             if not user:
                 return Response({'error': 'User not found or registration incomplete.'}, status=status.HTTP_404_NOT_FOUND)
             if not user.is_active:
@@ -350,6 +279,97 @@ class AdminLoginView(APIView):
             user.save(update_fields=['store'])
             matched_store_id = matched_store.id
 
+        # Strict Enterprise PC Device-Seat Enforcement for Desktop POS logins
+        bound_terminal_data = None
+        device_fp = str(request.data.get('device_fingerprint') or request.META.get('HTTP_X_EXIDASH_DEVICE') or '').strip()[:120]
+        client_type = str(request.data.get('client') or '').strip().lower()
+        target_sid = matched_store_id or getattr(user, 'store_id', None)
+        if device_fp and target_sid and not is_standalone_platform_owner:
+            from warehouse.models import Store as _LoginStore
+            from orders.models import PosTerminal as _LoginTerminal
+            from orders.views.terminals import ensure_default_terminal, _next_terminal_codes, sync_store_counters_config
+            from saas.entitlements import check_can_create_or_activate_counter
+            import re as _re
+
+            st_obj = _LoginStore.objects.filter(id=target_sid, is_active=True).first()
+            if st_obj:
+                ensure_default_terminal(st_obj)
+                u_role = str(getattr(user, 'role', '') or '').upper()
+                is_owner_or_mgr = bool(getattr(user, 'is_superuser', False) or u_role in ('ADMIN', 'CEO', 'MANAGER'))
+                bound_term = _LoginTerminal.objects.filter(store=st_obj, device_fingerprint=device_fp, is_active=True).first()
+
+                if bound_term:
+                    if (
+                        bound_term.lock_to_assigned_cashier
+                        and bound_term.assigned_cashier_id
+                        and bound_term.assigned_cashier_id != user.id
+                        and not is_owner_or_mgr
+                    ):
+                        return Response(
+                            {
+                                'error': f'Counter "{bound_term.name}" is locked to another assigned operator. Ask your Manager to unlock or switch counters.',
+                                'code': 'COUNTER_CASHIER_LOCKED',
+                            },
+                            status=status.HTTP_403_FORBIDDEN,
+                        )
+                    bound_term.last_seen_at = timezone.now()
+                    bound_term.save(update_fields=['last_seen_at', 'updated_at'])
+                else:
+                    if is_owner_or_mgr:
+                        # Owner / Manager auto-claims a free unbound seat OR allocates a new seat up to plan max_counters
+                        free_term = _LoginTerminal.objects.filter(
+                            store=st_obj, is_active=True, device_fingerprint=''
+                        ).order_by('terminal_id', 'id').first()
+                        if free_term:
+                            free_term.device_fingerprint = device_fp
+                            free_term.last_seen_at = timezone.now()
+                            free_term.save(update_fields=['device_fingerprint', 'last_seen_at', 'updated_at'])
+                            bound_term = free_term
+                        else:
+                            ok_cnt, cnt_err = check_can_create_or_activate_counter(st_obj.tenant_id, st_obj.id)
+                            if not ok_cnt:
+                                return Response(
+                                    {
+                                        'error': cnt_err or 'All store device seats are currently in use. Unbind an old PC or upgrade your plan.',
+                                        'code': 'COUNTER_LIMIT_REACHED',
+                                    },
+                                    status=status.HTTP_403_FORBIDDEN,
+                                )
+                            auto_tid, auto_code = _next_terminal_codes(st_obj)
+                            num = int(_re.sub(r'\D+', '', auto_tid) or '1')
+                            bound_term = _LoginTerminal.objects.create(
+                                store=st_obj,
+                                terminal_id=auto_tid,
+                                code=auto_code,
+                                name=f"Counter {num}",
+                                register_label=f"Register {num:02d}",
+                                device_fingerprint=device_fp,
+                                last_seen_at=timezone.now(),
+                                is_active=True,
+                            )
+                            sync_store_counters_config(st_obj)
+                    elif client_type == 'desktop_pos' or device_fp:
+                        # Staff MUST log in from an Admin-activated store workstation PC
+                        st_label = st_obj.pos_display_name or st_obj.name
+                        return Response(
+                            {
+                                'error': (
+                                    f'This PC is not activated for {st_label}. '
+                                    'Ask your Store Admin for a 1-time 6-digit PC Activation Code '
+                                    '(Team & Roles → Active Counters & Devices) and click "Activate Store PC".'
+                                ),
+                                'code': 'PC_NOT_ACTIVATED',
+                            },
+                            status=status.HTTP_403_FORBIDDEN,
+                        )
+
+                if bound_term:
+                    bound_terminal_data = {
+                        'terminal_id': bound_term.terminal_id,
+                        'name': bound_term.name,
+                        'code': bound_term.code,
+                    }
+
         refresh = RefreshToken.for_user(user)
         refresh['role'] = user.role
         refresh['designation'] = user.designation
@@ -363,6 +383,7 @@ class AdminLoginView(APIView):
             'access': str(refresh.access_token),
             'refresh': str(refresh),
             'matched_store_id': matched_store_id,
+            'terminal': bound_terminal_data,
             'user': user_data
         })
 

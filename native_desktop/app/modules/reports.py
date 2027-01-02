@@ -414,12 +414,6 @@ class ReportsModule(QWidget):
         self.apply_custom_btn = make_btn("Apply", "PrimaryBtn", self.on_show)
         self.apply_custom_btn.setVisible(False)
 
-        self.channel_cb = QComboBox()
-        self.channel_cb.addItem("All Channels", "ALL")
-        self.channel_cb.addItem("POS Counter", "POS")
-        self.channel_cb.addItem("Online", "ONLINE")
-        self.channel_cb.currentIndexChanged.connect(lambda _: self.on_show())
-
         self._search_timer = QTimer(self)
         self._search_timer.setSingleShot(True)
         self._search_timer.setInterval(120)
@@ -430,7 +424,6 @@ class ReportsModule(QWidget):
         self.global_search_in.setFixedWidth(210)
         self.global_search_in.textChanged.connect(lambda _: self._search_timer.start())
         actions.addWidget(self.global_search_in)
-        actions.addWidget(self.channel_cb)
         actions.addWidget(self.period_cb)
         actions.addWidget(self.start_dt)
         actions.addWidget(self.end_dt)
@@ -471,10 +464,10 @@ class ReportsModule(QWidget):
         self.report_nav.setFixedWidth(186)
         self.report_nav.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.report_nav.setStyleSheet(
-            "QListWidget { background: #101929; border: 1px solid #24344F; border-radius: 10px; padding: 6px; font-size: 12px; }"
-            "QListWidget::item { padding: 8px 10px; border-radius: 6px; color: #CBD5E1; margin-bottom: 2px; }"
+            "QListWidget { background: transparent; border: none; border-right: 1px solid #1E293B; padding: 4px 8px 4px 0; font-size: 12px; }"
+            "QListWidget::item { padding: 8px 10px; border-radius: 6px; color: #94A3B8; margin-bottom: 2px; }"
             "QListWidget::item:selected { background: #1D4ED8; color: #FFFFFF; font-weight: 700; }"
-            "QListWidget::item:hover:!selected { background: #1B2840; }"
+            "QListWidget::item:hover:!selected { background: #162236; color: #E2E8F0; }"
         )
         hub_row.addWidget(self.report_nav)
 
@@ -821,8 +814,7 @@ class ReportsModule(QWidget):
     def _current_query_params(self) -> dict:
         flt = self.period_cb.currentData() or "30d"
         sid = load_config().get("active_store_id")
-        ch = self.channel_cb.currentData() or "ALL"
-        params = {"filter": flt, "channel": ch}
+        params = {"filter": flt, "channel": "ALL"}
         if sid:
             params["store_id"] = sid
         if flt == "custom":
@@ -912,11 +904,11 @@ class ReportsModule(QWidget):
 
         dark = (load_config().get("theme") or "dark").lower() == "dark"
         banner_css = (
-            "font-size: 12px; font-weight: 700; color: #E2E8F0; padding: 7px 10px; "
-            "background: #17253D; border: 1px solid #24344F; border-radius: 7px;"
+            "font-size: 12px; font-weight: 600; color: #CBD5E1; padding: 4px 2px 9px 2px; "
+            "background: transparent; border: none; border-bottom: 1px solid #1E293B;"
             if dark
-            else "font-size: 12px; font-weight: 700; color: #172B4D; padding: 7px 10px; "
-            "background: #F1F5F9; border: 1px solid #E2E8F0; border-radius: 7px;"
+            else "font-size: 12px; font-weight: 600; color: #172B4D; padding: 4px 2px 9px 2px; "
+            "background: transparent; border: none; border-bottom: 1px solid #E2E8F0;"
         )
         for lbl in (self.gst_sum_lbl, self.cu_sum_lbl, self.own_sum_lbl, self.inv_sum_lbl, self.op_sum_lbl):
             lbl.setStyleSheet(banner_css)
@@ -1000,7 +992,7 @@ class ReportsModule(QWidget):
             ("Total Discounts Granted", fmt_inr(disc), f"Rate: {float(ov.get('discount_rate_pct') or 0):.2f}%  ({int(ov.get('discounted_orders_count') or 0)} bills)"),
             ("  • POS Custom Discounts", fmt_inr(ov.get("pos_custom_discounts_granted") or 0), "Manual counter discounts"),
             ("  • Loyalty Discounts", fmt_inr(ov.get("loyalty_discounts_granted") or 0), "Milestone redemptions"),
-            ("  • Online Coupons", fmt_inr(ov.get('online_coupon_discounts_granted') or 0), "Promotional codes"),
+            ("  • Promo Coupons", fmt_inr(ov.get('online_coupon_discounts_granted') or 0), "Promotional codes"),
             ("Carry Bag Revenue", fmt_inr(ov.get("carry_bag_revenue") or 0), "Handling / bag charges"),
             ("Net Turnover", fmt_inr(rev), "Actual realized sales"),
             ("Cost of Goods Sold (COGS)", fmt_inr(cogs), "Purchase cost of sold units"),
@@ -1414,7 +1406,7 @@ class ReportsModule(QWidget):
             ("Net Profit", self.k_np.lbl_val.text()),
             ("Discounts", self.k_disc.lbl_val.text()),
         ]
-        subtitle = f"Period: {self.period_cb.currentText()}  ·  Channel: {self.channel_cb.currentText()}  ·  {len(rows)} row(s)"
+        subtitle = f"Period: {self.period_cb.currentText()}  ·  {len(rows)} row(s)"
         safe_name = title.lower().replace(" ", "_").replace("&", "and")
         open_report_statement_dialog(
             title=title,

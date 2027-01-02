@@ -383,6 +383,7 @@ class StaffModule(QWidget):
         dev_lbl = QLabel("Live POS counters & paired mobile scanner devices for this store:")
         dev_lbl.setStyleSheet("font-size: 12px; color: #94A3B8;")
         dev_bar.addWidget(dev_lbl, 1)
+        dev_bar.addWidget(make_btn("Generate PC Activation Code", "PrimaryBtn", self._open_pc_activation_manager))
         dev_bar.addWidget(make_btn("Disconnect Paired Device", "DangerBtn", self._revoke_selected_device))
         l4.addLayout(dev_bar)
         self.counters_tbl = make_table(["Counter ID", "Name", "Cashier", "Last Heartbeat", "Status"], stretch_cols=[1, 2], row_height=32)
@@ -449,6 +450,12 @@ class StaffModule(QWidget):
             set_cell(self.devices_tbl, i, 2, d.get("terminal_name") or d.get("terminal_id") or "Counter 1")
             set_cell(self.devices_tbl, i, 3, d.get("paired_by") or d.get("user_name") or "—")
             set_cell(self.devices_tbl, i, 4, "Paired ✓", bold=True, color="#4ADE80")
+
+    def _open_pc_activation_manager(self):
+        from ..widgets.terminal_manager import TerminalManagerDialog
+        dlg = TerminalManagerDialog(self)
+        dlg.exec()
+        self.on_show()
 
     def _revoke_selected_device(self):
         r = self.devices_tbl.currentRow()

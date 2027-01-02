@@ -82,7 +82,7 @@ export default function GlobalPosQrModal() {
             <View style={styles.liveBanner}>
               <View style={styles.pulseDot} />
               <Text style={styles.liveBannerText}>
-                ONLINE UPI SELECTED ON POS (₹{amount})
+                UPI PAYMENT SELECTED ON POS (₹{amount})
               </Text>
             </View>
 

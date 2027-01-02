@@ -55,7 +55,7 @@ export const SKU_STATUS_CHOICES = [
   { id: 'POS_ONLY', label: 'POS Counter Only' },
   { id: 'PENDING_VERIFICATION', label: 'Pending Verification' },
   { id: 'VERIFIED', label: 'Verified' },
-  { id: 'LIVE', label: 'Live (Storefront)' },
+  { id: 'LIVE', label: 'Active (POS Live)' },
   { id: 'REJECTED', label: 'Rejected' },
   { id: 'ARCHIVED', label: 'Archived' },
 ];

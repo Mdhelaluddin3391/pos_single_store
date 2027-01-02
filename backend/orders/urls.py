@@ -9,11 +9,9 @@ from .views import (
     STORECustomerReturnProcessView,
     PosTerminalViewSet,
 )
-from .returns_views import ReturnTaskViewSet
 
 router = DefaultRouter()
 router.register(r'terminals', PosTerminalViewSet, basename='pos-terminal')
-router.register(r'returns', ReturnTaskViewSet, basename='return')
 router.register(r'pos_customers', PosCustomerViewSet, basename='pos_customer')
 router.register(r'', OrderViewSet, basename='order')
 

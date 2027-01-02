@@ -220,17 +220,29 @@ class ExiDashApiClient:
     # High-level helpers
     def login(self, email: str, password: str, store_code: str = "") -> dict:
         from datetime import datetime, timedelta, timezone
-        payload = {"email": email.strip(), "password": password}
+        cfg = load_config()
+        payload = {
+            "email": email.strip(),
+            "password": password,
+            "device_fingerprint": cfg.get("device_id") or "",
+            "client": "desktop_pos",
+        }
         if store_code.strip():
             payload["store_code"] = store_code.strip()
         data = self.post("/auth/admin-login/", json_body=payload, auth=False)
         user = data.get("user") or {}
-        save_config({
+        updates = {
             "access_token": data.get("token") or data.get("access") or "",
             "refresh_token": data.get("refresh") or "",
             "user": user,
             "active_store_id": data.get("matched_store_id") or user.get("store"),
-        })
+        }
+        term = data.get("terminal")
+        if isinstance(term, dict) and term.get("terminal_id"):
+            updates["terminal_id"] = term["terminal_id"]
+            updates["terminal_name"] = term.get("name") or "Counter 1"
+            updates["terminal_bound"] = True
+        save_config(updates)
         # Seed offline lease immediately on login so instant internet loss never blocks counter billing
         lease = data.get("offline_lease")
         if not isinstance(lease, dict) or not lease.get("expires_at"):
@@ -243,6 +255,30 @@ class ExiDashApiClient:
             }
         update_offline_lease(lease)
         return data
+
+    def activate_pc(self, code: str) -> dict:
+        """Redeem a 1-time 6-digit PC Activation Code from Store Admin to bind this workstation PC."""
+        import platform
+        cfg = load_config()
+        res = self.post(
+            "/orders/terminals/activate-pc/",
+            json_body={
+                "code": str(code or "").strip(),
+                "device_fingerprint": cfg.get("device_id") or "",
+                "pc_name": platform.node() or "Store-PC",
+            },
+            auth=False,
+        )
+        if isinstance(res, dict) and res.get("activated"):
+            save_config({
+                "terminal_id": res.get("terminal_id") or "POS-001",
+                "terminal_name": res.get("terminal_name") or "Counter 1",
+                "terminal_bound": True,
+                "activated_store_name": res.get("store_name") or "",
+                "activated_store_code": res.get("store_code") or "",
+                "onboarding_seen": True,
+            })
+        return res
 
     def health_check(self) -> bool:
         try:

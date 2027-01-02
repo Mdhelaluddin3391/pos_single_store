@@ -1206,6 +1206,14 @@ class LoginWindow(QDialog):
         sub = QLabel("Enter your registered owner or staff credentials.")
         sub.setStyleSheet("color: #94A3B8; font-size: 12.2px; background: transparent;")
         lay.addWidget(sub)
+
+        self.pc_act_badge = QLabel("")
+        self.pc_act_badge.setStyleSheet(
+            "color: #86EFAC; background: #0D2E20; border: 1px solid #166534; "
+            "border-radius: 6px; padding: 5px 10px; font-size: 11.5px; font-weight: 600;"
+        )
+        self.pc_act_badge.hide()
+        lay.addWidget(self.pc_act_badge)
         lay.addSpacing(4)
 
         self.login_err = _alert_label(False)
@@ -1255,9 +1263,93 @@ class LoginWindow(QDialog):
         sw_row.addWidget(lbl)
         sw_row.addWidget(_accent_link_btn("Create account", lambda: self._go(5)))
         sw_row.addStretch()
+        sw_row.addWidget(_accent_link_btn("Activate Store PC (Code)", self._open_pc_activation_dialog))
+        sw_row.addSpacing(10)
         sw_row.addWidget(_link_btn("Setup help", lambda: self._go(2)))
         lay.addLayout(sw_row)
+        self._refresh_pc_activation_badge()
         return self._wrap_auth_split(box, scrollable=False)
+
+    def _refresh_pc_activation_badge(self):
+        cfg = load_config()
+        if cfg.get("terminal_bound") and cfg.get("terminal_name"):
+            st_nm = cfg.get("activated_store_name") or ""
+            st_part = f"{st_nm} · " if st_nm else ""
+            self.pc_act_badge.setText(f"✓ Activated Workstation:  {st_part}{cfg.get('terminal_name')} ({cfg.get('terminal_id') or 'POS-001'})")
+            self.pc_act_badge.show()
+            if cfg.get("activated_store_code") and not self.code_input.text().strip():
+                self.code_input.setText(str(cfg.get("activated_store_code")))
+        else:
+            self.pc_act_badge.hide()
+
+    def _open_pc_activation_dialog(self):
+        dlg = FreeDialog(self)
+        dlg.setWindowTitle("Activate Store Workstation PC")
+        dlg.setFixedWidth(440)
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(22, 18, 22, 18)
+        lay.setSpacing(10)
+
+        ttl = QLabel("Enter 6-Digit PC Activation Code")
+        ttl.setStyleSheet("font-size: 16px; font-weight: 700; color: #F8FAFC;")
+        desc = QLabel(
+            "Ask your Store Admin to generate a 1-time PC Activation Code from "
+            "Team & Roles → Active Counters & Devices (valid for 10 minutes). "
+            "Once activated, authorized staff can sign in on this PC without needing the Admin password."
+        )
+        desc.setWordWrap(True)
+        desc.setStyleSheet("font-size: 12px; color: #94A3B8;")
+        lay.addWidget(ttl)
+        lay.addWidget(desc)
+
+        err_lbl = _alert_label(False)
+        lay.addWidget(err_lbl)
+
+        code_in = QLineEdit()
+        code_in.setPlaceholderText("e.g. 482-910")
+        code_in.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        code_in.setMinimumHeight(44)
+        code_in.setStyleSheet("font-size: 20px; font-weight: 700; letter-spacing: 4px;")
+        lay.addWidget(code_in)
+
+        def _do_activate():
+            raw = code_in.text().strip()
+            if len(re.sub(r"\D+", "", raw)) != 6:
+                err_lbl.setText("Please enter the 6-digit activation code from your Store Admin.")
+                err_lbl.show()
+                return
+            err_lbl.hide()
+            act_btn.setEnabled(False)
+            act_btn.setText("Activating…")
+
+            def _ok(res):
+                act_btn.setEnabled(True)
+                act_btn.setText("Activate This PC")
+                self._refresh_pc_activation_badge()
+                self.login_err.hide()
+                dlg.accept()
+                show_info(
+                    self,
+                    "Workstation Activated",
+                    (res or {}).get("message") or "This PC is now linked to your store. Staff can now sign in.",
+                )
+
+            def _err(m):
+                act_btn.setEnabled(True)
+                act_btn.setText("Activate This PC")
+                err_lbl.setText(str(m))
+                err_lbl.show()
+
+            run_async(api.activate_pc, on_success=_ok, on_error=_err, code=raw)
+
+        code_in.returnPressed.connect(_do_activate)
+        row = QHBoxLayout()
+        row.addStretch()
+        row.addWidget(_secondary_btn("Cancel", dlg.reject, 36))
+        act_btn = _primary_btn("Activate This PC", _do_activate, 36)
+        row.addWidget(act_btn)
+        lay.addLayout(row)
+        dlg.exec()
 
     # ── Page 5: Create New Store Account ─────────────────────────────────────
     def _build_signup_page(self) -> QWidget:

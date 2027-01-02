@@ -19,7 +19,7 @@ export default function OtpBoxInput({
   onChange,
   onComplete,
   autoFocus = true,
-  theme = 'dark', // 'dark' (Store App) or 'light' (Customer / Rider App)
+  theme = 'dark', // 'dark' (default) or 'light' (light surface)
   accentColor,
 }) {
   const inputRefs = useRef([]);
